@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 PreprocessMode = Literal["auto", "photo", "scan", "electronic", "none"]
 ExportFormat = Literal["docx", "pdf", "md", "html", "txt", "json"]
 ExportLayout = Literal["original", "reading"]
+ExportSection = Literal["ocr", "translation", "summary", "chat"]
 SummaryScope = Literal["document", "page", "section"]
 
 
@@ -63,6 +64,9 @@ class DocumentSummary(BaseModel):
     file_size: int
     category: str
     country: str = ""
+    notes: str = ""
+    thumbnail_url: str = ""
+    has_figures: bool = False
     preprocess_mode: str
     detected_quality: str
     status: str
@@ -103,8 +107,10 @@ class UpdateBlockRequest(BaseModel):
 
 
 class UpdateDocumentMetaRequest(BaseModel):
+    filename: str | None = None
     category: str | None = None
     country: str | None = None
+    notes: str | None = None
     preprocess_mode: PreprocessMode | None = None
 
 
@@ -112,6 +118,7 @@ class BatchExportRequest(BaseModel):
     document_ids: list[str]
     format: ExportFormat = "docx"
     layout: ExportLayout = "reading"
+    sections: list[ExportSection] = Field(default_factory=lambda: ["ocr", "translation", "summary", "chat"])
     include_language_tags: bool = True
     include_original_images: bool = True
 
@@ -174,10 +181,89 @@ class SystemStatus(BaseModel):
     vllm_models: list[str] = Field(default_factory=list)
     llm_connected: bool = False
     llm_model: str = ""
+    translate_model: str = ""
+    active_ai_profile_id: str = "local"
+    active_ai_label: str = ""
     paddle_cuda: bool = False
+    vram_sleeping: bool = False
+    auto_release_vram: bool = True
+    vram_idle_seconds: int = 180
     preprocess_processes: int
     ocr_workers: int
     pipeline_pool_size: int = 1
     vl_rec_max_concurrency: int
     active_jobs: int
     total_documents: int
+
+
+class AIProfilePayload(BaseModel):
+    name: str
+    provider_type: str = "openai"
+    base_url: str
+    api_key: str = ""
+    model_name: str
+    description: str = ""
+
+
+class AIProfileOut(BaseModel):
+    id: str
+    name: str
+    provider_type: str = "openai"
+    base_url: str
+    api_key_masked: str = ""
+    has_api_key: bool = False
+    model_name: str
+    description: str = ""
+    last_status: str = "unknown"
+    last_error: str = ""
+    last_latency_ms: int = 0
+    is_active: bool = False
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class AIProfileTestRequest(BaseModel):
+    base_url: str
+    api_key: str = ""
+    model_name: str
+
+
+class AIProfileTestResult(BaseModel):
+    ok: bool
+    status_code: int = 0
+    latency_ms: int = 0
+    stage: str = ""
+    summary: str = ""
+    diagnostic_detail: str = ""
+    available_models: list[str] = Field(default_factory=list)
+
+
+class GlobalRagRequest(BaseModel):
+    question: str
+    scope_mode: Literal["all", "selected", "current"] = "all"
+    document_ids: list[str] = Field(default_factory=list)
+
+
+class GlobalRagMessageOut(BaseModel):
+    id: str
+    role: str
+    content: str
+    scope_mode: str = "all"
+    document_ids: list[str] = Field(default_factory=list)
+    citations: list[dict[str, Any]] = Field(default_factory=list)
+    model_label: str = ""
+    created_at: str
+
+
+class AppPrefsUpdate(BaseModel):
+    active_ai_profile_id: str | None = None
+    auto_release_vram: bool | None = None
+    vram_idle_seconds: int | None = None
+
+
+class VramReleaseOut(BaseModel):
+    released: bool
+    pipelines_freed: int = 0
+    vllm_slept: bool = False
+    ollama_unloaded: bool = False
+    message: str = ""

@@ -198,6 +198,32 @@ def get_page_image(
     return FileResponse(str(path), media_type="image/png")
 
 
+@router.get("/{doc_id}/thumbnail")
+def get_document_thumbnail(doc_id: str) -> FileResponse:
+    src_str = db.get_document_thumbnail_source(doc_id)
+    if not src_str:
+        raise HTTPException(status_code=404, detail="暂无缩略图")
+    src = Path(src_str)
+    if not src.exists():
+        raise HTTPException(status_code=404, detail="缩略图源文件缺失")
+
+    thumb_dir = settings.work_dir / doc_id
+    thumb_dir.mkdir(parents=True, exist_ok=True)
+    # Invalidate cached thumb if source path mtime differs (e.g. after reprocess)
+    thumb_path = thumb_dir / f"thumb_{src.stem}.jpg"
+    if not thumb_path.exists() or thumb_path.stat().st_mtime < src.stat().st_mtime:
+        try:
+            from PIL import Image
+
+            with Image.open(src) as im:
+                rgb = im.convert("RGB")
+                rgb.thumbnail((560, 420))
+                rgb.save(thumb_path, format="JPEG", quality=86)
+        except Exception:
+            return FileResponse(str(src))
+    return FileResponse(str(thumb_path), media_type="image/jpeg")
+
+
 @router.get("/{doc_id}/blocks/{block_id}/image")
 def get_block_image(doc_id: str, block_id: str) -> FileResponse:
     blk = db.get_block(doc_id, block_id)
@@ -229,10 +255,14 @@ def update_block(doc_id: str, block_id: str, body: UpdateBlockRequest) -> dict[s
 @router.patch("/{doc_id}/meta", response_model=DocumentSummary)
 def update_document_meta(doc_id: str, body: UpdateDocumentMetaRequest) -> dict[str, Any]:
     updates: dict[str, Any] = {}
+    if body.filename is not None and body.filename.strip():
+        updates["filename"] = _safe_filename(body.filename)
     if body.category is not None:
         updates["category"] = body.category.strip() or "默认文档集"
     if body.country is not None:
         updates["country"] = body.country.strip()
+    if body.notes is not None:
+        updates["notes"] = body.notes.strip()
     if body.preprocess_mode is not None:
         updates["preprocess_mode"] = body.preprocess_mode
     doc = db.update_document(doc_id, **updates)

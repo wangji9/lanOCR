@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from app.api.ai import router as ai_router
 from app.api.batches import router as batches_router
 from app.api.documents import router as documents_router
 from app.api.exports import router as exports_router
@@ -12,3 +13,4 @@ api_router.include_router(system_router)
 api_router.include_router(documents_router)
 api_router.include_router(batches_router)
 api_router.include_router(exports_router)
+api_router.include_router(ai_router)

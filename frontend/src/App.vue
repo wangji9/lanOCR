@@ -19,6 +19,7 @@
 
     <ParseConfigDrawer />
     <ExportModal />
+    <GlobalRagWidget />
   </div>
 </template>
 
@@ -32,6 +33,7 @@ import SystemSettingsView from '@/components/SystemSettingsView.vue'
 import WorkspaceView from '@/components/WorkspaceView.vue'
 import ParseConfigDrawer from '@/components/ParseConfigDrawer.vue'
 import ExportModal from '@/components/ExportModal.vue'
+import GlobalRagWidget from '@/components/GlobalRagWidget.vue'
 import Icon from '@/components/Icon.vue'
 import { useOcrStore } from '@/stores/ocrStore'
 
@@ -43,13 +45,21 @@ function onResize() {
   }
 }
 
+function onPageHide() {
+  if (store.systemStatus?.auto_release_vram !== false && navigator.sendBeacon) {
+    navigator.sendBeacon('/api/system/release-vram')
+  }
+}
+
 onMounted(() => {
   store.init()
   window.addEventListener('resize', onResize)
+  window.addEventListener('pagehide', onPageHide)
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', onResize)
+  window.removeEventListener('pagehide', onPageHide)
 })
 </script>
 

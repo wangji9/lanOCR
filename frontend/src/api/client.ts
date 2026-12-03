@@ -1,4 +1,6 @@
 import type {
+  AIProfile,
+  AIProfileTestResult,
   BatchItem,
   BlockItem,
   ChatMessage,
@@ -7,14 +9,79 @@ import type {
   DocumentSummary,
   ExportFormat,
   ExportLayout,
+  ExportSection,
+  GlobalRagMessage,
   PreprocessMode,
   SearchHit,
   SummaryItem,
   SummaryScope,
   SystemStatus,
+  VramReleaseResult,
 } from '@/types/ocr'
 
 const API_BASE = '/api'
+
+async function consumeSseStream<TMessage>(
+  url: string,
+  payload: Record<string, unknown>,
+  handlers: {
+    onCitations?: (citations: any[]) => void
+    onDelta?: (delta: string) => void
+    onDone?: (msg: TMessage) => void
+    onError?: (message: string) => void
+  }
+): Promise<void> {
+  const resp = await fetch(`${API_BASE}${url}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!resp.ok || !resp.body) {
+    let msg = `请求失败 (${resp.status})`
+    try {
+      const data = await resp.json()
+      if (data?.detail) msg = String(data.detail)
+    } catch {
+      // ignore
+    }
+    throw new Error(msg)
+  }
+
+  const reader = resp.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+
+  const processLine = (line: string) => {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data:')) return
+    const jsonStr = trimmed.slice(5).trim()
+    if (!jsonStr) return
+    try {
+      const ev = JSON.parse(jsonStr)
+      if (ev.type === 'citations' && ev.citations) {
+        handlers.onCitations?.(ev.citations)
+      } else if (ev.type === 'delta' && ev.content) {
+        handlers.onDelta?.(String(ev.content))
+      } else if (ev.type === 'done' && ev.message) {
+        handlers.onDone?.(ev.message as TMessage)
+      } else if (ev.type === 'error') {
+        handlers.onError?.(String(ev.message || '对话失败'))
+      }
+    } catch {
+      // ignore malformed chunk
+    }
+  }
+
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? ''
+    for (const ln of lines) processLine(ln)
+  }
+  if (buffer.trim()) processLine(buffer)
+}
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(`${API_BASE}${url}`, init)
@@ -113,7 +180,13 @@ export const ocrApi = {
 
   updateDocumentMeta(
     docId: string,
-    payload: { category?: string; country?: string; preprocess_mode?: PreprocessMode }
+    payload: {
+      filename?: string
+      category?: string
+      country?: string
+      notes?: string
+      preprocess_mode?: PreprocessMode
+    }
   ): Promise<DocumentSummary> {
     return request<DocumentSummary>(`/documents/${docId}/meta`, {
       method: 'PATCH',
@@ -160,7 +233,7 @@ export const ocrApi = {
     })
   },
 
-  async streamChat(
+  streamChat(
     docId: string,
     question: string,
     handlers: {
@@ -170,60 +243,7 @@ export const ocrApi = {
       onError?: (message: string) => void
     }
   ): Promise<void> {
-    const resp = await fetch(`${API_BASE}/documents/${docId}/chat/stream`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question }),
-    })
-    if (!resp.ok || !resp.body) {
-      let msg = `对话请求失败 (${resp.status})`
-      try {
-        const data = await resp.json()
-        if (data?.detail) msg = String(data.detail)
-      } catch {
-        // ignore
-      }
-      throw new Error(msg)
-    }
-
-    const reader = resp.body.getReader()
-    const decoder = new TextDecoder('utf-8')
-    let buffer = ''
-
-    const processLine = (line: string) => {
-      const trimmed = line.trim()
-      if (!trimmed.startsWith('data:')) return
-      const jsonStr = trimmed.slice(5).trim()
-      if (!jsonStr) return
-      try {
-        const ev = JSON.parse(jsonStr)
-        if (ev.type === 'citations' && ev.citations) {
-          handlers.onCitations?.(ev.citations)
-        } else if (ev.type === 'delta' && ev.content) {
-          handlers.onDelta?.(String(ev.content))
-        } else if (ev.type === 'done' && ev.message) {
-          handlers.onDone?.(ev.message as ChatMessage)
-        } else if (ev.type === 'error') {
-          handlers.onError?.(String(ev.message || '对话失败'))
-        }
-      } catch {
-        // ignore malformed chunk
-      }
-    }
-
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() ?? ''
-      for (const ln of lines) {
-        processLine(ln)
-      }
-    }
-    if (buffer.trim()) {
-      processLine(buffer)
-    }
+    return consumeSseStream<ChatMessage>(`/documents/${docId}/chat/stream`, { question }, handlers)
   },
 
   clearChat(docId: string): Promise<{ cleared: string }> {
@@ -242,12 +262,14 @@ export const ocrApi = {
     docId: string,
     format: ExportFormat,
     layout: ExportLayout,
+    sections: ExportSection[],
     includeLanguageTags: boolean,
     includeOriginalImages: boolean
   ): string {
     const qs = new URLSearchParams({
       format,
       layout,
+      sections: sections.join(','),
       include_language_tags: String(includeLanguageTags),
       include_original_images: String(includeOriginalImages),
     })
@@ -258,6 +280,7 @@ export const ocrApi = {
     document_ids: string[]
     format: ExportFormat
     layout: ExportLayout
+    sections: ExportSection[]
     include_language_tags: boolean
     include_original_images: boolean
   }): Promise<Blob> {
@@ -270,6 +293,105 @@ export const ocrApi = {
       throw new Error(`批量导出失败 (${resp.status})`)
     }
     return resp.blob()
+  },
+
+  listAiProfiles(): Promise<AIProfile[]> {
+    return request<AIProfile[]>('/ai/profiles')
+  },
+
+  createAiProfile(payload: {
+    name: string
+    provider_type?: string
+    base_url: string
+    api_key: string
+    model_name: string
+    description?: string
+  }): Promise<AIProfile> {
+    return request<AIProfile>('/ai/profiles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  updateAiProfile(
+    profileId: string,
+    payload: {
+      name: string
+      provider_type?: string
+      base_url: string
+      api_key: string
+      model_name: string
+      description?: string
+    }
+  ): Promise<AIProfile> {
+    return request<AIProfile>(`/ai/profiles/${profileId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  deleteAiProfile(profileId: string): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>(`/ai/profiles/${profileId}`, {
+      method: 'DELETE',
+    })
+  },
+
+  activateAiProfile(profileId: string): Promise<{ active_ai_profile_id: string; active_ai_label: string }> {
+    return request(`/ai/profiles/${profileId}/activate`, { method: 'POST' })
+  },
+
+  testAiProfileRaw(payload: {
+    base_url: string
+    api_key: string
+    model_name: string
+  }): Promise<AIProfileTestResult> {
+    return request<AIProfileTestResult>('/ai/profiles/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  testAiProfileSaved(profileId: string): Promise<AIProfileTestResult> {
+    return request<AIProfileTestResult>(`/ai/profiles/${profileId}/test`, { method: 'POST' })
+  },
+
+  getRagHistory(): Promise<GlobalRagMessage[]> {
+    return request<GlobalRagMessage[]>('/ai/rag/history')
+  },
+
+  clearRagHistory(): Promise<{ cleared: boolean }> {
+    return request<{ cleared: boolean }>('/ai/rag/history', { method: 'DELETE' })
+  },
+
+  streamGlobalRag(
+    payload: { question: string; scope_mode: 'all' | 'selected' | 'current'; document_ids: string[] },
+    handlers: {
+      onCitations?: (citations: GlobalRagMessage['citations']) => void
+      onDelta?: (delta: string) => void
+      onDone?: (msg: GlobalRagMessage) => void
+      onError?: (message: string) => void
+    }
+  ): Promise<void> {
+    return consumeSseStream<GlobalRagMessage>('/ai/rag/chat/stream', payload, handlers)
+  },
+
+  updateSystemPreferences(payload: {
+    active_ai_profile_id?: string
+    auto_release_vram?: boolean
+    vram_idle_seconds?: number
+  }): Promise<SystemStatus> {
+    return request<SystemStatus>('/system/preferences', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  releaseVram(): Promise<VramReleaseResult> {
+    return request<VramReleaseResult>('/system/release-vram', { method: 'POST' })
   },
 
   subscribeEvents(onEvent: (data: any) => void): EventSource {

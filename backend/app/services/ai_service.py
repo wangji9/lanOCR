@@ -4,9 +4,13 @@ import concurrent.futures
 import json
 import logging
 import re
+import socket
+import ssl
 import threading
+import time
 import uuid
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
+from urllib.parse import urlparse
 
 import httpx
 
@@ -30,6 +34,8 @@ class PaddleAIService:
     def __init__(self) -> None:
         self._trans_lock = threading.Lock()
         self._pp_translator: Any = None
+        self._local_models_cache: tuple[float, list[str]] = (0.0, [])
+        self._last_used = time.monotonic()
         self._translate_pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=max(2, settings.translate_workers),
             thread_name_prefix="lanocr-trans",
@@ -45,57 +51,273 @@ class PaddleAIService:
             thread_name_prefix="lanocr-pagetrans",
         )
 
-    def check_llm_health(self) -> tuple[bool, str]:
+    def touch(self) -> None:
+        self._last_used = time.monotonic()
+
+    @property
+    def idle_seconds(self) -> float:
+        return max(0.0, time.monotonic() - self._last_used)
+
+    def _ollama_root(self) -> str:
         base = settings.llm_base_url.rstrip("/")
-        # Ollama supports /v1/models or root /api/tags
+        return base[:-3] if base.endswith("/v1") else base
+
+    def list_local_models(self, force_refresh: bool = False) -> list[str]:
+        now = time.monotonic()
+        if not force_refresh and (now - self._local_models_cache[0]) < 60.0:
+            return self._local_models_cache[1]
+        base = settings.llm_base_url.rstrip("/")
         try:
             with httpx.Client(timeout=3.0) as client:
                 r = client.get(f"{base}/models")
                 if r.status_code == 200:
-                    return True, settings.llm_model
+                    models = [m.get("id", "") for m in r.json().get("data", []) if m.get("id")]
+                    self._local_models_cache = (now, models)
+                    return models
         except Exception:
             pass
-        return False, settings.llm_model
+        return self._local_models_cache[1]
 
-    def _get_pp_translator(self) -> Any:
-        """Lazy-init PaddleOCR's official PPDocTranslation pipeline."""
-        if self._pp_translator is not None:
-            return self._pp_translator
-        with self._trans_lock:
-            if self._pp_translator is not None:
-                return self._pp_translator
-            try:
-                from paddleocr import PPDocTranslation
-
-                chat_bot_config = {
-                    "module_name": "chat_bot",
-                    "model_name": settings.llm_model,
-                    "base_url": settings.llm_base_url,
-                    "api_type": "openai",
-                    "api_key": settings.llm_api_key,
+    def resolve_runtime_llm(self, task_type: str = "general") -> dict[str, Any]:
+        """Resolve active API profile (external ccswitch profile OR local Ollama models)."""
+        active_id = db.get_setting("active_ai_profile_id", "local")
+        if active_id and active_id != "local":
+            prof = db.get_ai_profile_raw(active_id)
+            if prof:
+                return {
+                    "profile_id": prof["id"],
+                    "name": prof["name"],
+                    "base_url": prof["base_url"].rstrip("/"),
+                    "api_key": prof.get("api_key") or "EMPTY",
+                    "model": prof["model_name"],
+                    "is_local": False,
+                    "label": f"{prof['name']} · {prof['model_name']}",
                 }
-                self._pp_translator = PPDocTranslation(
-                    use_doc_orientation_classify=False,
-                    use_doc_unwarping=False,
-                    use_seal_recognition=False,
-                    use_table_recognition=False,
-                    use_formula_recognition=False,
-                    use_chart_recognition=False,
-                    chat_bot_config=chat_bot_config,
+
+        model = settings.llm_model
+        if task_type == "translate":
+            avail = self.list_local_models()
+            pref = settings.local_translate_model.strip()
+            if pref and any(m == pref or m.startswith(pref.split(":")[0]) for m in avail):
+                # Prefer exact tag match first
+                model = pref if pref in avail else next(m for m in avail if m.startswith(pref.split(":")[0]))
+        return {
+            "profile_id": "local",
+            "name": "本地模型",
+            "base_url": settings.llm_base_url.rstrip("/"),
+            "api_key": settings.llm_api_key,
+            "model": model,
+            "is_local": True,
+            "label": f"本地模型 · {model}",
+        }
+
+    def release_ollama_vram(self) -> bool:
+        """Unload any loaded local Ollama models so GPU VRAM is freed immediately."""
+        root = self._ollama_root()
+        unloaded = False
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                ps = client.get(f"{root}/api/ps")
+                models: list[str] = []
+                if ps.status_code == 200:
+                    models = [m.get("name", "") for m in ps.json().get("models", []) if m.get("name")]
+                for m in dict.fromkeys(models + [settings.llm_model, settings.local_translate_model]):
+                    if not m:
+                        continue
+                    try:
+                        r = client.post(f"{root}/api/generate", json={"model": m, "keep_alive": 0})
+                        if r.status_code == 200:
+                            unloaded = True
+                    except Exception:
+                        pass
+        except Exception as exc:
+            logger.debug("Ollama VRAM release skipped: %s", exc)
+        return unloaded
+
+    def test_api_profile(self, base_url: str, api_key: str, model_name: str) -> dict[str, Any]:
+        """Step-by-step network, TLS, auth, and live model probe with structured error diagnostics."""
+        raw_url = (base_url or "").strip().rstrip("/")
+        model = (model_name or "").strip()
+        if not raw_url.startswith(("http://", "https://")):
+            return {
+                "ok": False,
+                "status_code": 0,
+                "latency_ms": 0,
+                "stage": "URL 校验",
+                "summary": "Base URL 格式无效",
+                "diagnostic_detail": "Base URL 必须以 http:// 或 https:// 开头（例如 https://api.deepseek.com/v1）。",
+                "available_models": [],
+            }
+        parsed = urlparse(raw_url)
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if not host:
+            return {
+                "ok": False,
+                "status_code": 0,
+                "latency_ms": 0,
+                "stage": "URL 校验",
+                "summary": "缺少主机地址",
+                "diagnostic_detail": f"无法从 {raw_url} 解析主机名。",
+                "available_models": [],
+            }
+
+        t_start = time.perf_counter()
+        # 1. DNS + TCP connectivity check
+        try:
+            socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            with socket.create_connection((host, port), timeout=5.0):
+                pass
+        except socket.gaierror as exc:
+            return {
+                "ok": False,
+                "status_code": 0,
+                "latency_ms": int((time.perf_counter() - t_start) * 1000),
+                "stage": "DNS 解析",
+                "summary": f"域名解析失败：{host}",
+                "diagnostic_detail": f"服务器容器无法解析域名 {host}（{exc}），请检查网络或代理设置。",
+                "available_models": [],
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "status_code": 0,
+                "latency_ms": int((time.perf_counter() - t_start) * 1000),
+                "stage": "TCP 连接",
+                "summary": f"无法连接到 {host}:{port}",
+                "diagnostic_detail": f"端口不可达或连接超时（{exc}）。请确认服务已启动且允许容器内网络访问。",
+                "available_models": [],
+            }
+
+        headers = {"Authorization": f"Bearer {api_key.strip() or 'EMPTY'}"}
+        available_models: list[str] = []
+        # 2. /models probe (best-effort)
+        try:
+            with httpx.Client(timeout=12.0) as client:
+                mr = client.get(f"{raw_url}/models", headers=headers)
+                if mr.status_code == 200:
+                    data = mr.json()
+                    available_models = [m.get("id", "") for m in data.get("data", []) if m.get("id")][:25]
+        except Exception:
+            pass
+
+        # 3. Live /chat/completions probe
+        if not model:
+            model = available_models[0] if available_models else ""
+        if not model:
+            return {
+                "ok": False,
+                "status_code": 0,
+                "latency_ms": int((time.perf_counter() - t_start) * 1000),
+                "stage": "模型参数",
+                "summary": "未指定模型名称",
+                "diagnostic_detail": "请输入有效的 Model ID（如 deepseek-chat、gpt-4o-mini、qwen-plus）。",
+                "available_models": available_models,
+            }
+
+        try:
+            with httpx.Client(timeout=20.0) as client:
+                resp = client.post(
+                    f"{raw_url}/chat/completions",
+                    headers=headers,
+                    json={
+                        "model": model,
+                        "messages": [{"role": "user", "content": "Reply with OK"}],
+                        "max_tokens": 16,
+                        "temperature": 0,
+                    },
                 )
-                logger.info("PaddleOCR PPDocTranslation initialized with %s", settings.llm_model)
-            except Exception as exc:
-                logger.warning("PPDocTranslation init failed, using direct prompt fallback: %s", exc)
-                self._pp_translator = None
-            return self._pp_translator
+            latency_ms = int((time.perf_counter() - t_start) * 1000)
+            if resp.status_code == 200:
+                return {
+                    "ok": True,
+                    "status_code": 200,
+                    "latency_ms": latency_ms,
+                    "stage": "推理连通",
+                    "summary": f"连通正常（{latency_ms} ms）",
+                    "diagnostic_detail": f"模型 {model} 响应正常，可用于翻译、AI 摘要与全局 RAG 问答。",
+                    "available_models": available_models,
+                }
+
+            body_preview = resp.text[:300]
+            if resp.status_code in (401, 403):
+                summary = f"鉴权失败 (HTTP {resp.status_code})"
+                detail = f"API Key 无效、已过期或权限不足。响应：{body_preview}"
+            elif resp.status_code == 404:
+                summary = "接口路径或模型不存在 (HTTP 404)"
+                detail = f"请检查 Base URL 是否需包含 /v1 后缀，及模型名 {model} 是否正确。响应：{body_preview}"
+            elif resp.status_code == 429:
+                summary = "额度受限或触发限流 (HTTP 429)"
+                detail = f"账户余额不足或请求频率过高。响应：{body_preview}"
+            else:
+                summary = f"接口返回异常 (HTTP {resp.status_code})"
+                detail = body_preview or "服务端返回非 200 状态码。"
+            return {
+                "ok": False,
+                "status_code": resp.status_code,
+                "latency_ms": latency_ms,
+                "stage": "接口响应",
+                "summary": summary,
+                "diagnostic_detail": detail,
+                "available_models": available_models,
+            }
+        except (httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
+            return {
+                "ok": False,
+                "status_code": 0,
+                "latency_ms": int((time.perf_counter() - t_start) * 1000),
+                "stage": "请求超时",
+                "summary": "模型响应超时",
+                "diagnostic_detail": f"网络延迟过高或网关无响应（{exc}）。",
+                "available_models": available_models,
+            }
+        except ssl.SSLError as exc:
+            return {
+                "ok": False,
+                "status_code": 0,
+                "latency_ms": int((time.perf_counter() - t_start) * 1000),
+                "stage": "TLS/SSL 握手",
+                "summary": "HTTPS 证书校验失败",
+                "diagnostic_detail": f"TLS 握手异常（{exc}）。",
+                "available_models": available_models,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "status_code": 0,
+                "latency_ms": int((time.perf_counter() - t_start) * 1000),
+                "stage": "网络请求",
+                "summary": f"请求异常：{type(exc).__name__}",
+                "diagnostic_detail": str(exc),
+                "available_models": available_models,
+            }
+
+    def check_llm_health(self) -> tuple[bool, str]:
+        runtime = self.resolve_runtime_llm("general")
+        base = runtime["base_url"]
+        try:
+            with httpx.Client(timeout=3.0) as client:
+                r = client.get(f"{base}/models", headers={"Authorization": f"Bearer {runtime['api_key']}"})
+                if r.status_code == 200:
+                    return True, runtime["model"]
+        except Exception:
+            pass
+        return False, runtime["model"]
 
     def _chat_completion(
-        self, messages: list[dict[str, str]], temperature: float = 0.15, max_tokens: int = 2048
+        self,
+        messages: list[dict[str, str]],
+        temperature: float = 0.15,
+        max_tokens: int = 2048,
+        task_type: str = "general",
     ) -> str:
-        url = settings.llm_base_url.rstrip("/") + "/chat/completions"
-        headers = {"Authorization": f"Bearer {settings.llm_api_key}"}
-        payload = {
-            "model": settings.llm_model,
+        runtime = self.resolve_runtime_llm(task_type)
+        if runtime["is_local"]:
+            self.touch()
+        url = runtime["base_url"] + "/chat/completions"
+        headers = {"Authorization": f"Bearer {runtime['api_key']}"}
+        payload: dict[str, Any] = {
+            "model": runtime["model"],
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -106,45 +328,64 @@ class PaddleAIService:
             raw = resp.json()["choices"][0]["message"]["content"]
             return _strip_think_tags(raw)
 
+    @staticmethod
+    def _split_chunks(text: str, max_chars: int = 2600) -> list[str]:
+        if len(text) <= max_chars:
+            return [text]
+        chunks: list[str] = []
+        buf: list[str] = []
+        cur = 0
+        for para in text.split("\n"):
+            if cur + len(para) + 1 > max_chars and buf:
+                chunks.append("\n".join(buf))
+                buf = [para]
+                cur = len(para)
+            else:
+                buf.append(para)
+                cur += len(para) + 1
+        if buf:
+            chunks.append("\n".join(buf))
+        return chunks
+
     def translate_text_to_zh(self, text: str, source_lang_name: str = "") -> str:
         clean = (text or "").strip()
         if not clean:
             return ""
-        # Use PaddleOCR's PPDocTranslation when available for markdown/table/formula fidelity
-        translator = self._get_pp_translator()
-        if translator is not None and len(clean) >= 24:
-            try:
-                res = translator.translate(
-                    [{"markdown_texts": clean, "page_index": 0}],
-                    target_language="zh",
-                    chunk_size=3500,
-                )
-                if res:
-                    first = res[0]
-                    md = getattr(first, "markdown", None)
-                    if isinstance(md, dict) and md.get("markdown_texts"):
-                        return _strip_think_tags(str(md["markdown_texts"]))
-                    if isinstance(first, dict):
-                        txt = first.get("markdown_texts") or (first.get("markdown") or {}).get("markdown_texts")
-                        if txt:
-                            return _strip_think_tags(str(txt))
-            except Exception as exc:
-                logger.debug("PPDocTranslation single-block fallback to chat API: %s", exc)
-
-        lang_hint = f"（源语言：{source_lang_name}）" if source_lang_name else ""
-        prompt = (
-            f"请将以下文档内容精准翻译为简体中文{lang_hint}。"
-            "保留专有名词、数字、公式及 HTML/Markdown 表格结构，只输出译文，不要附加解释：\n\n"
-            f"{clean}"
-        )
-        return self._chat_completion(
-            [
-                {"role": "system", "content": "你是精通多语种与小语种的专业文档翻译专家，译文准确流畅。"},
+        src_desc = source_lang_name or "原文语言"
+        out_parts: list[str] = []
+        for chunk in self._split_chunks(clean, max_chars=2600):
+            prompt = (
+                f"请将以下{src_desc}文本精准、忠实地翻译为自然流畅的简体中文。\n"
+                "要求：保留人名、地名、机构专有名词、数字、公式及 HTML/Markdown 表格标签，只输出简体中文译文，不要附加任何解释或评论：\n\n"
+                f"{chunk}"
+            )
+            messages = [
+                {
+                    "role": "system",
+                    "content": "你是精通多语种及东南亚小语种（含高棉语/柬埔寨语、泰语、德语、法语、英语等）的专业文献翻译模型。",
+                },
                 {"role": "user", "content": prompt},
-            ],
-            temperature=0.1,
-            max_tokens=2048,
-        )
+            ]
+            last_err: Exception | None = None
+            translated = ""
+            for attempt in range(2):
+                try:
+                    translated = self._chat_completion(
+                        messages,
+                        temperature=0.08,
+                        max_tokens=2048,
+                        task_type="translate",
+                    )
+                    if translated:
+                        break
+                except Exception as exc:
+                    last_err = exc
+                    if attempt == 0:
+                        time.sleep(0.4)
+            if not translated and last_err is not None:
+                raise last_err
+            out_parts.append(translated)
+        return "\n".join(p for p in out_parts if p).strip()
 
     def translate_blocks_subset(
         self, page_id: str, blocks: list[dict[str, Any]], force: bool = False
@@ -264,22 +505,42 @@ class PaddleAIService:
             raise
 
     # --- AI Multi-Level Summarization ---
+    def _build_page_summary_text(self, page_index: int, blocks: list[dict[str, Any]]) -> str:
+        """Generate an objective single-page summary with honest fallback for non-text/minimal pages."""
+        txt = self._page_text_for_ai({"page_index": page_index, "blocks": blocks})[:3500]
+        if len(txt.strip()) < 12:
+            has_media = any(b.get("block_label") in ("figure", "chart", "seal", "table") for b in blocks)
+            return (
+                "本页主要包含图像、图表或版面结构元素，未检出足够连续正文。"
+                if has_media
+                else "本页内容较少，未检出足够连续正文。"
+            )
+        for attempt in range(2):
+            try:
+                res = self._chat_completion(
+                    [
+                        {
+                            "role": "system",
+                            "content": "请用简体中文客观精炼地概括当前页核心内容（60-160字），切勿臆测或补充原文不存在的内容。",
+                        },
+                        {"role": "user", "content": f"第 {page_index + 1} 页内容：\n{txt}"},
+                    ],
+                    temperature=0.15,
+                    max_tokens=450,
+                )
+                if res.strip():
+                    return res.strip()
+            except Exception as exc:
+                logger.warning("Page %d summary attempt %d failed: %s", page_index, attempt + 1, exc)
+                if attempt == 0:
+                    time.sleep(0.3)
+        return "本页正文已提取完毕（可点击查看原文与译文），摘要生成暂未完成。"
+
     def summarize_single_page(
         self, doc_id: str, page_index: int, blocks: list[dict[str, Any]]
     ) -> dict[str, Any]:
         """Summarize a single page from its blocks and upsert immediately into SQLite."""
-        txt = self._page_text_for_ai({"page_index": page_index, "blocks": blocks})[:3500]
-        if not txt:
-            content = "本页无有效文本内容。"
-        else:
-            content = self._chat_completion(
-                [
-                    {"role": "system", "content": "请用简体中文精炼总结当前页核心内容（80-160字），分点简述。"},
-                    {"role": "user", "content": f"第 {page_index + 1} 页内容：\n{txt}"},
-                ],
-                temperature=0.2,
-                max_tokens=450,
-            )
+        content = self._build_page_summary_text(page_index, blocks)
         title = f"第 {page_index + 1} 页摘要"
         db.upsert_summary(doc_id, "page", str(page_index), title, content)
         return {
@@ -290,17 +551,34 @@ class PaddleAIService:
         }
 
     def generate_summaries(self, doc_id: str, scope: str = "document", force: bool = False) -> list[dict[str, Any]]:
-        if not force:
-            cached = db.list_summaries(doc_id, scope)
-            if cached:
-                return cached
-
         doc = db.get_document(doc_id)
         if not doc:
             raise ValueError("文档不存在")
         pages = db.get_document_pages_with_blocks(doc_id)
         if not pages:
             return []
+
+        if not force:
+            cached = db.list_summaries(doc_id, scope)
+            if scope != "page" and cached:
+                return cached
+            if scope == "page" and cached:
+                existing_refs = {c["ref_key"] for c in cached}
+                missing_pages = [p for p in pages if str(p["page_index"]) not in existing_refs]
+                if not missing_pages:
+                    return sorted(cached, key=lambda x: int(x["ref_key"]) if str(x["ref_key"]).isdigit() else 0)
+                # Fill missing page summaries only so every page reliably gets one
+                futures = [
+                    self._summary_pool.submit(self.summarize_single_page, doc_id, p["page_index"], p.get("blocks", []))
+                    for p in missing_pages
+                ]
+                for fut in futures:
+                    try:
+                        fut.result()
+                    except Exception as exc:
+                        logger.warning("Backfill page summary failed: %s", exc)
+                refreshed = db.list_summaries(doc_id, "page")
+                return sorted(refreshed, key=lambda x: int(x["ref_key"]) if str(x["ref_key"]).isdigit() else 0)
 
         items: list[dict[str, Any]] = []
         if scope == "document":
@@ -335,18 +613,7 @@ class PaddleAIService:
             )
         elif scope == "page":
             def _sum_page(p: dict[str, Any]) -> dict[str, Any]:
-                txt = self._page_text_for_ai(p)[:3500]
-                if not txt:
-                    content = "本页无有效文本内容。"
-                else:
-                    content = self._chat_completion(
-                        [
-                            {"role": "system", "content": "请用简体中文精炼总结当前页核心内容（80-160字），分点简述。"},
-                            {"role": "user", "content": f"第 {p['page_index'] + 1} 页内容：\n{txt}"},
-                        ],
-                        temperature=0.2,
-                        max_tokens=450,
-                    )
+                content = self._build_page_summary_text(p["page_index"], p.get("blocks", []))
                 return {
                     "id": str(uuid.uuid4()),
                     "ref_key": str(p["page_index"]),
@@ -531,23 +798,25 @@ class PaddleAIService:
         answer = self._chat_completion(messages, temperature=0.2, max_tokens=1500)
         return db.add_chat_message(str(uuid.uuid4()), doc_id, "assistant", answer, citations)
 
-    def stream_chat_with_document(self, doc_id: str, question: str) -> Iterator[str]:
-        """Yield SSE chunks (`citations`, `delta`, `done`, `error`) while streaming LLM tokens."""
-        try:
-            _, _, citations, messages = self._prepare_chat_context(doc_id, question)
-        except Exception as exc:
-            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n"
-            return
-
+    def _stream_sse_chat(
+        self,
+        messages: list[dict[str, str]],
+        citations: list[dict[str, Any]],
+        on_save: Callable[[str, str], dict[str, Any]],
+    ) -> Iterator[str]:
+        """Shared OpenAI-compatible SSE token streamer used by both per-doc chat and global RAG."""
         yield f"data: {json.dumps({'type': 'citations', 'citations': citations}, ensure_ascii=False)}\n\n"
 
-        url = settings.llm_base_url.rstrip("/") + "/chat/completions"
-        headers = {"Authorization": f"Bearer {settings.llm_api_key}"}
+        runtime = self.resolve_runtime_llm("general")
+        if runtime["is_local"]:
+            self.touch()
+        url = runtime["base_url"] + "/chat/completions"
+        headers = {"Authorization": f"Bearer {runtime['api_key']}"}
         payload = {
-            "model": settings.llm_model,
+            "model": runtime["model"],
             "messages": messages,
             "temperature": 0.2,
-            "max_tokens": 1500,
+            "max_tokens": 1800,
             "stream": True,
         }
 
@@ -573,7 +842,6 @@ class PaddleAIService:
                         if not delta:
                             continue
 
-                        # Filter any <think>...</think> reasoning block smoothly while streaming
                         pending_buf += delta
                         emit_parts: list[str] = []
                         while pending_buf:
@@ -601,14 +869,142 @@ class PaddleAIService:
                             chunks.append(emit_txt)
                             yield f"data: {json.dumps({'type': 'delta', 'content': emit_txt}, ensure_ascii=False)}\n\n"
         except Exception as exc:
-            logger.exception("Streaming chat failed for %s: %s", doc_id, exc)
+            lbl = runtime["label"]
+            logger.exception("Streaming chat failed (%s): %s", lbl, exc)
             if not chunks:
-                yield f"data: {json.dumps({'type': 'error', 'message': f'对话服务调用失败：{exc}'}, ensure_ascii=False)}\n\n"
+                err_msg = f"调用 {lbl} 失败：{exc}"
+                yield f"data: {json.dumps({'type': 'error', 'message': err_msg}, ensure_ascii=False)}\n\n"
                 return
 
         full_answer = _strip_think_tags("".join(chunks)).strip() or "未能生成有效回复，请重试。"
-        saved_msg = db.add_chat_message(str(uuid.uuid4()), doc_id, "assistant", full_answer, citations)
+        saved_msg = on_save(full_answer, runtime["label"])
         yield f"data: {json.dumps({'type': 'done', 'message': saved_msg}, ensure_ascii=False)}\n\n"
+
+    def stream_chat_with_document(self, doc_id: str, question: str) -> Iterator[str]:
+        """Yield SSE chunks (`citations`, `delta`, `done`, `error`) while streaming LLM tokens."""
+        try:
+            _, _, citations, messages = self._prepare_chat_context(doc_id, question)
+        except Exception as exc:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n"
+            return
+
+        yield from self._stream_sse_chat(
+            messages,
+            citations,
+            lambda ans, _lbl: db.add_chat_message(str(uuid.uuid4()), doc_id, "assistant", ans, citations),
+        )
+
+    def stream_global_rag(
+        self, question: str, scope_mode: str = "all", document_ids: list[str] | None = None
+    ) -> Iterator[str]:
+        """Cross-library multi-document RAG retrieval + SSE streaming answer with verified source citations."""
+        q = (question or "").strip()
+        if not q:
+            yield f"data: {json.dumps({'type': 'error', 'message': '请输入检索或提问内容'}, ensure_ascii=False)}\n\n"
+            return
+
+        target_ids = document_ids if (scope_mode in ("selected", "current") and document_ids) else None
+        docs, blocks = db.query_rag_corpus(target_ids)
+        if not docs:
+            yield f"data: {json.dumps({'type': 'error', 'message': '所选范围内暂无已解析文档，请先上传或调整筛选范围'}, ensure_ascii=False)}\n\n"
+            return
+
+        doc_map = {d["id"]: d for d in docs}
+        resolved_ids = [d["id"] for d in docs]
+        db.add_rag_message(str(uuid.uuid4()), "user", q, scope_mode, resolved_ids, [], "")
+
+        tokens = [t.lower() for t in re.findall(r"[\u4e00-\u9fff]+|[a-zA-Z0-9\u1780-\u17ff]{2,}", q)]
+        bigrams: list[str] = []
+        for t in tokens:
+            if re.match(r"^[\u4e00-\u9fff]{3,}$", t):
+                bigrams.extend(t[i : i + 2] for i in range(len(t) - 1))
+        search_terms = list(dict.fromkeys(tokens + bigrams))
+
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for b in blocks:
+            orig = (b.get("edited_content") or b.get("content") or "").strip()
+            zh = (b.get("translated_content") or "").strip()
+            if not orig and not zh:
+                continue
+            d_meta = doc_map.get(b["document_id"], {})
+            fname = d_meta.get("filename", "")
+            hay = f"{fname}\n{orig}\n{zh}".lower()
+            score = sum(hay.count(term) for term in search_terms)
+            if fname and any(term in fname.lower() for term in tokens):
+                score += 3
+            scored.append(
+                (
+                    score,
+                    {
+                        "document_id": b["document_id"],
+                        "filename": fname,
+                        "page_index": b["page_index"],
+                        "block_id": b["id"],
+                        "orig": orig,
+                        "zh": zh,
+                    },
+                )
+            )
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        # Keep diversity across matching documents (max 3 chunks per doc, up to 12 chunks total)
+        picked: list[dict[str, Any]] = []
+        per_doc_cnt: dict[str, int] = {}
+        for sc, item in scored:
+            if sc <= 0 and len(picked) >= 6:
+                break
+            did = item["document_id"]
+            if per_doc_cnt.get(did, 0) >= 3:
+                continue
+            picked.append(item)
+            per_doc_cnt[did] = per_doc_cnt.get(did, 0) + 1
+            if len(picked) >= 12:
+                break
+
+        context_lines: list[str] = []
+        citations: list[dict[str, Any]] = []
+        seen_cite: set[tuple[str, int]] = set()
+        for item in picked:
+            pnum = item["page_index"] + 1
+            body = item["zh"] or item["orig"]
+            if item["zh"] and item["orig"] and item["zh"] != item["orig"]:
+                body = f"{item['zh']}（原文：{item['orig'][:180]}）"
+            context_lines.append(f"[《{item['filename']}》 第 {pnum} 页] {body[:650]}")
+            ckey = (item["document_id"], item["page_index"])
+            if ckey not in seen_cite:
+                seen_cite.add(ckey)
+                citations.append(
+                    {
+                        "document_id": item["document_id"],
+                        "filename": item["filename"],
+                        "page_index": item["page_index"],
+                        "page_number": pnum,
+                        "block_id": item["block_id"],
+                        "excerpt": (item["zh"] or item["orig"])[:120],
+                    }
+                )
+
+        doc_list_str = "、".join(f"《{d['filename']}》" for d in docs[:10])
+        if len(docs) > 10:
+            doc_list_str += f" 等共 {len(docs)} 份文档"
+
+        prompt = (
+            f"当前检索范围：{doc_list_str}。\n"
+            "请严格基于以下检索命中的个人图书馆文档片段用简体中文回答用户问题。"
+            "在回答中明确标明依据来源（如 [《文件名》 第 N 页]），不得编造未出现在片段中的事实；若检索内容不足以回答，请如实说明。\n\n"
+            + "\n\n".join(context_lines)
+            + f"\n\n用户问题：{q}"
+        )
+        messages = [
+            {"role": "system", "content": "你是文澜智析个人图书馆全局 RAG 检索问答助手，所有回答必须有明确文本依据。"},
+            {"role": "user", "content": prompt},
+        ]
+
+        yield from self._stream_sse_chat(
+            messages,
+            citations,
+            lambda ans, lbl: db.add_rag_message(str(uuid.uuid4()), "assistant", ans, scope_mode, resolved_ids, citations, lbl),
+        )
 
 
 ai_service = PaddleAIService()

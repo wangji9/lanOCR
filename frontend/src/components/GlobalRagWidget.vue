@@ -1,0 +1,512 @@
+<template>
+  <!-- Floating Launcher Button -->
+  <button
+    v-if="!store.ragOpen"
+    class="rag-fab"
+    title="打开全局 RAG 智能问答悬浮窗"
+    @click="store.ragOpen = true"
+  >
+    <Icon name="sparkles" :size="20" />
+    <span>智能库问答</span>
+  </button>
+
+  <!-- Freely Resizable Floating Global RAG Panel -->
+  <section
+    v-else
+    class="rag-float"
+    :style="{ width: `${panelW}px`, height: `${panelH}px` }"
+  >
+    <!-- Top-Left Corner Free Resize Handle -->
+    <div
+      class="resize-corner"
+      title="拖拽自由缩放窗口大小"
+      @mousedown.prevent="startResize"
+    />
+
+    <header class="rag-head">
+      <div class="head-left">
+        <Icon name="sparkles" :size="19" class="head-ico" />
+        <h3>全局 RAG 图书馆问答</h3>
+      </div>
+      <div class="head-actions">
+        <button class="icon-btn" :title="expanded ? '恢复标准大小' : '放大窗口'" @click="toggleExpand">
+          <Icon :name="expanded ? 'shrink' : 'expand'" :size="17" />
+        </button>
+        <button class="icon-btn" title="收起" @click="store.ragOpen = false">
+          <Icon name="close" :size="18" />
+        </button>
+      </div>
+    </header>
+
+    <!-- ccswitch Model Selector & Document Scope Controls -->
+    <div class="rag-controls">
+      <div class="ctrl-row">
+        <select
+          class="select ctrl-select"
+          :value="activeProfileId"
+          aria-label="选择模型"
+          @change="onSelectProfile"
+        >
+          <option value="local">本地引擎（{{ store.systemStatus?.llm_model || 'qwen3:4b' }}）</option>
+          <option v-for="p in store.aiProfiles" :key="p.id" :value="p.id">
+            {{ p.name }}（{{ p.model_name }}）
+          </option>
+        </select>
+        <button class="btn ctrl-btn" title="新增或诊断 API" @click="openApiSettings">
+          API 设置
+        </button>
+      </div>
+
+      <div class="scope-row">
+        <div class="seg">
+          <button
+            :class="{ on: store.ragScopeMode === 'all' }"
+            @click="store.ragScopeMode = 'all'"
+          >
+            全部库文档
+          </button>
+          <button
+            v-if="store.activeDocument"
+            :class="{ on: store.ragScopeMode === 'current' }"
+            @click="store.ragScopeMode = 'current'"
+          >
+            当前文档
+          </button>
+          <button
+            :class="{ on: store.ragScopeMode === 'selected' }"
+            @click="openDocPicker"
+          >
+            自选多篇（{{ store.ragSelectedDocIds.length }}）
+          </button>
+        </div>
+
+        <button
+          v-if="store.ragScopeMode === 'selected'"
+          class="btn ctrl-btn"
+          @click="pickerOpen = !pickerOpen"
+        >
+          {{ pickerOpen ? '完成选择' : '勾选文档' }}
+        </button>
+      </div>
+
+      <!-- Multi-document RAG Checklist Picker -->
+      <div v-if="store.ragScopeMode === 'selected' && pickerOpen" class="doc-picker">
+        <div class="picker-bar">
+          <button class="btn picker-mini" @click="selectAllCompleted">全选</button>
+          <button class="btn picker-mini" @click="store.ragSelectedDocIds = []">清空</button>
+        </div>
+        <div class="picker-list">
+          <label
+            v-for="d in store.documents.filter((x) => x.status === 'completed')"
+            :key="d.id"
+            class="picker-item"
+          >
+            <input
+              type="checkbox"
+              :checked="store.ragSelectedDocIds.includes(d.id)"
+              @change="toggleRagDoc(d.id)"
+            />
+            <span class="picker-name">{{ d.filename }}</span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <!-- Streaming Messages & Source Evidence -->
+    <div ref="msgListRef" class="rag-msgs">
+      <div v-if="!store.ragMessages.length" class="rag-empty">
+        <h3>跨文档检索增强问答（RAG）</h3>
+        <div class="starter-list">
+          <button class="btn" @click="askQuick('请对比并总结所选文档的核心主题与共同点。')">
+            对比总结核心主题
+          </button>
+          <button class="btn" @click="askQuick('所选文档中涉及了哪些关键人物、地点与重要事件？')">
+            检索人物与事件依据
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-for="m in store.ragMessages"
+        :key="m.id"
+        class="rag-msg"
+        :class="m.role"
+      >
+        <div class="rag-bubble">
+          <template v-if="m.content">{{ m.content }}</template>
+          <span v-else class="wait-txt">正在跨文档检索依据并生成回答...</span>
+          <span v-if="store.ragSending && store.streamingRagId === m.id" class="stream-cursor" />
+        </div>
+
+        <div v-if="m.citations?.length" class="cite-list">
+          <button
+            v-for="(c, idx) in m.citations"
+            :key="c.document_id + c.block_id + idx"
+            class="cite-pill"
+            :title="c.excerpt"
+            @click="jumpToSource(c.document_id, c.page_index, c.block_id)"
+          >
+            {{ c.filename }} · 第 {{ c.page_number }} 页
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <form class="rag-input-bar" @submit.prevent="submitRag">
+      <input
+        v-model="inputText"
+        class="input rag-input"
+        placeholder="针对个人图书馆内容提问，返回检索依据..."
+        :disabled="store.ragSending"
+      />
+      <button type="submit" class="btn btn-primary" :disabled="store.ragSending || !inputText.trim()">
+        <Icon name="send" :size="17" />
+        发送
+      </button>
+      <button v-if="store.ragMessages.length" type="button" class="btn" @click="store.clearGlobalRag()">
+        清空
+      </button>
+    </form>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+import Icon from './Icon.vue'
+import { useOcrStore } from '@/stores/ocrStore'
+
+const store = useOcrStore()
+const panelW = ref(470)
+const panelH = ref(600)
+const pickerOpen = ref(false)
+const inputText = ref('')
+const msgListRef = ref<HTMLElement | null>(null)
+
+const activeProfileId = computed(() => store.systemStatus?.active_ai_profile_id || 'local')
+const expanded = computed(() => panelW.value >= 720)
+
+watch(
+  () => {
+    const msgs = store.ragMessages
+    const last = msgs[msgs.length - 1]
+    return `${msgs.length}:${last ? last.content.length : 0}:${store.ragOpen}`
+  },
+  async () => {
+    await nextTick()
+    if (msgListRef.value) {
+      msgListRef.value.scrollTop = msgListRef.value.scrollHeight
+    }
+  }
+)
+
+function toggleExpand() {
+  if (expanded.value) {
+    panelW.value = 470
+    panelH.value = 600
+  } else {
+    panelW.value = Math.min(860, window.innerWidth - 40)
+    panelH.value = Math.min(760, window.innerHeight - 80)
+  }
+}
+
+function startResize(ev: MouseEvent) {
+  const startX = ev.clientX
+  const startY = ev.clientY
+  const origW = panelW.value
+  const origH = panelH.value
+
+  const onMove = (me: MouseEvent) => {
+    const dx = startX - me.clientX
+    const dy = startY - me.clientY
+    panelW.value = Math.max(360, Math.min(window.innerWidth - 32, origW + dx))
+    panelH.value = Math.max(420, Math.min(window.innerHeight - 40, origH + dy))
+  }
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+}
+
+function openApiSettings() {
+  store.ragOpen = false
+  store.openSettings()
+}
+
+async function onSelectProfile(ev: Event) {
+  const pid = (ev.target as HTMLSelectElement).value
+  await store.activateAiProfile(pid)
+}
+
+function openDocPicker() {
+  store.ragScopeMode = 'selected'
+  if (!store.ragSelectedDocIds.length) {
+    store.ragSelectedDocIds = store.documents.filter((d) => d.status === 'completed').slice(0, 3).map((d) => d.id)
+  }
+  pickerOpen.value = true
+}
+
+function selectAllCompleted() {
+  store.ragSelectedDocIds = store.documents.filter((d) => d.status === 'completed').map((d) => d.id)
+}
+
+function toggleRagDoc(id: string) {
+  store.ragSelectedDocIds = store.ragSelectedDocIds.includes(id)
+    ? store.ragSelectedDocIds.filter((x) => x !== id)
+    : [...store.ragSelectedDocIds, id]
+}
+
+async function askQuick(q: string) {
+  await store.sendGlobalRag(q)
+}
+
+async function submitRag() {
+  const q = inputText.value.trim()
+  if (!q) return
+  inputText.value = ''
+  pickerOpen.value = false
+  await store.sendGlobalRag(q)
+}
+
+function jumpToSource(docId: string, pageIndex: number, blockId: string) {
+  store.openDocument(docId, pageIndex, blockId)
+}
+</script>
+
+<style scoped>
+.rag-fab {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 80;
+  height: 48px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #2541b8, #4b63eb);
+  color: #fff;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 10px 28px rgba(49, 81, 216, 0.36);
+  transition: transform 0.2s var(--ease), box-shadow 0.2s var(--ease);
+}
+.rag-fab:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 34px rgba(49, 81, 216, 0.45);
+}
+
+.rag-float {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 85;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border-strong);
+  border-radius: 16px;
+  box-shadow: 0 18px 50px rgba(17, 24, 39, 0.22);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.resize-corner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  z-index: 5;
+  background: linear-gradient(135deg, rgba(49, 81, 216, 0.35) 0 42%, transparent 45%);
+  border-top-left-radius: 16px;
+}
+
+.rag-head {
+  padding: 12px 14px 12px 20px;
+  background: #f8faff;
+  border-bottom: 1px solid var(--c-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.head-ico {
+  color: var(--c-accent);
+}
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.rag-controls {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--c-border);
+  background: var(--c-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ctrl-row,
+.scope-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ctrl-select {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+}
+.ctrl-btn {
+  height: 36px;
+  padding: 0 12px;
+  box-shadow: none;
+}
+
+.doc-picker {
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.picker-bar {
+  display: flex;
+  gap: 8px;
+}
+.picker-mini {
+  height: 30px;
+  padding: 0 10px;
+}
+.picker-list {
+  max-height: 140px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.picker-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.picker-item input {
+  width: 17px;
+  height: 17px;
+}
+.picker-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rag-msgs {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.rag-empty {
+  padding: 28px 10px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: center;
+}
+.starter-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.rag-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rag-msg.user {
+  align-items: flex-end;
+}
+.rag-msg.assistant {
+  align-items: flex-start;
+}
+.rag-bubble {
+  max-width: 92%;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.rag-msg.user .rag-bubble {
+  background: var(--c-accent);
+  border-color: var(--c-accent);
+  color: #fff;
+}
+.wait-txt {
+  color: var(--c-text-3);
+}
+.stream-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  background: var(--c-accent);
+  animation: blinkRag 0.9s steps(2, start) infinite;
+}
+@keyframes blinkRag {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.cite-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cite-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--c-accent-line);
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  cursor: pointer;
+}
+.cite-pill:hover {
+  background: var(--c-accent);
+  color: #fff;
+}
+
+.rag-input-bar {
+  padding: 10px 14px;
+  border-top: 1px solid var(--c-border);
+  background: var(--c-panel);
+  display: flex;
+  gap: 8px;
+}
+.rag-input {
+  flex: 1;
+  min-width: 0;
+}
+</style>

@@ -7,26 +7,72 @@
           <button
             v-if="store.selectedIds.length"
             class="btn btn-primary"
+            @click="askSelectedInRag"
+          >
+            <Icon name="sparkles" :size="17" />
+            基于所选提问（{{ store.selectedIds.length }}）
+          </button>
+          <button
+            v-if="store.selectedIds.length"
+            class="btn"
             @click="store.openExport(store.selectedIds)"
           >
-            <Icon name="download" :size="18" />
+            <Icon name="download" :size="17" />
             批量导出（{{ store.selectedIds.length }}）
           </button>
-          <button class="btn" @click="store.goHome()">
-            <Icon name="plus" :size="18" />
+          <button
+            v-if="store.selectedIds.length"
+            class="btn btn-danger-outline"
+            @click="batchDelete"
+          >
+            <Icon name="trash" :size="17" />
+            删除所选
+          </button>
+          <button class="btn btn-primary" @click="store.goHome()">
+            <Icon name="plus" :size="17" />
             上传新文档
           </button>
         </div>
       </div>
 
-      <!-- Search + Language / Country / Time Period Filters -->
+      <!-- Concise Library Visualization Dashboard -->
+      <section v-if="store.documents.length" class="viz-strip">
+        <div class="viz-card">
+          <div class="viz-label">馆藏文档总量</div>
+          <div class="viz-val">{{ store.documents.length }} 份 · {{ totalPages }} 页</div>
+        </div>
+        <div class="viz-card">
+          <div class="viz-label">中文译文覆盖度</div>
+          <div class="viz-val">{{ translatedCount }} / {{ store.documents.length }} 份（{{ translatedPct }}%）</div>
+          <div class="viz-bar"><i :style="{ width: `${translatedPct}%` }" /></div>
+        </div>
+        <div class="viz-card viz-wide">
+          <div class="viz-label">馆藏语种分布</div>
+          <div class="lang-bar">
+            <span
+              v-for="seg in langDistribution"
+              :key="seg.name"
+              class="lang-seg"
+              :style="{ width: `${Math.max(6, seg.pct)}%`, background: seg.color }"
+              :title="`${seg.name}：${seg.count} 份`"
+            />
+          </div>
+          <div class="lang-legend">
+            <span v-for="seg in langDistribution" :key="seg.name" class="legend-item">
+              <i :style="{ background: seg.color }" />{{ seg.name }} {{ seg.count }}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Search + Language / Country / Category / Time Filters -->
       <div class="filter-bar">
         <div class="search-wrap">
           <Icon name="search" :size="18" class="s-icon" />
           <input
             v-model="store.libQuery"
             class="input s-input"
-            placeholder="全文检索文件名、OCR原文或中文译文关键词..."
+            placeholder="全文检索文件名、OCR原文、中文译文或备注..."
             @keyup.enter="store.runLibrarySearch()"
           />
           <button class="btn btn-primary" :disabled="store.libSearching" @click="store.runLibrarySearch()">
@@ -56,6 +102,13 @@
             </option>
           </select>
 
+          <select v-model="store.libCategory" class="select" aria-label="按分类筛选">
+            <option value="">全部分类</option>
+            <option v-for="cat in store.availableCategories" :key="cat" :value="cat">
+              {{ cat }}
+            </option>
+          </select>
+
           <select v-model="store.libDatePreset" class="select" aria-label="按时间段筛选">
             <option value="all">全部时间</option>
             <option value="today">今天</option>
@@ -72,7 +125,7 @@
         </div>
       </div>
 
-      <!-- Full-text Search Hits when active -->
+      <!-- Full-text Search Hits -->
       <section v-if="store.libSearchHits.length" class="hits-panel">
         <div class="hits-head">
           <h3>全文检索命中（{{ store.libSearchHits.length }} 条）</h3>
@@ -86,8 +139,8 @@
           >
             <div class="hit-top">
               <span class="hit-file">{{ hit.filename }}</span>
-              <span class="chip">第 {{ hit.page_index + 1 }} 页</span>
-              <span v-if="hit.country" class="chip">{{ hit.country }}</span>
+              <span class="hit-loc">第 {{ hit.page_index + 1 }} 页</span>
+              <span v-if="hit.country" class="hit-loc">· {{ hit.country }}</span>
             </div>
             <div class="hit-snippet">{{ hit.snippet }}</div>
             <div v-if="hit.translated_snippet && hit.translated_snippet !== hit.snippet" class="hit-trans">
@@ -97,7 +150,7 @@
         </div>
       </section>
 
-      <!-- Filtered Library Documents Grid -->
+      <!-- Visual Document Cards Grid -->
       <div class="lib-grid">
         <div v-if="!store.filteredLibraryDocs.length" class="empty-box">暂无符合条件的文档</div>
 
@@ -105,56 +158,196 @@
           v-for="doc in store.filteredLibraryDocs"
           :key="doc.id"
           class="doc-card"
+          :class="{ selected: store.selectedIds.includes(doc.id) }"
           @click="store.openDocument(doc.id)"
         >
-          <div class="card-head">
+          <!-- Visual Cover Preview: prioritizes extracted figure/image when present, falls back to first page preview -->
+          <div class="cover-box">
+            <img
+              v-if="doc.thumbnail_url && !brokenThumbs[doc.id]"
+              :src="doc.thumbnail_url"
+              :alt="doc.filename"
+              loading="lazy"
+              class="cover-img"
+              :class="{ 'cover-figure': doc.has_figures }"
+              @error="brokenThumbs[doc.id] = true"
+            />
+            <div v-else class="cover-fallback">
+              <Icon name="docText" :size="34" />
+              <span>{{ (doc.file_ext || 'DOC').replace('.', '').toUpperCase() }}</span>
+            </div>
+
             <input
               type="checkbox"
-              class="chk"
+              class="card-chk"
               :checked="store.selectedIds.includes(doc.id)"
+              title="选择文档"
               @click.stop
               @change="store.toggleSelected(doc.id)"
             />
-            <span class="card-title" :title="doc.filename">{{ doc.filename }}</span>
           </div>
 
-          <div class="card-meta-line">
-            <span>{{ STATUS_ZH[doc.status] || doc.status }}</span>
-            <span v-if="doc.country"> · {{ doc.country }}</span>
-            <span v-if="doc.languages.length"> · {{ doc.languages[0].name }}</span>
-            <span> · {{ doc.page_count }} 页</span>
-            <span v-if="doc.translation_status === 'completed'" class="meta-ok"> · 已译中文</span>
+          <div class="card-body">
+            <div class="card-title" :title="doc.filename">{{ doc.filename }}</div>
+            <div class="card-meta-line">
+              <span>{{ STATUS_ZH[doc.status] || doc.status }}</span>
+              <span v-if="doc.country"> · {{ doc.country }}</span>
+              <span v-if="doc.languages.length"> · {{ doc.languages[0].name }}</span>
+              <span> · {{ doc.page_count }} 页</span>
+              <span v-if="doc.translation_status === 'completed'" class="meta-ok"> · 已译中文</span>
+            </div>
+            <div v-if="doc.notes" class="card-notes" :title="doc.notes">{{ doc.notes }}</div>
           </div>
 
           <div class="card-foot" @click.stop>
-            <span class="date-txt">{{ (doc.created_at || '').slice(0, 10) }}</span>
+            <span class="cat-txt">{{ doc.category || '默认文档集' }}</span>
             <div class="foot-btns">
-              <button class="btn" @click="store.openDocument(doc.id)">阅读</button>
+              <button class="btn btn-sm" @click="store.openDocument(doc.id)">阅读</button>
+              <button class="btn btn-sm" title="编辑信息" @click="startEdit(doc)">编辑</button>
               <button
                 v-if="doc.status === 'completed'"
-                class="btn"
+                class="btn btn-sm"
                 @click="store.openExport([doc.id])"
               >
                 导出
+              </button>
+              <button class="btn btn-sm btn-danger-outline" title="删除" @click="confirmDelete(doc)">
+                删除
               </button>
             </div>
           </div>
         </article>
       </div>
     </div>
+
+    <!-- Edit Library Item Modal -->
+    <div v-if="editingDoc" class="modal-mask" @click.self="editingDoc = null">
+      <div class="edit-modal">
+        <div class="edit-head">
+          <h3>编辑图书馆条目</h3>
+          <button class="icon-btn" @click="editingDoc = null">
+            <Icon name="close" :size="20" />
+          </button>
+        </div>
+        <div class="edit-body">
+          <label class="f-row">
+            <span>文档名称</span>
+            <input v-model="editForm.filename" class="input" />
+          </label>
+          <label class="f-row">
+            <span>分类合集</span>
+            <input v-model="editForm.category" class="input" placeholder="例如：高棉文献 / 德语童话" />
+          </label>
+          <label class="f-row">
+            <span>所属国别</span>
+            <input v-model="editForm.country" class="input" placeholder="例如：柬埔寨 / 德国 / 中国" />
+          </label>
+          <label class="f-row">
+            <span>备注说明</span>
+            <textarea v-model="editForm.notes" class="edit-textarea" rows="3" placeholder="添加来源、年份或摘要备注..." />
+          </label>
+        </div>
+        <div class="edit-foot">
+          <button class="btn" @click="editingDoc = null">取消</button>
+          <button class="btn btn-primary" :disabled="savingMeta" @click="saveEdit">
+            {{ savingMeta ? '保存中...' : '保存修改' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </main>
 </template>
 
 <script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
 import Icon from './Icon.vue'
 import { useOcrStore } from '@/stores/ocrStore'
-import { STATUS_ZH } from '@/types/ocr'
+import { STATUS_ZH, type DocumentSummary } from '@/types/ocr'
 
 const store = useOcrStore()
+const brokenThumbs = reactive<Record<string, boolean>>({})
+const editingDoc = ref<DocumentSummary | null>(null)
+const savingMeta = ref(false)
+const editForm = reactive({
+  filename: '',
+  category: '',
+  country: '',
+  notes: '',
+})
+
+const totalPages = computed(() =>
+  store.documents.reduce((sum, d) => sum + (d.page_count || 0), 0)
+)
+const translatedCount = computed(
+  () => store.documents.filter((d) => d.translation_status === 'completed').length
+)
+const translatedPct = computed(() =>
+  store.documents.length ? Math.round((translatedCount.value / store.documents.length) * 100) : 0
+)
+
+const PALETTE = ['#3151d8', '#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899']
+const langDistribution = computed(() => {
+  const counts = new Map<string, number>()
+  for (const d of store.documents) {
+    const name = d.languages[0]?.name || '未判定'
+    counts.set(name, (counts.get(name) || 0) + 1)
+  }
+  const total = Math.max(1, store.documents.length)
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([name, count], i) => ({
+      name,
+      count,
+      pct: Math.round((count / total) * 100),
+      color: PALETTE[i % PALETTE.length],
+    }))
+})
 
 function clearSearch() {
   store.libQuery = ''
   store.libSearchHits = []
+}
+
+function askSelectedInRag() {
+  store.openGlobalRag('selected', [...store.selectedIds])
+}
+
+function startEdit(doc: DocumentSummary) {
+  editingDoc.value = doc
+  editForm.filename = doc.filename
+  editForm.category = doc.category || ''
+  editForm.country = doc.country || ''
+  editForm.notes = doc.notes || ''
+}
+
+async function saveEdit() {
+  if (!editingDoc.value) return
+  savingMeta.value = true
+  try {
+    await store.updateDocMeta(editingDoc.value.id, {
+      filename: editForm.filename,
+      category: editForm.category,
+      country: editForm.country,
+      notes: editForm.notes,
+    })
+    editingDoc.value = null
+  } finally {
+    savingMeta.value = false
+  }
+}
+
+async function confirmDelete(doc: DocumentSummary) {
+  if (!window.confirm(`确认从个人图书馆删除《${doc.filename}》？`)) return
+  await store.removeDocument(doc.id)
+}
+
+async function batchDelete() {
+  const ids = [...store.selectedIds]
+  if (!ids.length || !window.confirm(`确认删除选中的 ${ids.length} 份文档？`)) return
+  for (const id of ids) {
+    await store.removeDocument(id)
+  }
 }
 </script>
 
@@ -165,11 +358,12 @@ function clearSearch() {
   min-height: 0;
   overflow-y: auto;
   background: var(--c-bg);
-  padding: clamp(18px, 3vw, 32px);
+  padding: clamp(18px, 3vw, 30px);
 }
 
 .lib-inner {
-  width: 100%;
+  max-width: 1420px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -182,64 +376,137 @@ function clearSearch() {
   gap: 12px;
   flex-wrap: wrap;
 }
-
 .head-actions {
   display: flex;
   gap: 10px;
+  flex-wrap: wrap;
+}
+
+.btn-danger-outline {
+  color: var(--c-danger);
+  border-color: rgba(201, 42, 42, 0.35);
+}
+.btn-danger-outline:hover:not(:disabled) {
+  background: rgba(201, 42, 42, 0.08);
+  border-color: var(--c-danger);
+}
+
+/* Visual overview bar */
+.viz-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.viz-card {
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.viz-wide {
+  grid-column: span 2;
+}
+.viz-label {
+  color: var(--c-text-3);
+}
+.viz-val {
+  font-size: 16pt;
+  font-weight: 700;
+  color: var(--c-text);
+}
+.viz-bar {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--c-bg);
+  overflow: hidden;
+}
+.viz-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--c-accent), #6b81f2);
+}
+
+.lang-bar {
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+  background: var(--c-bg);
+}
+.lang-seg {
+  display: block;
+  height: 100%;
+}
+.lang-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  color: var(--c-text-2);
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.legend-item i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
 }
 
 .filter-bar {
-  padding: 16px;
-  border-radius: 10px;
-  background: var(--c-panel);
-  border: 1px solid var(--c-border);
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding: 16px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
 }
 
 .search-wrap {
   position: relative;
   display: flex;
-  align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
+  align-items: center;
 }
-
 .s-icon {
   position: absolute;
-  left: 12px;
+  left: 14px;
   color: var(--c-text-3);
-  pointer-events: none;
 }
-
 .s-input {
   flex: 1;
-  min-width: 220px;
-  padding-left: 38px;
+  min-width: 0;
+  padding-left: 40px;
 }
 
 .filters-row {
   display: flex;
-  align-items: center;
-  gap: 10px;
   flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
 }
-
-.date-input {
-  width: 170px;
+.filters-row .select {
+  min-width: 150px;
 }
 
 .hits-panel {
-  padding: 16px;
-  border-radius: 10px;
   background: var(--c-panel);
   border: 1px solid var(--c-accent-line);
+  border-radius: 12px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
-
 .hits-list {
   display: flex;
   flex-direction: column;
@@ -247,10 +514,9 @@ function clearSearch() {
   max-height: 360px;
   overflow-y: auto;
 }
-
 .hit-card {
   padding: 12px 14px;
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--c-bg);
   border: 1px solid var(--c-border);
   cursor: pointer;
@@ -271,6 +537,7 @@ function clearSearch() {
   font-weight: 700;
   color: var(--c-accent);
 }
+.hit-loc,
 .hit-trans {
   color: var(--c-text-2);
 }
@@ -278,9 +545,8 @@ function clearSearch() {
 .lib-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
-  gap: 14px;
+  gap: 16px;
 }
-
 .empty-box {
   grid-column: 1 / -1;
   padding: 48px;
@@ -289,15 +555,14 @@ function clearSearch() {
 }
 
 .doc-card {
-  padding: 18px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--c-panel);
   border: 1px solid var(--c-border);
   box-shadow: var(--shadow-sm);
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  overflow: hidden;
   transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease), transform 0.2s var(--ease);
 }
 .doc-card:hover {
@@ -305,25 +570,69 @@ function clearSearch() {
   box-shadow: var(--shadow-md);
   transform: translateY(-2px);
 }
+.doc-card.selected {
+  border-color: var(--c-accent);
+  box-shadow: 0 0 0 2px var(--c-accent-soft);
+}
 
-.card-head {
+.cover-box {
+  position: relative;
+  height: 164px;
+  background: var(--c-canvas);
+  border-bottom: 1px solid var(--c-border);
+  overflow: hidden;
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
+  justify-content: center;
 }
-.chk {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
+.cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  transition: transform 0.35s var(--ease);
+}
+.cover-img.cover-figure {
+  object-fit: contain;
+  background: #ffffff;
+  padding: 8px;
+}
+.doc-card:hover .cover-img {
+  transform: scale(1.03);
+}
+.cover-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--c-text-3);
+  font-weight: 700;
+}
+
+.card-chk {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  width: 20px;
+  height: 20px;
+  accent-color: var(--c-accent);
+  cursor: pointer;
+}
+
+.card-body {
+  padding: 14px 16px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
 }
 .card-title {
   font-weight: 700;
+  color: var(--c-text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
 .card-meta-line {
   color: var(--c-text-2);
   white-space: nowrap;
@@ -334,20 +643,109 @@ function clearSearch() {
   color: var(--c-accent);
   font-weight: 600;
 }
+.card-notes {
+  color: var(--c-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .card-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding-top: 8px;
+  gap: 8px;
+  padding: 10px 14px 12px;
   border-top: 1px solid var(--c-border);
+  background: #fafbfd;
 }
-.date-txt {
+.cat-txt {
   color: var(--c-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .foot-btns {
   display: flex;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.btn-sm {
+  height: 32px;
+  padding: 0 10px;
+  box-shadow: none;
+}
+
+/* Edit modal */
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  z-index: 110;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.edit-modal {
+  width: 100%;
+  max-width: 520px;
+  background: var(--c-panel);
+  border-radius: 14px;
+  border: 1px solid var(--c-border);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.2);
+}
+.edit-head {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--c-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.edit-body {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.f-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.f-row span {
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+.edit-textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: var(--radius);
+  resize: vertical;
+}
+.edit-foot {
+  padding: 14px 20px;
+  border-top: 1px solid var(--c-border);
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+@media (max-width: 960px) {
+  .viz-strip {
+    grid-template-columns: 1fr 1fr;
+  }
+  .viz-wide {
+    grid-column: span 2;
+  }
+}
+@media (max-width: 600px) {
+  .viz-strip {
+    grid-template-columns: 1fr;
+  }
+  .viz-wide {
+    grid-column: span 1;
+  }
 }
 </style>

@@ -150,10 +150,43 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_blocks_doc ON blocks(document_id, page_index, block_order);
                 CREATE INDEX IF NOT EXISTS idx_summaries_doc ON summaries(document_id, scope);
                 CREATE INDEX IF NOT EXISTS idx_chat_doc ON chat_messages(document_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS ai_profiles (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    provider_type TEXT NOT NULL DEFAULT 'openai',
+                    base_url TEXT NOT NULL,
+                    api_key TEXT NOT NULL DEFAULT '',
+                    model_name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    last_status TEXT NOT NULL DEFAULT 'unknown',
+                    last_error TEXT NOT NULL DEFAULT '',
+                    last_latency_ms INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS rag_messages (
+                    id TEXT PRIMARY KEY,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    scope_mode TEXT NOT NULL DEFAULT 'all',
+                    doc_ids_json TEXT NOT NULL DEFAULT '[]',
+                    citations_json TEXT NOT NULL DEFAULT '[]',
+                    model_label TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             # Safe migrations for existing databases
             self._ensure_column(conn, "documents", "country", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "documents", "notes", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "documents", "translation_status", "TEXT NOT NULL DEFAULT 'none'")
             self._ensure_column(conn, "pages", "translated_markdown", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "blocks", "translated_content", "TEXT DEFAULT ''")
@@ -273,18 +306,64 @@ class Database:
             self.recompute_batch(doc["batch_id"])
         return doc
 
-    def _hydrate_doc(self, row: sqlite3.Row) -> dict[str, Any]:
+    def _hydrate_doc(
+        self, row: sqlite3.Row, fig_doc_ids: set[str] | None = None
+    ) -> dict[str, Any]:
         d = dict(row)
         d["languages"] = json.loads(d.pop("languages_json") or "[]")
         d["metrics"] = json.loads(d.pop("metrics_json") or "{}")
         d.setdefault("country", "")
+        d.setdefault("notes", "")
         d.setdefault("translation_status", "none")
+        d["has_figures"] = d["id"] in fig_doc_ids if fig_doc_ids is not None else False
+        d["thumbnail_url"] = (
+            f"{settings.api_prefix}/documents/{d['id']}/thumbnail"
+            if d.get("page_count", 0) > 0 or d["has_figures"]
+            else ""
+        )
         return d
+
+    def _figure_doc_id_set(self, conn: sqlite3.Connection, doc_id: str | None = None) -> set[str]:
+        if doc_id:
+            row = conn.execute(
+                "SELECT 1 FROM blocks WHERE document_id = ? AND COALESCE(image_path, '') != '' LIMIT 1",
+                (doc_id,),
+            ).fetchone()
+            return {doc_id} if row else set()
+        rows = conn.execute(
+            "SELECT DISTINCT document_id FROM blocks WHERE COALESCE(image_path, '') != ''"
+        ).fetchall()
+        return {r["document_id"] for r in rows}
 
     def get_document(self, doc_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
-            return self._hydrate_doc(row) if row else None
+            if not row:
+                return None
+            fig_ids = self._figure_doc_id_set(conn, doc_id=doc_id)
+            return self._hydrate_doc(row, fig_ids)
+
+    def get_document_thumbnail_source(self, doc_id: str) -> str:
+        """Return cropped figure image path if available, otherwise page 0 original image."""
+        with self.connect() as conn:
+            blk = conn.execute(
+                """
+                SELECT image_path FROM blocks
+                WHERE document_id = ? AND COALESCE(image_path, '') != ''
+                ORDER BY page_index ASC, block_order ASC
+                LIMIT 1
+                """,
+                (doc_id,),
+            ).fetchone()
+            if blk and blk["image_path"]:
+                return str(blk["image_path"])
+            page = conn.execute(
+                "SELECT original_image_path FROM pages WHERE document_id = ? ORDER BY page_index ASC LIMIT 1",
+                (doc_id,),
+            ).fetchone()
+            if page and page["original_image_path"]:
+                return str(page["original_image_path"])
+        return ""
 
     def list_documents(
         self,
@@ -325,7 +404,8 @@ class Database:
             rows = conn.execute(
                 f"SELECT * FROM documents {where} ORDER BY created_at DESC", params
             ).fetchall()
-            docs = [self._hydrate_doc(r) for r in rows]
+            fig_ids = self._figure_doc_id_set(conn)
+            docs = [self._hydrate_doc(r, fig_ids) for r in rows]
         if language:
             docs = [
                 d
@@ -714,6 +794,210 @@ class Database:
     def clear_chat_messages(self, doc_id: str) -> None:
         with self.connect() as conn:
             conn.execute("DELETE FROM chat_messages WHERE document_id = ?", (doc_id,))
+
+    # --- App Settings ---
+    def get_setting(self, key: str, default: str = "") -> str:
+        with self.connect() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+            return str(row["value"]) if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (key, value, now),
+            )
+
+    # --- AI API Profiles (ccswitch-style) ---
+    @staticmethod
+    def _mask_key(key: str) -> str:
+        k = (key or "").strip()
+        if not k:
+            return ""
+        if len(k) <= 8:
+            return "*" * len(k)
+        return f"{k[:4]}••••{k[-4:]}"
+
+    def _hydrate_profile(self, row: sqlite3.Row, active_id: str) -> dict[str, Any]:
+        d = dict(row)
+        raw_key = d.pop("api_key", "") or ""
+        d["api_key_masked"] = self._mask_key(raw_key)
+        d["has_api_key"] = bool(raw_key)
+        d["is_active"] = d["id"] == active_id
+        return d
+
+    def list_ai_profiles(self) -> list[dict[str, Any]]:
+        active_id = self.get_setting("active_ai_profile_id", "local")
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM ai_profiles ORDER BY updated_at DESC").fetchall()
+            return [self._hydrate_profile(r, active_id) for r in rows]
+
+    def get_ai_profile_raw(self, profile_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM ai_profiles WHERE id = ?", (profile_id,)).fetchone()
+            return dict(row) if row else None
+
+    def upsert_ai_profile(
+        self,
+        profile_id: str,
+        name: str,
+        provider_type: str,
+        base_url: str,
+        api_key: str,
+        model_name: str,
+        description: str = "",
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self.connect() as conn:
+            existing = conn.execute("SELECT api_key, created_at FROM ai_profiles WHERE id = ?", (profile_id,)).fetchone()
+            final_key = api_key if api_key.strip() else (existing["api_key"] if existing else "")
+            created_at = existing["created_at"] if existing else now
+            conn.execute(
+                """
+                INSERT INTO ai_profiles (
+                    id, name, provider_type, base_url, api_key, model_name, description,
+                    last_status, last_error, last_latency_ms, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'unknown', '', 0, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    provider_type = excluded.provider_type,
+                    base_url = excluded.base_url,
+                    api_key = excluded.api_key,
+                    model_name = excluded.model_name,
+                    description = excluded.description,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    profile_id,
+                    name.strip(),
+                    provider_type.strip() or "openai",
+                    base_url.strip().rstrip("/"),
+                    final_key.strip(),
+                    model_name.strip(),
+                    description.strip(),
+                    created_at,
+                    now,
+                ),
+            )
+            active_id = self.get_setting("active_ai_profile_id", "local")
+            row = conn.execute("SELECT * FROM ai_profiles WHERE id = ?", (profile_id,)).fetchone()
+            assert row is not None
+            return self._hydrate_profile(row, active_id)
+
+    def update_ai_profile_test_status(
+        self, profile_id: str, status: str, error_msg: str, latency_ms: int
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE ai_profiles
+                SET last_status = ?, last_error = ?, last_latency_ms = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (status, error_msg[:500], int(latency_ms), utc_now(), profile_id),
+            )
+
+    def delete_ai_profile(self, profile_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM ai_profiles WHERE id = ?", (profile_id,))
+        if self.get_setting("active_ai_profile_id", "local") == profile_id:
+            self.set_setting("active_ai_profile_id", "local")
+        return cur.rowcount > 0
+
+    # --- Global RAG Messages & Multi-Doc Corpus ---
+    def add_rag_message(
+        self,
+        msg_id: str,
+        role: str,
+        content: str,
+        scope_mode: str,
+        document_ids: list[str],
+        citations: list[dict[str, Any]],
+        model_label: str = "",
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO rag_messages (
+                    id, role, content, scope_mode, doc_ids_json, citations_json, model_label, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    msg_id,
+                    role,
+                    content,
+                    scope_mode,
+                    json.dumps(document_ids, ensure_ascii=False),
+                    json.dumps(citations, ensure_ascii=False),
+                    model_label,
+                    now,
+                ),
+            )
+        return {
+            "id": msg_id,
+            "role": role,
+            "content": content,
+            "scope_mode": scope_mode,
+            "document_ids": document_ids,
+            "citations": citations,
+            "model_label": model_label,
+            "created_at": now,
+        }
+
+    def list_rag_messages(self, limit: int = 80) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM rag_messages ORDER BY created_at ASC LIMIT ?", (limit,)
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["document_ids"] = json.loads(d.pop("doc_ids_json") or "[]")
+            d["citations"] = json.loads(d.pop("citations_json") or "[]")
+            out.append(d)
+        return out
+
+    def clear_rag_messages(self) -> None:
+        with self.connect() as conn:
+            conn.execute("DELETE FROM rag_messages")
+
+    def query_rag_corpus(self, document_ids: list[str] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Load documents + all searchable blocks for scoped multi-document RAG."""
+        with self.connect() as conn:
+            if document_ids:
+                placeholders = ",".join("?" for _ in document_ids)
+                doc_rows = conn.execute(
+                    f"SELECT id, filename, country, primary_language, page_count FROM documents WHERE id IN ({placeholders})",
+                    document_ids,
+                ).fetchall()
+                blk_rows = conn.execute(
+                    f"""
+                    SELECT id, document_id, page_index, block_order, block_label,
+                           content, edited_content, translated_content
+                    FROM blocks
+                    WHERE document_id IN ({placeholders})
+                    ORDER BY document_id, page_index ASC, block_order ASC
+                    """,
+                    document_ids,
+                ).fetchall()
+            else:
+                doc_rows = conn.execute(
+                    "SELECT id, filename, country, primary_language, page_count FROM documents WHERE status = 'completed'"
+                ).fetchall()
+                blk_rows = conn.execute(
+                    """
+                    SELECT id, document_id, page_index, block_order, block_label,
+                           content, edited_content, translated_content
+                    FROM blocks
+                    ORDER BY document_id, page_index ASC, block_order ASC
+                    """
+                ).fetchall()
+        return [dict(r) for r in doc_rows], [dict(r) for r in blk_rows]
 
 
 db = Database()

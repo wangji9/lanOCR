@@ -94,6 +94,8 @@ class OCRTaskManager:
         self._page_ocr_pool: concurrent.futures.ThreadPoolExecutor | None = None
         self._active_lock = threading.Lock()
         self._active_jobs: set[str] = set()
+        self._idle_stop = threading.Event()
+        self._idle_thread: threading.Thread | None = None
 
     def start(self) -> None:
         if self._preprocess_pool is None:
@@ -110,6 +112,12 @@ class OCRTaskManager:
                 max_workers=max(4, settings.pipeline_pool_size * 2),
                 thread_name_prefix="lanocr-page",
             )
+        if self._idle_thread is None or not self._idle_thread.is_alive():
+            self._idle_stop.clear()
+            self._idle_thread = threading.Thread(
+                target=self._vram_idle_watcher, name="lanocr-vram-gc", daemon=True
+            )
+            self._idle_thread.start()
         logger.info(
             "TaskManager started: preprocess_processes=%d, doc_workers=%d, pipeline_pool=%d",
             settings.preprocess_processes,
@@ -118,12 +126,57 @@ class OCRTaskManager:
         )
 
     def shutdown(self) -> None:
+        self._idle_stop.set()
         for pool in (self._doc_pool, self._page_ocr_pool, self._preprocess_pool):
             if pool is not None:
                 pool.shutdown(wait=False, cancel_futures=True)
         self._doc_pool = None
         self._page_ocr_pool = None
         self._preprocess_pool = None
+
+    def release_all_vram(self) -> dict[str, Any]:
+        if self.active_job_count > 0:
+            return {
+                "released": False,
+                "pipelines_freed": 0,
+                "vllm_slept": False,
+                "ollama_unloaded": False,
+                "message": f"当前仍有 {self.active_job_count} 个解析任务运行中，暂不释放显存。",
+            }
+        freed, vllm_slept = ocr_engine.release_vram()
+        ollama_unloaded = ai_service.release_ollama_vram()
+        parts: list[str] = []
+        if freed:
+            parts.append(f"已卸载 {freed} 个版面分析实例")
+        if vllm_slept:
+            parts.append("vLLM 已进入休眠释放显存")
+        if ollama_unloaded:
+            parts.append("本地语言模型已卸载")
+        msg = "；".join(parts) if parts else "显存已处于空闲释放状态"
+        return {
+            "released": True,
+            "pipelines_freed": freed,
+            "vllm_slept": vllm_slept,
+            "ollama_unloaded": ollama_unloaded,
+            "message": msg,
+        }
+
+    def _vram_idle_watcher(self) -> None:
+        while not self._idle_stop.wait(20.0):
+            try:
+                auto_rel = db.get_setting("auto_release_vram", "true") == "true"
+                if not auto_rel or self.active_job_count > 0:
+                    continue
+                idle_limit = float(db.get_setting("vram_idle_seconds", str(settings.vram_idle_release_seconds)) or settings.vram_idle_release_seconds)
+                if idle_limit <= 0:
+                    continue
+                idle_sec = min(ocr_engine.idle_seconds, ai_service.idle_seconds)
+                if idle_sec >= idle_limit and not ocr_engine.is_vram_sleeping():
+                    res = self.release_all_vram()
+                    if res["released"]:
+                        logger.info("Auto-released idle GPU VRAM (idle=%.0fs): %s", idle_sec, res["message"])
+            except Exception as exc:
+                logger.debug("VRAM idle watcher error: %s", exc)
 
     @property
     def active_job_count(self) -> int:
@@ -179,6 +232,12 @@ class OCRTaskManager:
                     fut.result()
                 except Exception as exc:
                     logger.warning("Pipelined page summary error for %s: %s", doc_id, exc)
+
+            # Guarantee every page has a summary (backfill any missing/transiently failed pages)
+            try:
+                ai_service.generate_summaries(doc_id, "page", force=False)
+            except Exception as exc:
+                logger.warning("Page summary backfill error for %s: %s", doc_id, exc)
 
             # Compute document & section summaries concurrently after translations settle
             doc_sum_fut = ai_service._summary_pool.submit(ai_service.generate_summaries, doc_id, "document", True)

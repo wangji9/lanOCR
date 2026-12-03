@@ -2,16 +2,20 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { ocrApi } from '@/api/client'
 import type {
+  AIProfile,
+  AIProfileTestResult,
   BlockItem,
   ChatMessage,
   DocumentDetail,
   DocumentSearchHit,
   DocumentSummary,
+  GlobalRagMessage,
   PreprocessMode,
   SearchHit,
   SummaryItem,
   SummaryScope,
   SystemStatus,
+  VramReleaseResult,
 } from '@/types/ocr'
 
 export interface ReaderSettings {
@@ -59,9 +63,11 @@ export const useOcrStore = defineStore('ocr', () => {
 
   // Sidebar & Library filters
   const sidebarSearch = ref('')
+  const sidebarFilter = ref<'all' | 'processing' | 'translated' | 'figures'>('all')
   const libQuery = ref('')
   const libLanguage = ref('')
   const libCountry = ref('')
+  const libCategory = ref('')
   const libDatePreset = ref<'all' | 'today' | '7d' | '30d' | 'custom'>('all')
   const libDateFrom = ref('')
   const libDateTo = ref('')
@@ -86,6 +92,15 @@ export const useOcrStore = defineStore('ocr', () => {
   const chatSending = ref(false)
   const streamingMsgId = ref<string | null>(null)
 
+  // ccswitch API profiles & Global Floating RAG state
+  const aiProfiles = ref<AIProfile[]>([])
+  const ragOpen = ref(false)
+  const ragScopeMode = ref<'all' | 'selected' | 'current'>('all')
+  const ragSelectedDocIds = ref<string[]>([])
+  const ragMessages = ref<GlobalRagMessage[]>([])
+  const ragSending = ref(false)
+  const streamingRagId = ref<string | null>(null)
+
   const exportOpen = ref(false)
   const exportTargetIds = ref<string[]>([])
 
@@ -95,8 +110,21 @@ export const useOcrStore = defineStore('ocr', () => {
 
   const filteredSidebarDocs = computed(() => {
     const q = sidebarSearch.value.trim().toLowerCase()
-    if (!q) return documents.value
-    return documents.value.filter((d) => d.filename.toLowerCase().includes(q))
+    return documents.value.filter((d) => {
+      if (sidebarFilter.value === 'processing' && d.status !== 'processing' && d.status !== 'queued') return false
+      if (sidebarFilter.value === 'translated' && d.translation_status !== 'completed') return false
+      if (sidebarFilter.value === 'figures' && !d.has_figures) return false
+      if (q && !d.filename.toLowerCase().includes(q)) return false
+      return true
+    })
+  })
+
+  const availableCategories = computed(() => {
+    const set = new Set<string>()
+    for (const d of documents.value) {
+      if (d.category) set.add(d.category)
+    }
+    return Array.from(set).sort()
   })
 
   const availableLanguages = computed(() => {
@@ -150,10 +178,16 @@ export const useOcrStore = defineStore('ocr', () => {
         return false
       }
       if (libCountry.value && d.country !== libCountry.value) return false
+      if (libCategory.value && d.category !== libCategory.value) return false
       const day = (d.created_at || '').slice(0, 10)
       if (from && day < from) return false
       if (to && day > to) return false
-      if (q && !d.filename.toLowerCase().includes(q) && !(d.country || '').toLowerCase().includes(q)) {
+      if (
+        q &&
+        !d.filename.toLowerCase().includes(q) &&
+        !(d.country || '').toLowerCase().includes(q) &&
+        !(d.notes || '').toLowerCase().includes(q)
+      ) {
         return false
       }
       return true
@@ -514,9 +548,170 @@ export const useOcrStore = defineStore('ocr', () => {
   }
 
   async function init() {
-    await Promise.all([refreshHealth(), loadDocuments()])
+    await Promise.all([refreshHealth(), loadDocuments(), loadAiProfiles(), loadRagHistory()])
     connectEvents()
     if (!healthTimer) healthTimer = window.setInterval(refreshHealth, 15000)
+  }
+
+  async function updateDocMeta(
+    docId: string,
+    payload: { filename?: string; category?: string; country?: string; notes?: string }
+  ) {
+    const updated = await ocrApi.updateDocumentMeta(docId, payload)
+    upsertDoc(updated)
+    if (activeDocument.value?.id === docId) {
+      Object.assign(activeDocument.value, updated)
+    }
+    return updated
+  }
+
+  async function loadAiProfiles() {
+    try {
+      aiProfiles.value = await ocrApi.listAiProfiles()
+    } catch {
+      // ignore on first load
+    }
+  }
+
+  async function saveAiProfile(
+    payload: {
+      name: string
+      provider_type?: string
+      base_url: string
+      api_key: string
+      model_name: string
+      description?: string
+    },
+    profileId?: string
+  ) {
+    const saved = profileId
+      ? await ocrApi.updateAiProfile(profileId, payload)
+      : await ocrApi.createAiProfile(payload)
+    await loadAiProfiles()
+    return saved
+  }
+
+  async function deleteAiProfile(profileId: string) {
+    await ocrApi.deleteAiProfile(profileId)
+    await Promise.all([loadAiProfiles(), refreshHealth()])
+  }
+
+  async function activateAiProfile(profileId: string) {
+    await ocrApi.activateAiProfile(profileId)
+    await Promise.all([loadAiProfiles(), refreshHealth()])
+  }
+
+  async function testAiProfile(
+    payload: { base_url: string; api_key: string; model_name: string },
+    profileId?: string
+  ): Promise<AIProfileTestResult> {
+    const res = profileId
+      ? await ocrApi.testAiProfileSaved(profileId)
+      : await ocrApi.testAiProfileRaw(payload)
+    if (profileId) await loadAiProfiles()
+    return res
+  }
+
+  async function loadRagHistory() {
+    try {
+      ragMessages.value = await ocrApi.getRagHistory()
+    } catch {
+      // ignore
+    }
+  }
+
+  function openGlobalRag(scope?: 'all' | 'selected' | 'current', docIds?: string[]) {
+    if (scope) ragScopeMode.value = scope
+    if (docIds) ragSelectedDocIds.value = docIds
+    ragOpen.value = true
+  }
+
+  async function sendGlobalRag(question: string) {
+    const q = question.trim()
+    if (!q) return
+    let docIds: string[] = []
+    if (ragScopeMode.value === 'current' && activeDocument.value) {
+      docIds = [activeDocument.value.id]
+    } else if (ragScopeMode.value === 'selected') {
+      docIds = [...ragSelectedDocIds.value]
+    }
+    const userId = `rag-u-${Date.now()}`
+    const botId = `rag-a-${Date.now()}`
+    ragMessages.value.push(
+      {
+        id: userId,
+        role: 'user',
+        content: q,
+        scope_mode: ragScopeMode.value,
+        document_ids: docIds,
+        citations: [],
+        model_label: '',
+        created_at: new Date().toISOString(),
+      },
+      {
+        id: botId,
+        role: 'assistant',
+        content: '',
+        scope_mode: ragScopeMode.value,
+        document_ids: docIds,
+        citations: [],
+        model_label: systemStatus.value?.active_ai_label || '',
+        created_at: new Date().toISOString(),
+      }
+    )
+    ragSending.value = true
+    streamingRagId.value = botId
+
+    const findBot = () => ragMessages.value.find((m) => m.id === botId)
+    try {
+      await ocrApi.streamGlobalRag(
+        { question: q, scope_mode: ragScopeMode.value, document_ids: docIds },
+        {
+          onCitations(cites) {
+            const bot = findBot()
+            if (bot) bot.citations = cites
+          },
+          onDelta(delta) {
+            const bot = findBot()
+            if (bot) bot.content += delta
+          },
+          onDone(saved) {
+            const idx = ragMessages.value.findIndex((m) => m.id === botId)
+            if (idx >= 0) ragMessages.value[idx] = saved
+          },
+          onError(msg) {
+            showError(msg)
+          },
+        }
+      )
+    } catch (err: any) {
+      const bot = findBot()
+      if (bot && !bot.content) {
+        ragMessages.value = ragMessages.value.filter((m) => m.id !== botId)
+      }
+      showError(err?.message || '全局检索问答失败')
+    } finally {
+      ragSending.value = false
+      streamingRagId.value = null
+    }
+  }
+
+  async function clearGlobalRag() {
+    await ocrApi.clearRagHistory()
+    ragMessages.value = []
+  }
+
+  async function updateSystemPrefs(payload: {
+    auto_release_vram?: boolean
+    vram_idle_seconds?: number
+  }) {
+    systemStatus.value = await ocrApi.updateSystemPreferences(payload)
+  }
+
+  async function releaseVramNow(): Promise<VramReleaseResult> {
+    const res = await ocrApi.releaseVram()
+    await refreshHealth()
+    return res
   }
 
   return {
@@ -526,6 +721,28 @@ export const useOcrStore = defineStore('ocr', () => {
     filteredLibraryDocs,
     availableLanguages,
     availableCountries,
+    availableCategories,
+    sidebarFilter,
+    libCategory,
+    aiProfiles,
+    ragOpen,
+    ragScopeMode,
+    ragSelectedDocIds,
+    ragMessages,
+    ragSending,
+    streamingRagId,
+    loadAiProfiles,
+    saveAiProfile,
+    deleteAiProfile,
+    activateAiProfile,
+    testAiProfile,
+    loadRagHistory,
+    openGlobalRag,
+    sendGlobalRag,
+    clearGlobalRag,
+    updateDocMeta,
+    updateSystemPrefs,
+    releaseVramNow,
     activeDocument,
     activePageIndex,
     currentPage,

@@ -8,6 +8,7 @@ services:
     environment:
       - CUDA_VISIBLE_DEVICES=${GPU_DEVICE:-0}
       - HF_ENDPOINT=https://hf-mirror.com
+      - VLLM_SERVER_DEV_MODE=1
     volumes:
       - ${MODEL_DIR:-/mnt/disk_2T/wangji/lanocr/models/PaddleOCR-VL-1.8_infer}:/model:ro
     command:
@@ -17,6 +18,7 @@ services:
       - --trust-remote-code
       - --dtype
       - bfloat16
+      - --enable-sleep-mode
       - --max-model-len
       - "32768"
       - --max-num-batched-tokens
@@ -69,7 +71,10 @@ services:
       - VL_REC_API_MODEL_NAME=PaddleOCR-VL-1.8-0.9B
       - LLM_BASE_URL=${LLM_BASE_URL:-http://wangji-paperpulse-llm:11434/v1}
       - LLM_MODEL=${LLM_MODEL:-qwen3:4b-instruct-2507-q4_K_M}
+      - LOCAL_TRANSLATE_MODEL=${LOCAL_TRANSLATE_MODEL:-hy-mt1.5:7b}
       - LLM_API_KEY=${LLM_API_KEY:-ollama}
+      - LLM_KEEP_ALIVE=${LLM_KEEP_ALIVE:-2m}
+      - VRAM_IDLE_RELEASE_SECONDS=${VRAM_IDLE_RELEASE_SECONDS:-180}
       - AUTO_TRANSLATE_ZH=${AUTO_TRANSLATE_ZH:-true}
       - TRANSLATE_WORKERS=${TRANSLATE_WORKERS:-4}
       - USE_LAYOUT_DEFORM=false

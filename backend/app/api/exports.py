@@ -21,14 +21,17 @@ def download_document_export(
     doc_id: str,
     format: ExportFormat = Query("docx"),
     layout: ExportLayout = Query("reading"),
+    sections: str = Query("ocr,translation,summary,chat"),
     include_language_tags: bool = Query(True),
     include_original_images: bool = Query(True),
 ) -> Response:
+    sec_list = [s.strip() for s in sections.split(",") if s.strip()] or ["ocr"]
     try:
         data, filename, mime = export_document(
             doc_id=doc_id,
             fmt=format,
             layout=layout,
+            sections=sec_list,
             include_language_tags=include_language_tags,
             include_original_images=include_original_images,
         )
@@ -52,6 +55,7 @@ def download_batch_export(req: BatchExportRequest) -> Response:
         document_ids=req.document_ids,
         fmt=req.format,
         layout=req.layout,
+        sections=list(req.sections),
         include_language_tags=req.include_language_tags,
         include_original_images=req.include_original_images,
     )

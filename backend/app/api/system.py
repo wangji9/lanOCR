@@ -4,7 +4,7 @@ from fastapi import APIRouter
 
 from app.core.config import settings
 from app.core.database import db
-from app.models.schemas import SystemStatus
+from app.models.schemas import AppPrefsUpdate, SystemStatus, VramReleaseOut
 from app.services.ai_service import ai_service
 from app.services.ocr_engine import is_paddle_cuda_available, ocr_engine
 from app.services.task_manager import task_manager
@@ -16,7 +16,11 @@ router = APIRouter(prefix="/system", tags=["system"])
 def health_check() -> SystemStatus:
     connected, models = ocr_engine.check_vllm_health()
     llm_ok, llm_model = ai_service.check_llm_health()
+    trans_rt = ai_service.resolve_runtime_llm("translate")
+    gen_rt = ai_service.resolve_runtime_llm("general")
     total_docs = len(db.list_documents())
+    auto_rel = db.get_setting("auto_release_vram", "true") == "true"
+    idle_sec = int(db.get_setting("vram_idle_seconds", str(settings.vram_idle_release_seconds)) or settings.vram_idle_release_seconds)
     return SystemStatus(
         status="ok",
         model_name=settings.vl_rec_api_model_name,
@@ -25,7 +29,13 @@ def health_check() -> SystemStatus:
         vllm_models=models,
         llm_connected=llm_ok,
         llm_model=llm_model,
+        translate_model=trans_rt["model"],
+        active_ai_profile_id=gen_rt["profile_id"],
+        active_ai_label=gen_rt["label"],
         paddle_cuda=is_paddle_cuda_available(),
+        vram_sleeping=ocr_engine.is_vram_sleeping(),
+        auto_release_vram=auto_rel,
+        vram_idle_seconds=idle_sec,
         preprocess_processes=settings.preprocess_processes,
         ocr_workers=settings.ocr_workers,
         pipeline_pool_size=settings.pipeline_pool_size,
@@ -33,3 +43,20 @@ def health_check() -> SystemStatus:
         active_jobs=task_manager.active_job_count,
         total_documents=total_docs,
     )
+
+
+@router.patch("/preferences", response_model=SystemStatus)
+def update_preferences(body: AppPrefsUpdate) -> SystemStatus:
+    if body.active_ai_profile_id is not None:
+        db.set_setting("active_ai_profile_id", body.active_ai_profile_id)
+    if body.auto_release_vram is not None:
+        db.set_setting("auto_release_vram", "true" if body.auto_release_vram else "false")
+    if body.vram_idle_seconds is not None:
+        val = max(30, min(3600, int(body.vram_idle_seconds)))
+        db.set_setting("vram_idle_seconds", str(val))
+    return health_check()
+
+
+@router.post("/release-vram", response_model=VramReleaseOut)
+def release_vram() -> dict[str, object]:
+    return task_manager.release_all_vram()

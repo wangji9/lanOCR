@@ -1,7 +1,7 @@
 <template>
   <main class="home">
     <div class="hero">
-      <h1>多语种文档智能解析平台</h1>
+      <h1>文澜智析 · 多语种文档智能解析</h1>
 
       <div
         class="dropcard"

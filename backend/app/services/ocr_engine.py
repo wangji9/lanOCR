@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import base64
+import gc
 import logging
 import queue
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -143,6 +145,77 @@ class PaddleOCRVLEngine:
         self._pool: queue.Queue[Any] = queue.Queue()
         self._created = 0
         self._pipeline_error: str | None = None
+        self._last_used = time.monotonic()
+        self._vllm_sleeping = False
+
+    def touch(self) -> None:
+        self._last_used = time.monotonic()
+
+    @property
+    def idle_seconds(self) -> float:
+        return max(0.0, time.monotonic() - self._last_used)
+
+    def _vllm_root(self) -> str:
+        url = settings.vl_rec_server_url.rstrip("/")
+        return url[:-3] if url.endswith("/v1") else url
+
+    def is_vram_sleeping(self) -> bool:
+        try:
+            with httpx.Client(timeout=2.0) as client:
+                r = client.get(f"{self._vllm_root()}/is_sleeping")
+                if r.status_code == 200:
+                    sleeping = bool(r.json().get("is_sleeping", False))
+                    self._vllm_sleeping = sleeping
+                    return sleeping and self._created == 0
+        except Exception:
+            pass
+        return self._vllm_sleeping and self._created == 0
+
+    def ensure_vllm_awake(self) -> None:
+        self.touch()
+        root = self._vllm_root()
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                chk = client.get(f"{root}/is_sleeping")
+                if chk.status_code == 200 and chk.json().get("is_sleeping"):
+                    logger.info("Waking vLLM PaddleOCR-VL-1.8 from sleep mode...")
+                    client.post(f"{root}/wake_up")
+                self._vllm_sleeping = False
+        except Exception as exc:
+            logger.debug("vLLM wake check skipped: %s", exc)
+
+    def release_vram(self) -> tuple[int, bool]:
+        """Release PaddleOCR layout pipelines + vLLM GPU memory when idle or requested."""
+        freed = 0
+        with self._init_lock:
+            drained: list[Any] = []
+            while True:
+                try:
+                    drained.append(self._pool.get_nowait())
+                except queue.Empty:
+                    break
+            freed = len(drained)
+            drained.clear()
+            self._created = 0
+            gc.collect()
+            try:
+                import paddle
+
+                if paddle.is_compiled_with_cuda():
+                    paddle.device.cuda.empty_cache()
+            except Exception as exc:
+                logger.debug("Paddle CUDA empty_cache skipped: %s", exc)
+
+        vllm_slept = False
+        try:
+            with httpx.Client(timeout=12.0) as client:
+                r = client.post(f"{self._vllm_root()}/sleep", params={"level": 1})
+                if r.status_code == 200:
+                    vllm_slept = True
+                    self._vllm_sleeping = True
+        except Exception as exc:
+            logger.debug("vLLM sleep call skipped: %s", exc)
+        return freed, vllm_slept
 
     @property
     def pool_size(self) -> int:
@@ -242,6 +315,7 @@ class PaddleOCRVLEngine:
         """Parse a batch of pages together so PP-DocLayoutV4 & vLLM maximize batch concurrency."""
         if not image_paths:
             return []
+        self.ensure_vllm_awake()
 
         dims: list[tuple[int, int]] = []
         for p in image_paths:
@@ -267,11 +341,15 @@ class PaddleOCRVLEngine:
                 logger.warning("Batch PaddleOCRVL predict error, falling back to per-page: %s", exc)
             finally:
                 self._release_pipeline(pipeline)
+                self.touch()
 
-        return [
-            self._parse_with_vllm_direct(image_paths[i], page_indices[i], dims[i][0], dims[i][1])
-            for i in range(len(image_paths))
-        ]
+        try:
+            return [
+                self._parse_with_vllm_direct(image_paths[i], page_indices[i], dims[i][0], dims[i][1])
+                for i in range(len(image_paths))
+            ]
+        finally:
+            self.touch()
 
     def parse_page(self, image_path: str, page_index: int) -> ParsedPage:
         return self.parse_pages_batch([image_path], [page_index])[0]

@@ -1,6 +1,7 @@
 export type PreprocessMode = 'auto' | 'photo' | 'scan' | 'electronic' | 'none'
 export type ExportFormat = 'docx' | 'pdf' | 'html' | 'md' | 'txt' | 'json'
 export type ExportLayout = 'original' | 'reading'
+export type ExportSection = 'ocr' | 'translation' | 'summary' | 'chat'
 export type SummaryScope = 'document' | 'page' | 'section'
 
 export interface LanguageTag {
@@ -56,6 +57,9 @@ export interface DocumentSummary {
   file_size: number
   category: string
   country: string
+  notes: string
+  thumbnail_url: string
+  has_figures: boolean
   preprocess_mode: string
   detected_quality: string
   status: 'queued' | 'processing' | 'completed' | 'failed' | string
@@ -150,13 +154,74 @@ export interface SystemStatus {
   vllm_models: string[]
   llm_connected: boolean
   llm_model: string
+  translate_model: string
+  active_ai_profile_id: string
+  active_ai_label: string
   paddle_cuda: boolean
+  vram_sleeping: boolean
+  auto_release_vram: boolean
+  vram_idle_seconds: number
   preprocess_processes: number
   ocr_workers: number
   pipeline_pool_size: number
   vl_rec_max_concurrency: number
   active_jobs: number
   total_documents: number
+}
+
+export interface AIProfile {
+  id: string
+  name: string
+  provider_type: string
+  base_url: string
+  api_key_masked: string
+  has_api_key: boolean
+  model_name: string
+  description: string
+  last_status: string
+  last_error: string
+  last_latency_ms: number
+  is_active: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface AIProfileTestResult {
+  ok: boolean
+  status_code: number
+  latency_ms: number
+  stage: string
+  summary: string
+  diagnostic_detail: string
+  available_models: string[]
+}
+
+export interface RagCitation {
+  document_id: string
+  filename: string
+  page_index: number
+  page_number: number
+  block_id: string
+  excerpt: string
+}
+
+export interface GlobalRagMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  scope_mode: 'all' | 'selected' | 'current' | string
+  document_ids: string[]
+  citations: RagCitation[]
+  model_label: string
+  created_at: string
+}
+
+export interface VramReleaseResult {
+  released: boolean
+  pipelines_freed: number
+  vllm_slept: boolean
+  ollama_unloaded: boolean
+  message: string
 }
 
 export const BLOCK_LABEL_ZH: Record<string, string> = {
