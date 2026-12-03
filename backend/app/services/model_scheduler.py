@@ -21,6 +21,7 @@ class GPUModelScheduler:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._ocr_active: set[str] = set()
+        self._translate_active: set[str] = set()
         self._current_llm_model: str = ""
 
     def _ollama_root(self) -> str:
@@ -88,6 +89,23 @@ class GPUModelScheduler:
         if need_switch:
             self.unload_ollama_models(keep_model=target_model)
             logger.info("GPU scheduler: switched local LLM %s -> %s", prev, target_model)
+
+    def acquire_translation(self, doc_id: str) -> None:
+        """Track an active translation task so its model stays resident until completion."""
+        with self._lock:
+            self._translate_active.add(doc_id)
+
+    def release_translation(self, doc_id: str, is_local: bool = True) -> bool:
+        """Release the local translation model once no translation jobs remain active."""
+        with self._lock:
+            self._translate_active.discard(doc_id)
+            idle_trans = len(self._translate_active) == 0
+        if not is_local or not idle_trans:
+            return False
+        unloaded = self.unload_ollama_models()
+        if unloaded:
+            logger.info("GPU scheduler: released translation model after %s finished", doc_id)
+        return unloaded
 
 
 model_scheduler = GPUModelScheduler()

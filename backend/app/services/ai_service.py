@@ -300,6 +300,31 @@ class PaddleAIService:
             pass
         return False, runtime["model"]
 
+    @staticmethod
+    def _is_ctx_overflow_error(exc: Exception) -> bool:
+        if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code != 400:
+            return False
+        body = (exc.response.text or "").lower()
+        return "exceed_context_size" in body or "context" in body or "n_ctx" in body
+
+    @staticmethod
+    def _cap_messages_chars(messages: list[dict[str, str]], max_user_chars: int = 4400) -> list[dict[str, str]]:
+        """Trim oversized user prompts safely while keeping trailing user questions intact."""
+        capped: list[dict[str, str]] = []
+        for msg in messages:
+            m = dict(msg)
+            content = m.get("content") or ""
+            if m.get("role") == "user" and len(content) > max_user_chars:
+                q_idx = content.rfind("\n\n用户问题：")
+                if q_idx != -1 and len(content) - q_idx < max_user_chars // 2:
+                    tail = content[q_idx:]
+                    head_budget = max(400, max_user_chars - len(tail) - 32)
+                    m["content"] = content[:head_budget] + "\n...[部分内容已精简以适配上下文]..." + tail
+                else:
+                    m["content"] = content[:max_user_chars] + "\n...[部分内容已精简以适配上下文]"
+            capped.append(m)
+        return capped
+
     def _chat_completion(
         self,
         messages: list[dict[str, str]],
@@ -313,16 +338,35 @@ class PaddleAIService:
             model_scheduler.prepare_llm(runtime["model"], is_local=True)
         url = runtime["base_url"] + "/chat/completions"
         headers = {"Authorization": f"Bearer {runtime['api_key']}"}
-        payload: dict[str, Any] = {
-            "model": runtime["model"],
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        resp = self._http_client.post(url, json=payload, headers=headers)
-        resp.raise_for_status()
-        raw = resp.json()["choices"][0]["message"]["content"]
-        return _strip_think_tags(raw)
+        char_limit = 4400 if runtime["is_local"] else 16000
+        work_msgs = self._cap_messages_chars(messages, max_user_chars=char_limit)
+
+        for attempt in range(3):
+            payload: dict[str, Any] = {
+                "model": runtime["model"],
+                "messages": work_msgs,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            resp = self._http_client.post(url, json=payload, headers=headers)
+            try:
+                resp.raise_for_status()
+                raw = resp.json()["choices"][0]["message"]["content"]
+                return _strip_think_tags(raw)
+            except httpx.HTTPStatusError as exc:
+                if self._is_ctx_overflow_error(exc) and attempt < 2:
+                    cur_max = max((len(m.get("content") or "") for m in work_msgs if m.get("role") == "user"), default=3000)
+                    next_limit = max(1200, int(cur_max * 0.55))
+                    logger.warning(
+                        "Context overflow (400) for model %s; retrying with %d chars (attempt %d)",
+                        runtime["model"],
+                        next_limit,
+                        attempt + 1,
+                    )
+                    work_msgs = self._cap_messages_chars(work_msgs, max_user_chars=next_limit)
+                    continue
+                raise
+        raise RuntimeError("模型上下文超限重试后仍失败")
 
     @staticmethod
     def _split_chunks(text: str, max_chars: int = 2600) -> list[str]:
@@ -550,9 +594,10 @@ class PaddleAIService:
         if progress_cb:
             progress_cb(done_count, total_pages, init_pct)
 
+        runtime = self.resolve_runtime_llm("translate")
+        model_scheduler.acquire_translation(doc_id)
         try:
             if pending_pages:
-                runtime = self.resolve_runtime_llm("translate")
                 if runtime["is_local"]:
                     model_scheduler.prepare_llm(runtime["model"], is_local=True)
                 max_workers = 12 if not runtime["is_local"] else max(6, settings.translate_workers)
@@ -603,11 +648,13 @@ class PaddleAIService:
             logger.exception("Document translation failed for %s: %s", doc_id, exc)
             db.update_document(doc_id, translation_status="failed")
             raise
+        finally:
+            model_scheduler.release_translation(doc_id, is_local=runtime["is_local"])
 
     # --- AI Multi-Level Summarization ---
     def _build_page_summary_text(self, page_index: int, blocks: list[dict[str, Any]]) -> str:
         """Generate an objective single-page summary with honest fallback for non-text/minimal pages."""
-        txt = self._page_text_for_ai({"page_index": page_index, "blocks": blocks})[:3500]
+        txt = self._page_text_for_ai({"page_index": page_index, "blocks": blocks})[:2400]
         if len(txt.strip()) < 12:
             has_media = any(b.get("block_label") in ("figure", "chart", "seal", "table") for b in blocks)
             return (
@@ -658,36 +705,57 @@ class PaddleAIService:
         if not pages:
             return []
 
+        pages_sorted = sorted(pages, key=lambda p: p["page_index"])
+        runtime = self.resolve_runtime_llm("general")
+        if runtime["is_local"]:
+            # Explicitly unload translation or other conflicting models before running AI summaries
+            model_scheduler.unload_ollama_models(keep_model=runtime["model"])
+            model_scheduler.prepare_llm(runtime["model"], is_local=True)
+
         if not force:
             cached = db.list_summaries(doc_id, scope)
             if scope != "page" and cached:
                 return cached
             if scope == "page" and cached:
-                existing_refs = {c["ref_key"] for c in cached}
-                missing_pages = [p for p in pages if str(p["page_index"]) not in existing_refs]
+                existing_refs = {str(c["ref_key"]) for c in cached}
+                missing_pages = [p for p in pages_sorted if str(p["page_index"]) not in existing_refs]
                 if not missing_pages:
-                    return sorted(cached, key=lambda x: int(x["ref_key"]) if str(x["ref_key"]).isdigit() else 0)
-                # Fill missing page summaries only so every page reliably gets one
-                futures = [
-                    self._summary_pool.submit(self.summarize_single_page, doc_id, p["page_index"], p.get("blocks", []))
-                    for p in missing_pages
-                ]
-                for fut in futures:
+                    return db.list_summaries(doc_id, "page")
+                for p in missing_pages:
                     try:
-                        fut.result()
+                        self.summarize_single_page(doc_id, p["page_index"], p.get("blocks", []))
                     except Exception as exc:
-                        logger.warning("Backfill page summary failed: %s", exc)
-                refreshed = db.list_summaries(doc_id, "page")
-                return sorted(refreshed, key=lambda x: int(x["ref_key"]) if str(x["ref_key"]).isdigit() else 0)
+                        logger.warning("Backfill page %d summary failed: %s", p["page_index"], exc)
+                return db.list_summaries(doc_id, "page")
+
+        if scope == "page":
+            if force:
+                db.replace_summaries(doc_id, "page", [])
+            for p in pages_sorted:
+                try:
+                    self.summarize_single_page(doc_id, p["page_index"], p.get("blocks", []))
+                except Exception as exc:
+                    logger.warning("Sequential page %d summary failed: %s", p["page_index"], exc)
+            return db.list_summaries(doc_id, "page")
 
         items: list[dict[str, Any]] = []
         if scope == "document":
+            page_sums = db.list_summaries(doc_id, "page")
             snippets: list[str] = []
-            for p in pages[:30]:
-                page_txt = self._page_text_for_ai(p)[:900]
-                if page_txt:
-                    snippets.append(f"【第 {p['page_index'] + 1} 页】\n{page_txt}")
-            joined = "\n\n".join(snippets)[:11000]
+            if len(page_sums) >= max(1, len(pages_sorted) // 2):
+                step = max(1, len(page_sums) // 20)
+                sampled_sums = page_sums[::step][:20]
+                for s in sampled_sums:
+                    pnum = int(s["ref_key"]) + 1 if str(s.get("ref_key", "")).isdigit() else 1
+                    snippets.append(f"【第 {pnum} 页摘要】\n{(s.get('content') or '')[:220]}")
+            else:
+                step = max(1, len(pages_sorted) // 16)
+                sampled_pages = pages_sorted[::step][:16]
+                for p in sampled_pages:
+                    page_txt = self._page_text_for_ai(p)[:280]
+                    if page_txt:
+                        snippets.append(f"【第 {p['page_index'] + 1} 页】\n{page_txt}")
+            joined = "\n\n".join(snippets)[:4200]
             prompt = (
                 f"请用简体中文对文档《{doc['filename']}》进行系统性总结，按以下结构输出：\n"
                 "1. 核心主旨（2-3句话）\n"
@@ -701,7 +769,7 @@ class PaddleAIService:
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.2,
-                max_tokens=1500,
+                max_tokens=900,
             )
             items.append(
                 {
@@ -711,40 +779,25 @@ class PaddleAIService:
                     "content": summary_text,
                 }
             )
-        elif scope == "page":
-            def _sum_page(p: dict[str, Any]) -> dict[str, Any]:
-                content = self._build_page_summary_text(p["page_index"], p.get("blocks", []))
-                return {
-                    "id": str(uuid.uuid4()),
-                    "ref_key": str(p["page_index"]),
-                    "title": f"第 {p['page_index'] + 1} 页摘要",
-                    "content": content,
-                }
-
-            futures = [self._summary_pool.submit(_sum_page, p) for p in pages]
-            for fut in futures:
-                items.append(fut.result())
         elif scope == "section":
-            sections = self._group_pages_into_sections(pages)
-            def _sum_sec(sec: dict[str, Any]) -> dict[str, Any]:
+            sections = self._group_pages_into_sections(pages_sorted)
+            for sec in sections:
                 content = self._chat_completion(
                     [
                         {"role": "system", "content": "请用简体中文总结该章节的核心情节或要点（120-250字）。"},
-                        {"role": "user", "content": f"章节《{sec['title']}》内容：\n{sec['text'][:4500]}"},
+                        {"role": "user", "content": f"章节《{sec['title']}》内容：\n{sec['text'][:2800]}"},
                     ],
                     temperature=0.2,
-                    max_tokens=600,
+                    max_tokens=500,
                 )
-                return {
-                    "id": str(uuid.uuid4()),
-                    "ref_key": sec["ref_key"],
-                    "title": f"{sec['title']}（第 {sec['start_page'] + 1} 页起）",
-                    "content": content,
-                }
-
-            futures = [self._summary_pool.submit(_sum_sec, s) for s in sections]
-            for fut in futures:
-                items.append(fut.result())
+                items.append(
+                    {
+                        "id": str(uuid.uuid4()),
+                        "ref_key": sec["ref_key"],
+                        "title": f"{sec['title']}（第 {sec['start_page'] + 1} 页起）",
+                        "content": content,
+                    }
+                )
 
         return db.replace_summaries(doc_id, scope, items)
 
@@ -910,15 +963,11 @@ class PaddleAIService:
         runtime = self.resolve_runtime_llm("general")
         if runtime["is_local"]:
             self.touch()
+            model_scheduler.prepare_llm(runtime["model"], is_local=True)
         url = runtime["base_url"] + "/chat/completions"
         headers = {"Authorization": f"Bearer {runtime['api_key']}"}
-        payload = {
-            "model": runtime["model"],
-            "messages": messages,
-            "temperature": 0.2,
-            "max_tokens": 1800,
-            "stream": True,
-        }
+        char_limit = 4400 if runtime["is_local"] else 16000
+        work_msgs = self._cap_messages_chars(messages, max_user_chars=char_limit)
 
         chunks: list[str] = []
         in_think = False
@@ -926,48 +975,66 @@ class PaddleAIService:
 
         try:
             with httpx.Client(timeout=120.0) as client:
-                with client.stream("POST", url, json=payload, headers=headers) as resp:
-                    resp.raise_for_status()
-                    for raw_line in resp.iter_lines():
-                        if not raw_line:
-                            continue
-                        line = raw_line[5:].strip() if raw_line.startswith("data:") else raw_line.strip()
-                        if not line or line == "[DONE]":
-                            continue
-                        try:
-                            data = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-                        delta = (data.get("choices") or [{}])[0].get("delta", {}).get("content") or ""
-                        if not delta:
-                            continue
+                for attempt in range(2):
+                    payload = {
+                        "model": runtime["model"],
+                        "messages": work_msgs,
+                        "temperature": 0.2,
+                        "max_tokens": 1200 if runtime["is_local"] else 1800,
+                        "stream": True,
+                    }
+                    with client.stream("POST", url, json=payload, headers=headers) as resp:
+                        if resp.status_code == 400 and attempt == 0:
+                            err_body = resp.read().decode("utf-8", errors="ignore").lower()
+                            if "context" in err_body or "n_ctx" in err_body or "exceed_context_size" in err_body:
+                                cur_max = max(
+                                    (len(m.get("content") or "") for m in work_msgs if m.get("role") == "user"),
+                                    default=3000,
+                                )
+                                work_msgs = self._cap_messages_chars(work_msgs, max_user_chars=max(1200, int(cur_max * 0.55)))
+                                continue
+                        resp.raise_for_status()
+                        for raw_line in resp.iter_lines():
+                            if not raw_line:
+                                continue
+                            line = raw_line[5:].strip() if raw_line.startswith("data:") else raw_line.strip()
+                            if not line or line == "[DONE]":
+                                continue
+                            try:
+                                data = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            delta = (data.get("choices") or [{}])[0].get("delta", {}).get("content") or ""
+                            if not delta:
+                                continue
 
-                        pending_buf += delta
-                        emit_parts: list[str] = []
-                        while pending_buf:
-                            if in_think:
-                                end_idx = pending_buf.lower().find("</think>")
-                                if end_idx == -1:
-                                    if len(pending_buf) > 16:
-                                        pending_buf = pending_buf[-16:]
-                                    break
-                                pending_buf = pending_buf[end_idx + 8 :]
-                                in_think = False
-                            else:
-                                start_idx = pending_buf.lower().find("<think>")
-                                if start_idx == -1:
-                                    emit_parts.append(pending_buf)
-                                    pending_buf = ""
+                            pending_buf += delta
+                            emit_parts: list[str] = []
+                            while pending_buf:
+                                if in_think:
+                                    end_idx = pending_buf.lower().find("</think>")
+                                    if end_idx == -1:
+                                        if len(pending_buf) > 16:
+                                            pending_buf = pending_buf[-16:]
+                                        break
+                                    pending_buf = pending_buf[end_idx + 8 :]
+                                    in_think = False
                                 else:
-                                    if start_idx > 0:
-                                        emit_parts.append(pending_buf[:start_idx])
-                                    pending_buf = pending_buf[start_idx + 7 :]
-                                    in_think = True
+                                    start_idx = pending_buf.lower().find("<think>")
+                                    if start_idx == -1:
+                                        emit_parts.append(pending_buf)
+                                        pending_buf = ""
+                                    else:
+                                        if start_idx > 0:
+                                            emit_parts.append(pending_buf[:start_idx])
+                                        pending_buf = pending_buf[start_idx + 7 :]
+                                        in_think = True
 
-                        emit_txt = "".join(emit_parts)
-                        if emit_txt:
-                            chunks.append(emit_txt)
-                            yield f"data: {json.dumps({'type': 'delta', 'content': emit_txt}, ensure_ascii=False)}\n\n"
+                            emit_txt = "".join(emit_parts)
+                            if emit_txt:
+                                chunks.append(emit_txt)
+                                yield f"data: {json.dumps({'type': 'delta', 'content': emit_txt}, ensure_ascii=False)}\n\n"
+                        break
         except Exception as exc:
             lbl = runtime["label"]
             logger.exception("Streaming chat failed (%s): %s", lbl, exc)

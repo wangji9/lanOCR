@@ -230,6 +230,7 @@ class OCRTaskManager:
             db.update_document(doc_id, translation_status="failed")
             self._emit_doc_update(doc_id)
         finally:
+            model_scheduler.release_translation(doc_id, is_local=ai_service.resolve_runtime_llm("translate")["is_local"])
             with self._active_lock:
                 self._active_trans.discard(doc_id)
 
@@ -256,8 +257,13 @@ class OCRTaskManager:
                         logger.warning("Scheduled document translation failed for %s: %s", doc_id, exc)
                         db.update_document(doc_id, translation_status="failed")
                         self._emit_doc_update(doc_id)
+                    finally:
+                        # Unload translation model cleanly before initializing summary model
+                        model_scheduler.release_translation(doc_id, is_local=True)
 
                 try:
+                    sum_runtime = ai_service.resolve_runtime_llm("general")
+                    model_scheduler.prepare_llm(sum_runtime["model"], is_local=sum_runtime["is_local"])
                     ai_service.generate_summaries(doc_id, "page", force=False)
                 except Exception as exc:
                     logger.warning("Scheduled page summary failed for %s: %s", doc_id, exc)

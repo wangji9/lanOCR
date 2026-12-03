@@ -774,7 +774,18 @@ class Database:
                 rows = conn.execute(
                     "SELECT * FROM summaries WHERE document_id = ? ORDER BY rowid ASC", (doc_id,)
                 ).fetchall()
-            return [dict(r) for r in rows]
+        out = [dict(r) for r in rows]
+        if scope == "page":
+            out.sort(key=lambda r: int(r["ref_key"]) if str(r.get("ref_key", "")).isdigit() else 0)
+        elif scope is None and out:
+            scope_rank = {"document": 0, "section": 1, "page": 2}
+            out.sort(
+                key=lambda r: (
+                    scope_rank.get(str(r.get("scope", "")), 9),
+                    int(r["ref_key"]) if str(r.get("ref_key", "")).isdigit() else 0,
+                )
+            )
+        return out
 
     # --- Chat History ---
     def add_chat_message(
