@@ -14,7 +14,7 @@
       </div>
 
       <div class="bar-actions">
-        <span v-if="primaryLangLabel" class="chip">{{ primaryLangLabel }}</span>
+        <span v-if="primaryLangLabel" class="chip lang-chip">{{ primaryLangLabel }}</span>
 
         <!-- Typography popover button -->
         <div class="popover-wrap">
@@ -294,16 +294,40 @@ async function copyAll() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   padding: 0 14px;
   background: var(--c-panel);
   border-bottom: 1px solid var(--c-border);
+}
+
+.pane-bar .tabs {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.pane-bar .tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .bar-actions {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+.lang-chip {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-block;
+  line-height: 30px;
+}
+
+@media (max-width: 1420px) {
+  .lang-chip {
+    display: none;
+  }
 }
 
 .popover-wrap {
@@ -411,16 +435,16 @@ async function copyAll() {
 
 .res-tag {
   position: absolute;
-  left: -1px;
-  bottom: 100%;
-  margin-bottom: 2px;
-  padding: 2px 8px;
+  right: 8px;
+  top: 6px;
+  padding: 1px 8px;
   background: var(--c-accent);
   color: #fff;
   border-radius: 3px;
   line-height: 1.3;
   white-space: nowrap;
   z-index: 4;
+  pointer-events: none;
 }
 
 .block-lang-chip {
