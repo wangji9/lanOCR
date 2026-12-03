@@ -53,7 +53,7 @@
           aria-label="选择模型"
           @change="onSelectProfile"
         >
-          <option value="local">本地引擎（{{ store.systemStatus?.llm_model || 'qwen3:4b' }}）</option>
+          <option value="local">本地 · {{ store.systemStatus?.llm_model || 'qwen3:4b' }}</option>
           <option v-for="p in store.aiProfiles" :key="p.id" :value="p.id">
             {{ p.name }}（{{ p.model_name }}）
           </option>
@@ -454,7 +454,12 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
 .ctrl-select {
   flex: 1;
   min-width: 0;
-  height: 36px;
+  height: 40px;
+  line-height: 38px;
+  padding: 0 28px 0 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ctrl-btn {
   height: 36px;

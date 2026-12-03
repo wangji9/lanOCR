@@ -594,16 +594,24 @@ async function copyAll() {
   padding: 0 10px;
   background: var(--c-panel);
   border-bottom: 1px solid var(--c-border);
-  overflow-x: auto;
+  overflow: hidden;
 }
 
 .pane-bar .pill-tabs {
+  flex: 1;
   min-width: 0;
   flex-wrap: nowrap;
   gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.pane-bar .pill-tabs::-webkit-scrollbar {
+  display: none;
 }
 .pane-bar .pill-tabs button {
-  padding: 0 9px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 0 8px;
 }
 
 .bar-actions {
@@ -611,6 +619,9 @@ async function copyAll() {
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+  padding-left: 6px;
+  border-left: 1px solid var(--c-border);
+  background: var(--c-panel);
 }
 
 .doc-search-bar {
