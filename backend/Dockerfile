@@ -40,7 +40,7 @@ COPY requirements.txt /app/requirements.txt
 
 RUN pip install --upgrade pip \
     && pip install paddlepaddle==3.3.1 \
-    && pip install -r /app/requirements.txt
+    && pip install --extra-index-url https://pypi.org/simple -r /app/requirements.txt
 
 COPY app /app/app
 

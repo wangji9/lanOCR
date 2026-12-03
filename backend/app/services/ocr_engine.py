@@ -178,9 +178,13 @@ class PaddleOCRVLEngine:
                     kwargs["use_layout_deform"] = True
                 try:
                     self._pipeline = PaddleOCRVL(**kwargs)
-                except TypeError:
+                except (TypeError, ValueError):
                     kwargs.pop("use_layout_deform", None)
-                    self._pipeline = PaddleOCRVL(**kwargs)
+                    try:
+                        self._pipeline = PaddleOCRVL(**kwargs)
+                    except ValueError:
+                        kwargs["pipeline_version"] = "v1.6"
+                        self._pipeline = PaddleOCRVL(**kwargs)
                 self._pipeline_error = None
                 logger.info("PaddleOCRVL-1.8 pipeline ready.")
             except Exception as exc:
