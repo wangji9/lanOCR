@@ -1,47 +1,100 @@
 @font-face {
-  font-family: 'LanOCR Khmer Serif';
+  font-family: 'Noto Sans SC Web';
+  src: url('/fonts/NotoSansCJKsc-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Noto Sans SC Web';
+  src: url('/fonts/NotoSansCJKsc-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Noto Serif SC Web';
+  src: url('/fonts/NotoSerifCJKsc-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Noto Serif SC Web';
+  src: url('/fonts/NotoSerifCJKsc-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Noto Sans Khmer Web';
+  src: url('/fonts/NotoSansKhmer-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Noto Sans Khmer Web';
+  src: url('/fonts/NotoSansKhmer-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Noto Serif Khmer Web';
   src: url('/fonts/NotoSerifKhmer-Regular.ttf') format('truetype');
   font-weight: 400;
   font-display: swap;
 }
 
 @font-face {
-  font-family: 'LanOCR Khmer Serif';
+  font-family: 'Noto Serif Khmer Web';
   src: url('/fonts/NotoSerifKhmer-Bold.ttf') format('truetype');
   font-weight: 700;
   font-display: swap;
 }
 
 :root {
-  --font-serif: 'LanOCR Khmer Serif', 'Noto Serif Khmer', 'Noto Serif CJK SC', 'Source Han Serif SC',
-    'Songti SC', 'STSong', 'SimSun', Georgia, 'Times New Roman', serif;
-  --font-serif-latin: Georgia, 'LanOCR Khmer Serif', 'Noto Serif CJK SC', 'Songti SC', 'SimSun', serif;
-  --font-mono-serif: 'Courier New', 'Noto Serif CJK SC', 'SimSun', serif;
+  /* PaddleOCR modern crisp UI font (PingFang / Microsoft YaHei / Noto Sans CJK SC + Khmer) */
+  --font-ui: 'PingFang SC', 'Noto Sans SC Web', 'Microsoft YaHei', 'Noto Sans Khmer Web',
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 
-  /* Type scale — nothing below 14pt */
+  /* Rich OCR reading fonts (NO jagged SimSun fallback) */
+  --font-ocr-sans: 'PingFang SC', 'Noto Sans SC Web', 'Microsoft YaHei', 'Noto Sans Khmer Web',
+    -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-ocr-serif: 'Noto Serif SC Web', 'Source Han Serif SC', 'Noto Serif Khmer Web',
+    Georgia, 'Times New Roman', serif;
+  --font-ocr-kai: 'KaiTi', 'STKaiti', 'Noto Serif SC Web', 'Noto Serif Khmer Web', serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Noto Sans SC Web', monospace;
+
+  /* Type scale (minimum 14pt across the entire platform) */
   --fs-base: 14pt;
-  --fs-h1: 26pt;
+  --fs-h1: 28pt;
   --fs-h2: 16pt;
   --fs-h3: 14pt;
 
-  /* Neutral palette with a single accent */
-  --c-bg: #f5f6f8;
+  /* PaddleOCR crisp neutral & blue palette */
+  --c-bg: #f6f8fb;
   --c-panel: #ffffff;
-  --c-canvas: #eef0f3;
-  --c-hover: #f1f3f6;
-  --c-border: #e4e6ea;
-  --c-border-strong: #cdd1d8;
-  --c-text: #1f2329;
-  --c-text-2: #4a515c;
-  --c-text-3: #69707b;
-  --c-accent: #3456d1;
-  --c-accent-hover: #2944b3;
-  --c-accent-soft: rgba(52, 86, 209, 0.07);
-  --c-accent-line: rgba(52, 86, 209, 0.6);
-  --c-danger: #b42318;
+  --c-canvas: #f2f4f8;
+  --c-hover: #f3f5f9;
+  --c-border: #e6e8ee;
+  --c-border-strong: #d0d5dd;
+  --c-text: #1d2129;
+  --c-text-2: #4e5969;
+  --c-text-3: #6b7280;
+  --c-accent: #3b5bdb;
+  --c-accent-hover: #2f49b8;
+  --c-accent-soft: #eef2ff;
+  --c-accent-line: rgba(59, 91, 219, 0.55);
+  --c-danger: #c92a2a;
 
-  --radius: 6px;
+  --radius: 8px;
   --header-h: 56px;
-  --bar-h: 52px;
-  --sidebar-w: 272px;
+  --bar-h: 50px;
+  --sidebar-w: 268px;
 }

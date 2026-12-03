@@ -1,9 +1,13 @@
 <template>
   <aside class="sidenav" :class="{ open: store.sidebarOpen }">
     <div class="top">
-      <button class="btn btn-block new-btn" @click="store.goHome()">
+      <button class="btn btn-block nav-btn" :class="{ on: store.view === 'home' }" @click="store.goHome()">
         <Icon name="plus" :size="18" />
         新建解析
+      </button>
+      <button class="btn btn-block nav-btn" :class="{ on: store.view === 'settings' }" @click="store.openSettings()">
+        <Icon name="settings" :size="18" />
+        系统设置
       </button>
     </div>
 
@@ -90,11 +94,20 @@ function formatTime(iso: string): string {
 }
 
 .top {
-  padding: 14px 14px 8px;
+  padding: 12px 12px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.new-btn {
+.nav-btn {
   justify-content: flex-start;
-  height: 42px;
+  height: 40px;
+}
+.nav-btn.on {
+  background: var(--c-accent-soft);
+  border-color: transparent;
+  color: var(--c-accent);
+  font-weight: 600;
 }
 
 .section-head {

@@ -10,9 +10,10 @@ import type {
 } from '@/types/ocr'
 
 export interface ReaderSettings {
-  fontPreset: 'serif' | 'latin'
+  fontPreset: 'sans' | 'serif' | 'kai'
   fontSizePt: number
   lineHeight: number
+  paperTheme: 'white' | 'ivory' | 'slate'
   showLanguageTags: boolean
 }
 
@@ -28,16 +29,18 @@ export const useOcrStore = defineStore('ocr', () => {
   const focusOrigin = ref<'source' | 'result' | null>(null)
 
   // Layout state
-  const view = ref<'home' | 'workspace'>('home')
+  const view = ref<'home' | 'workspace' | 'settings'>('home')
   const sidebarOpen = ref(typeof window !== 'undefined' ? window.innerWidth >= 1100 : true)
+  const configDrawerOpen = ref(false)
   const mobilePane = ref<'source' | 'result'>('source')
 
   const imageKind = ref<'preprocessed' | 'original'>('preprocessed')
   const resultTab = ref<'doc' | 'json'>('doc')
   const reader = ref<ReaderSettings>({
-    fontPreset: 'serif',
+    fontPreset: 'sans',
     fontSizePt: 15,
     lineHeight: 1.8,
+    paperTheme: 'white',
     showLanguageTags: false,
   })
 
@@ -117,6 +120,13 @@ export const useOcrStore = defineStore('ocr', () => {
   function goHome() {
     view.value = 'home'
     activeDocument.value = null
+    configDrawerOpen.value = false
+    if (window.innerWidth < 1100) sidebarOpen.value = false
+  }
+
+  function openSettings() {
+    view.value = 'settings'
+    configDrawerOpen.value = false
     if (window.innerWidth < 1100) sidebarOpen.value = false
   }
 
@@ -232,6 +242,7 @@ export const useOcrStore = defineStore('ocr', () => {
     focusOrigin,
     view,
     sidebarOpen,
+    configDrawerOpen,
     mobilePane,
     imageKind,
     resultTab,
@@ -248,6 +259,7 @@ export const useOcrStore = defineStore('ocr', () => {
     loadDocuments,
     openDocument,
     goHome,
+    openSettings,
     uploadFiles,
     saveBlockEdit,
     reprocess,

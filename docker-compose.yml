@@ -94,7 +94,7 @@ services:
     ports:
       - "0.0.0.0:${WEB_PORT:-13002}:80"
     volumes:
-      - /usr/share/fonts/truetype/noto:/usr/share/nginx/html/fonts:ro
+      - ${FONTS_DIR:-/mnt/disk_2T/wangji/lanocr/fonts}:/usr/share/nginx/html/fonts:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null 2>&1 || exit 1"]
       interval: 15s

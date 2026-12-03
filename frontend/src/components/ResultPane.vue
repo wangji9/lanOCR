@@ -1,72 +1,53 @@
 <template>
   <section class="result-pane">
+    <!-- Top model strip matching Screenshot 4 -->
+    <div class="model-strip">
+      <div class="model-tab">
+        <span class="model-label">解析模型</span>
+        <span class="model-val">PaddleOCR-VL-1.8</span>
+      </div>
+      <span v-if="primaryLangLabel" class="chip lang-chip">{{ primaryLangLabel }}</span>
+    </div>
+
+    <!-- Sub-toolbar matching Screenshot 4 -->
     <div class="pane-bar">
-      <div class="tabs">
-        <button :class="{ on: store.resultTab === 'doc' }" @click="store.resultTab = 'doc'">
+      <div class="pill-tabs">
+        <button
+          :class="{ on: store.resultTab === 'doc' && !editMode }"
+          @click="store.resultTab = 'doc'; editMode = false"
+        >
+          <Icon name="docText" :size="18" />
           文档解析
         </button>
-        <button :class="{ on: store.resultTab === 'json' }" @click="store.resultTab = 'json'">
-          结构 JSON
+        <button
+          :class="{ on: store.resultTab === 'json' }"
+          @click="store.resultTab = 'json'; editMode = false"
+        >
+          <Icon name="code" :size="18" />
+          JSON
         </button>
-        <button :class="{ on: editMode }" @click="editMode = !editMode; store.resultTab = 'doc'">
+        <button
+          :class="{ on: editMode }"
+          @click="store.resultTab = 'doc'; editMode = !editMode"
+        >
+          <Icon name="edit" :size="18" />
           校对编辑
         </button>
       </div>
 
       <div class="bar-actions">
-        <span v-if="primaryLangLabel" class="chip lang-chip">{{ primaryLangLabel }}</span>
-
-        <!-- Typography popover button -->
-        <div class="popover-wrap">
-          <button
-            class="icon-btn"
-            :class="{ on: typoOpen }"
-            title="阅读排版设置"
-            @click="typoOpen = !typoOpen"
-          >
-            <Icon name="sliders" :size="19" />
-          </button>
-
-          <div v-if="typoOpen" class="typo-popover">
-            <div class="pop-row">
-              <span>衬线字体</span>
-              <select v-model="store.reader.fontPreset" class="select">
-                <option value="serif">多语典籍衬线</option>
-                <option value="latin">西文刊物衬线</option>
-              </select>
-            </div>
-            <div class="pop-row">
-              <span>正文字号</span>
-              <select v-model.number="store.reader.fontSizePt" class="select">
-                <option :value="14">14pt</option>
-                <option :value="15">15pt</option>
-                <option :value="16">16pt</option>
-                <option :value="18">18pt</option>
-                <option :value="20">20pt</option>
-              </select>
-            </div>
-            <div class="pop-row">
-              <span>段落行距</span>
-              <select v-model.number="store.reader.lineHeight" class="select">
-                <option :value="1.6">1.6</option>
-                <option :value="1.8">1.8</option>
-                <option :value="2.0">2.0</option>
-              </select>
-            </div>
-            <label class="pop-toggle">
-              <input v-model="store.reader.showLanguageTags" type="checkbox" />
-              <span>显示区块语种标注</span>
-            </label>
-          </div>
-        </div>
-
-        <button class="icon-btn" :title="copied ? '已复制' : '复制本页'" :disabled="!page" @click="copyAll">
-          <Icon :name="copied ? 'check' : 'copy'" :size="19" />
+        <button
+          class="icon-btn"
+          :class="{ on: store.configDrawerOpen }"
+          title="参数与排版设置"
+          @click="store.configDrawerOpen = !store.configDrawerOpen"
+        >
+          <Icon name="sliders" :size="19" />
         </button>
 
         <button
           class="icon-btn"
-          title="重新识别"
+          title="重新解析"
           :disabled="!doc || doc.status === 'processing'"
           @click="doc && store.reprocess(doc.id)"
         >
@@ -74,17 +55,26 @@
         </button>
 
         <button
-          class="btn btn-primary"
+          class="icon-btn"
+          :title="copied ? '已复制' : '复制本页'"
+          :disabled="!page"
+          @click="copyAll"
+        >
+          <Icon :name="copied ? 'check' : 'copy'" :size="19" />
+        </button>
+
+        <button
+          class="icon-btn"
+          title="导出文档"
           :disabled="!doc || doc.status !== 'completed'"
           @click="doc && store.openExport([doc.id])"
         >
-          <Icon name="download" :size="18" />
-          导出
+          <Icon name="download" :size="19" />
         </button>
       </div>
     </div>
 
-    <div class="result-body" @click="typoOpen = false">
+    <div class="result-body" :class="`paper-${store.reader.paperTheme}`">
       <div v-if="!doc" class="empty">暂无文档</div>
 
       <div v-else-if="doc.status === 'processing' || doc.status === 'queued'" class="empty">
@@ -171,7 +161,6 @@ import { BLOCK_LABEL_ZH, type BlockItem } from '@/types/ocr'
 
 const store = useOcrStore()
 const editMode = ref(false)
-const typoOpen = ref(false)
 const copied = ref(false)
 const savedId = ref<string | null>(null)
 const drafts = reactive<Record<string, string>>({})
@@ -195,11 +184,18 @@ watch(
   { immediate: true }
 )
 
-const sheetStyle = computed(() => ({
-  fontFamily: store.reader.fontPreset === 'latin' ? 'var(--font-serif-latin)' : 'var(--font-serif)',
-  fontSize: `${Math.max(14, store.reader.fontSizePt)}pt`,
-  lineHeight: String(store.reader.lineHeight),
-}))
+const sheetStyle = computed(() => {
+  const fontMap: Record<string, string> = {
+    sans: 'var(--font-ocr-sans)',
+    serif: 'var(--font-ocr-serif)',
+    kai: 'var(--font-ocr-kai)',
+  }
+  return {
+    fontFamily: fontMap[store.reader.fontPreset] || 'var(--font-ocr-sans)',
+    fontSize: `${Math.max(14, store.reader.fontSizePt)}pt`,
+    lineHeight: String(store.reader.lineHeight),
+  }
+})
 
 const formattedJson = computed(() => {
   if (!page.value) return ''
@@ -288,6 +284,39 @@ async function copyAll() {
   background: var(--c-panel);
 }
 
+.model-strip {
+  height: 44px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 14px;
+  background: var(--c-bg);
+  border-bottom: 1px solid var(--c-border);
+}
+
+.model-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 100%;
+  padding: 0 14px;
+  background: var(--c-panel);
+  border-radius: 8px 8px 0 0;
+  border: 1px solid var(--c-border);
+  border-bottom-color: var(--c-panel);
+  margin-bottom: -1px;
+}
+
+.model-label {
+  color: var(--c-text-3);
+}
+.model-val {
+  color: var(--c-accent);
+  font-weight: 600;
+}
+
 .pane-bar {
   height: var(--bar-h);
   flex-shrink: 0;
@@ -300,73 +329,28 @@ async function copyAll() {
   border-bottom: 1px solid var(--c-border);
 }
 
-.pane-bar .tabs {
+.pane-bar .pill-tabs {
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
-.pane-bar .tabs::-webkit-scrollbar {
+.pane-bar .pill-tabs::-webkit-scrollbar {
   display: none;
 }
 
 .bar-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
 .lang-chip {
-  max-width: 170px;
+  max-width: 210px;
   overflow: hidden;
   text-overflow: ellipsis;
   display: inline-block;
   line-height: 30px;
-}
-
-@media (max-width: 1420px) {
-  .lang-chip {
-    display: none;
-  }
-}
-
-.popover-wrap {
-  position: relative;
-}
-
-.typo-popover {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  margin-top: 8px;
-  width: 280px;
-  padding: 14px;
-  border-radius: 8px;
-  background: var(--c-panel);
-  border: 1px solid var(--c-border);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  z-index: 30;
-}
-
-.pop-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.pop-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-}
-.pop-toggle input {
-  width: 18px;
-  height: 18px;
 }
 
 .result-body {
@@ -374,6 +358,16 @@ async function copyAll() {
   min-height: 0;
   overflow-y: auto;
   padding: 20px clamp(16px, 2.5vw, 32px) 48px;
+  transition: background-color 0.18s;
+}
+.paper-white {
+  background: #ffffff;
+}
+.paper-ivory {
+  background: #fbf9f4;
+}
+.paper-slate {
+  background: #f5f7fa;
 }
 
 .empty {
@@ -430,7 +424,7 @@ async function copyAll() {
 
 .res-block.active {
   border-color: var(--c-accent-line);
-  background: var(--c-accent-soft);
+  background: rgba(59, 91, 219, 0.06);
 }
 
 .res-tag {
@@ -440,7 +434,7 @@ async function copyAll() {
   padding: 1px 8px;
   background: var(--c-accent);
   color: #fff;
-  border-radius: 3px;
+  border-radius: 4px;
   line-height: 1.3;
   white-space: nowrap;
   z-index: 4;
@@ -480,7 +474,7 @@ async function copyAll() {
 }
 .r-table :deep(th) {
   background: var(--c-bg);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .r-formula {
@@ -496,7 +490,7 @@ async function copyAll() {
   border: 1.5px solid var(--c-accent);
   color: var(--c-accent);
   border-radius: 4px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .edit-wrap {
@@ -523,15 +517,15 @@ async function copyAll() {
   background: var(--c-bg);
   border: 1px solid var(--c-border);
   border-radius: 8px;
-  font-family: var(--font-mono-serif);
+  font-family: var(--font-mono);
   font-size: var(--fs-base);
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-@media (max-width: 720px) {
-  .bar-actions .chip {
+@media (max-width: 1200px) {
+  .lang-chip {
     display: none;
   }
 }
