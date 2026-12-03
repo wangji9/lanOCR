@@ -19,9 +19,9 @@
         <div class="field-row">
           <span>字体风格</span>
           <select v-model="store.reader.fontPreset" class="select">
-            <option value="sans">思源黑体 · PaddleOCR 默认</option>
-            <option value="serif">思源宋体 · 典籍衬线</option>
-            <option value="kai">楷体雅韵 · 传统阅读</option>
+            <option value="serif">宋体（思源宋体）</option>
+            <option value="sans">黑体（思源黑体）</option>
+            <option value="kai">楷体雅韵</option>
           </select>
         </div>
 
@@ -59,6 +59,14 @@
           <span>显示区块语种标注</span>
           <label class="switch">
             <input v-model="store.reader.showLanguageTags" type="checkbox" />
+            <span class="slider" />
+          </label>
+        </div>
+
+        <div class="switch-row">
+          <span>解析结果下方显示中文译文</span>
+          <label class="switch">
+            <input v-model="store.reader.showInlineTranslation" type="checkbox" />
             <span class="slider" />
           </label>
         </div>
@@ -140,11 +148,12 @@ watch(
 )
 
 function resetSettings() {
-  store.reader.fontPreset = 'sans'
+  store.reader.fontPreset = 'serif'
   store.reader.fontSizePt = 15
   store.reader.lineHeight = 1.8
   store.reader.paperTheme = 'white'
   store.reader.showLanguageTags = false
+  store.reader.showInlineTranslation = true
   selectedMode.value = 'auto'
 }
 

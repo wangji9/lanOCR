@@ -13,11 +13,18 @@ from app.core.database import db
 from app.models.schemas import (
     BatchOut,
     BlockOut,
+    ChatMessageOut,
+    ChatRequest,
     DocumentDetail,
+    DocumentSearchHit,
     DocumentSummary,
+    SearchHit,
+    SummaryOut,
+    SummaryRequest,
     UpdateBlockRequest,
     UpdateDocumentMetaRequest,
 )
+from app.services.ai_service import ai_service
 from app.services.document_loader import SUPPORTED_EXTS
 from app.services.task_manager import task_manager
 
@@ -34,6 +41,7 @@ async def upload_documents(
     files: list[UploadFile] = File(...),
     preprocess_mode: str = Form("auto"),
     category: str = Form("默认文档集"),
+    country: str = Form(""),
     batch_name: str = Form(""),
 ) -> dict[str, Any]:
     if not files:
@@ -83,10 +91,10 @@ async def upload_documents(
             source_path=str(dest_path),
             category=category.strip() or "默认文档集",
             preprocess_mode=preprocess_mode,
+            country=country.strip(),
         )
         created_docs.append(doc)
 
-    # Dispatch all uploaded documents concurrently via multi-process + multi-thread scheduler
     for doc in created_docs:
         task_manager.submit_document(doc["id"])
 
@@ -101,15 +109,38 @@ def list_documents(
     batch_id: str | None = Query(None),
     status: str | None = Query(None),
     language: str | None = Query(None),
+    country: str | None = Query(None),
     category: str | None = Query(None),
     query: str | None = Query(None),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
 ) -> list[dict[str, Any]]:
     return db.list_documents(
         batch_id=batch_id,
         status=status,
         language=language,
+        country=country,
         category=category,
         query=query,
+        date_from=date_from,
+        date_to=date_to,
+    )
+
+
+@router.get("/search", response_model=list[SearchHit])
+def search_library(
+    q: str = Query(..., min_length=1),
+    language: str | None = Query(None),
+    country: str | None = Query(None),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+) -> list[dict[str, Any]]:
+    return db.search_library(
+        query=q,
+        language=language,
+        country=country,
+        date_from=date_from,
+        date_to=date_to,
     )
 
 
@@ -140,6 +171,14 @@ def get_document_detail(doc_id: str) -> dict[str, Any]:
     return doc
 
 
+@router.get("/{doc_id}/search", response_model=list[DocumentSearchHit])
+def search_single_document(doc_id: str, q: str = Query(..., min_length=1)) -> list[dict[str, Any]]:
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return db.search_document(doc_id, q)
+
+
 @router.get("/{doc_id}/pages/{page_index}/image")
 def get_page_image(
     doc_id: str,
@@ -161,7 +200,11 @@ def update_block(doc_id: str, block_id: str, body: UpdateBlockRequest) -> dict[s
     doc = db.get_document(doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
-    updated = db.update_block_content(block_id, body.edited_content)
+    updated = db.update_block_content(
+        block_id,
+        edited_content=body.edited_content,
+        translated_content=body.translated_content,
+    )
     if not updated:
         raise HTTPException(status_code=404, detail="文本块不存在")
     return updated
@@ -172,6 +215,8 @@ def update_document_meta(doc_id: str, body: UpdateDocumentMetaRequest) -> dict[s
     updates: dict[str, Any] = {}
     if body.category is not None:
         updates["category"] = body.category.strip() or "默认文档集"
+    if body.country is not None:
+        updates["country"] = body.country.strip()
     if body.preprocess_mode is not None:
         updates["preprocess_mode"] = body.preprocess_mode
     doc = db.update_document(doc_id, **updates)
@@ -193,6 +238,7 @@ def reprocess_document(
         "stage": "重新排队中",
         "progress": 0.0,
         "processed_pages": 0,
+        "translation_status": "none",
         "error_message": "",
     }
     if preprocess_mode in {"auto", "photo", "scan", "electronic", "none"}:
@@ -201,6 +247,65 @@ def reprocess_document(
     assert doc is not None
     task_manager.submit_document(doc_id)
     return doc
+
+
+@router.post("/{doc_id}/translate", response_model=DocumentSummary)
+def translate_document_endpoint(doc_id: str, force: bool = Query(False)) -> dict[str, Any]:
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    try:
+        updated = ai_service.translate_document(doc_id, force=force)
+        task_manager._emit_doc_update(doc_id, event_type="doc_translated")
+        return updated
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"翻译失败: {exc}")
+
+
+@router.get("/{doc_id}/summaries", response_model=list[SummaryOut])
+def get_summaries(doc_id: str, scope: str | None = Query(None)) -> list[dict[str, Any]]:
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return db.list_summaries(doc_id, scope)
+
+
+@router.post("/{doc_id}/summaries", response_model=list[SummaryOut])
+def create_summaries(doc_id: str, body: SummaryRequest) -> list[dict[str, Any]]:
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    try:
+        return ai_service.generate_summaries(doc_id, scope=body.scope, force=body.force)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"生成总结失败: {exc}")
+
+
+@router.get("/{doc_id}/chat", response_model=list[ChatMessageOut])
+def get_chat_history(doc_id: str) -> list[dict[str, Any]]:
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return db.list_chat_messages(doc_id)
+
+
+@router.post("/{doc_id}/chat", response_model=ChatMessageOut)
+def send_chat_message(doc_id: str, body: ChatRequest) -> dict[str, Any]:
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    try:
+        return ai_service.chat_with_document(doc_id, body.question)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"智能问答失败: {exc}")
+
+
+@router.delete("/{doc_id}/chat")
+def clear_chat(doc_id: str) -> dict[str, str]:
+    db.clear_chat_messages(doc_id)
+    return {"cleared": doc_id}
 
 
 @router.delete("/{doc_id}")

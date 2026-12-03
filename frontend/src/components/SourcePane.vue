@@ -151,7 +151,7 @@ function boxStyle(blk: BlockItem) {
 }
 
 function onSelectBlock(id: string) {
-  store.focusBlock(id, 'source')
+  store.focusBlock(id)
   const el = document.getElementById(`result-block-${id}`)
   el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }

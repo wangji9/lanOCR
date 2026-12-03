@@ -1,37 +1,61 @@
 <template>
   <section class="result-pane">
-    <!-- Top model strip matching Screenshot 4 -->
+    <!-- Top model strip -->
     <div class="model-strip">
       <div class="model-tab">
         <span class="model-label">解析模型</span>
         <span class="model-val">PaddleOCR-VL-1.8</span>
       </div>
-      <span v-if="primaryLangLabel" class="chip lang-chip">{{ primaryLangLabel }}</span>
+
+      <!-- In-document keyword search -->
+      <div class="doc-search">
+        <input
+          v-model="store.docSearchQuery"
+          class="input doc-search-input"
+          placeholder="检索本文内容..."
+          @keyup.enter="store.runDocSearch()"
+        />
+        <button class="icon-btn" title="搜索" @click="store.runDocSearch()">
+          <Icon name="search" :size="17" />
+        </button>
+        <template v-if="store.docSearchHits.length">
+          <span class="hit-cnt">{{ store.docSearchCursor + 1 }}/{{ store.docSearchHits.length }}</span>
+          <button class="icon-btn" title="上一处" @click="store.stepDocSearch(-1)">
+            <Icon name="chevronLeft" :size="17" />
+          </button>
+          <button class="icon-btn" title="下一处" @click="store.stepDocSearch(1)">
+            <Icon name="chevronRight" :size="17" />
+          </button>
+        </template>
+      </div>
     </div>
 
-    <!-- Sub-toolbar matching Screenshot 4 -->
+    <!-- Sub-toolbar: 双语翻译 placed directly to the LEFT of JSON -->
     <div class="pane-bar">
       <div class="pill-tabs">
-        <button
-          :class="{ on: store.resultTab === 'doc' && !editMode }"
-          @click="store.resultTab = 'doc'; editMode = false"
-        >
+        <button :class="{ on: store.resultTab === 'doc' }" @click="store.resultTab = 'doc'">
           <Icon name="docText" :size="18" />
           文档解析
         </button>
-        <button
-          :class="{ on: store.resultTab === 'json' }"
-          @click="store.resultTab = 'json'; editMode = false"
-        >
+        <button :class="{ on: store.resultTab === 'translate' }" @click="openTranslateTab">
+          <Icon name="translate" :size="18" />
+          翻译
+        </button>
+        <button :class="{ on: store.resultTab === 'json' }" @click="store.resultTab = 'json'">
           <Icon name="code" :size="18" />
           JSON
         </button>
-        <button
-          :class="{ on: editMode }"
-          @click="store.resultTab = 'doc'; editMode = !editMode"
-        >
+        <button :class="{ on: store.resultTab === 'edit' }" @click="store.resultTab = 'edit'">
           <Icon name="edit" :size="18" />
-          校对编辑
+          校对
+        </button>
+        <button :class="{ on: store.resultTab === 'summary' }" @click="openSummaryTab">
+          <Icon name="sparkles" :size="18" />
+          AI总结
+        </button>
+        <button :class="{ on: store.resultTab === 'chat' }" @click="store.resultTab = 'chat'">
+          <Icon name="chat" :size="18" />
+          智能对话
         </button>
       </div>
 
@@ -44,16 +68,14 @@
         >
           <Icon name="sliders" :size="19" />
         </button>
-
         <button
           class="icon-btn"
-          title="重新解析"
+          title="重新识别"
           :disabled="!doc || doc.status === 'processing'"
           @click="doc && store.reprocess(doc.id)"
         >
           <Icon name="refresh" :size="19" />
         </button>
-
         <button
           class="icon-btn"
           :title="copied ? '已复制' : '复制本页'"
@@ -62,7 +84,6 @@
         >
           <Icon :name="copied ? 'check' : 'copy'" :size="19" />
         </button>
-
         <button
           class="icon-btn"
           title="导出文档"
@@ -92,19 +113,139 @@
         <span>{{ doc.error_message || '解析失败' }}</span>
       </div>
 
+      <!-- AI Summary Tab -->
+      <div v-else-if="store.resultTab === 'summary'" class="ai-panel">
+        <div class="ai-bar">
+          <div class="seg">
+            <button :class="{ on: store.summaryScope === 'document' }" @click="selectSummaryScope('document')">
+              整篇总结
+            </button>
+            <button :class="{ on: store.summaryScope === 'page' }" @click="selectSummaryScope('page')">
+              每页总结
+            </button>
+            <button :class="{ on: store.summaryScope === 'section' }" @click="selectSummaryScope('section')">
+              分章总结
+            </button>
+          </div>
+          <button
+            class="btn btn-primary"
+            :disabled="store.summaryLoading"
+            @click="store.generateSummaries(store.summaryScope, true)"
+          >
+            {{ store.summaryLoading ? '生成中...' : '生成总结' }}
+          </button>
+        </div>
+
+        <div v-if="store.summaryLoading && !activeSummaries.length" class="empty">
+          正在生成 AI 总结...
+        </div>
+        <div v-else-if="!activeSummaries.length" class="empty">
+          <button class="btn btn-primary" @click="store.generateSummaries(store.summaryScope, false)">
+            立即生成{{ summaryScopeLabel }}
+          </button>
+        </div>
+        <div v-else class="summary-list">
+          <article
+            v-for="item in activeSummaries"
+            :key="item.id"
+            class="summary-card"
+            @click="onClickSummary(item)"
+          >
+            <h3>{{ item.title }}</h3>
+            <p class="sum-text">{{ item.content }}</p>
+          </article>
+        </div>
+      </div>
+
+      <!-- Grounded Q&A Chat Tab -->
+      <div v-else-if="store.resultTab === 'chat'" class="chat-panel">
+        <div class="chat-messages">
+          <div v-if="!store.chatMessages.length" class="chat-starter">
+            <h3>基于当前文档智能问答</h3>
+            <div class="starter-chips">
+              <button class="btn" @click="askStarter('请概括这篇文档的核心主题与主要情节。')">
+                概括核心内容
+              </button>
+              <button class="btn" @click="askStarter('文档中出现了哪些主要人物、地点与事件？')">
+                提取关键实体
+              </button>
+              <button class="btn" @click="askStarter('请列出本页或全文的关键细节与结论。')">
+                关键细节梳理
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-for="msg in store.chatMessages"
+            :key="msg.id"
+            class="chat-msg"
+            :class="msg.role"
+          >
+            <div class="msg-bubble">{{ msg.content }}</div>
+            <div v-if="msg.citations?.length" class="cites-row">
+              <button
+                v-for="c in msg.citations"
+                :key="c.block_id + c.page_index"
+                class="chip cite-btn"
+                @click="store.jumpToSearchHit({ page_index: c.page_index, block_id: c.block_id })"
+              >
+                第 {{ c.page_number }} 页
+              </button>
+            </div>
+          </div>
+          <div v-if="store.chatSending" class="chat-msg assistant">
+            <div class="msg-bubble">正在检索文档并生成回答...</div>
+          </div>
+        </div>
+
+        <form class="chat-input-bar" @submit.prevent="submitChat">
+          <input
+            v-model="chatInput"
+            class="input chat-input"
+            placeholder="针对文档内容提问..."
+            :disabled="store.chatSending"
+          />
+          <button type="submit" class="btn btn-primary" :disabled="store.chatSending || !chatInput.trim()">
+            <Icon name="send" :size="18" />
+            发送
+          </button>
+          <button
+            v-if="store.chatMessages.length"
+            type="button"
+            class="btn"
+            @click="store.clearChat()"
+          >
+            清空
+          </button>
+        </form>
+      </div>
+
       <div v-else-if="!page" class="empty">暂无内容</div>
 
       <!-- JSON view -->
       <pre v-else-if="store.resultTab === 'json'" class="json-sheet">{{ formattedJson }}</pre>
 
-      <!-- Document Parsing / Inline Edit view -->
+      <!-- Document Parsing / 3-Pane OCR Center / Inline Edit -->
       <article v-else class="doc-sheet" :style="sheetStyle">
-        <div v-if="doc.languages.length" class="lang-banner">
-          <span v-for="l in doc.languages" :key="l.code" class="chip">
-            {{ l.name }}
-            <template v-if="l.native && l.native !== l.name">（{{ l.native }}）</template>
-            {{ Math.round(l.ratio * 100) }}%
-          </span>
+        <div class="doc-meta-strip">
+          <div v-if="doc.languages.length" class="lang-chips">
+            <span v-for="l in doc.languages" :key="l.code" class="chip">
+              {{ l.name }}
+              <template v-if="l.native && l.native !== l.name">（{{ l.native }}）</template>
+              {{ Math.round(l.ratio * 100) }}%
+            </span>
+          </div>
+          <div v-if="store.resultTab === 'doc'" class="trans-status-bar">
+            <span v-if="doc.translation_status === 'translating'" class="chip">正在翻译为中文...</span>
+            <button
+              v-else
+              class="btn"
+              @click="store.triggerTranslate(doc.translation_status === 'completed')"
+            >
+              <Icon name="translate" :size="17" />
+              {{ doc.translation_status === 'completed' ? '重新译为中文' : '译为中文' }}
+            </button>
+          </div>
         </div>
 
         <div
@@ -115,7 +256,7 @@
           :class="{ active: isHighlighted(blk.id) }"
           @mouseenter="store.hoveredBlockId = blk.id"
           @mouseleave="store.hoveredBlockId = null"
-          @click="store.focusBlock(blk.id, 'result')"
+          @click="store.focusBlock(blk.id)"
         >
           <span v-if="isHighlighted(blk.id)" class="res-tag">
             {{ BLOCK_LABEL_ZH[blk.block_label] || blk.block_label }}
@@ -127,9 +268,17 @@
             {{ blk.language_name }}
           </span>
 
-          <template v-if="editMode">
+          <!-- Edit mode (both OCR text and Chinese translation editable) -->
+          <template v-if="store.resultTab === 'edit'">
             <div class="edit-wrap">
               <textarea v-model="drafts[blk.id]" class="edit-box" rows="3" />
+              <textarea
+                v-if="zhDrafts[blk.id] !== undefined"
+                v-model="zhDrafts[blk.id]"
+                class="edit-box"
+                rows="2"
+                placeholder="中文译文..."
+              />
               <div class="edit-foot">
                 <button class="btn" @click.stop="saveDraft(blk)">
                   {{ savedId === blk.id ? '已保存' : '保存修改' }}
@@ -145,6 +294,21 @@
             <div v-else-if="blk.block_label === 'formula'" class="r-formula" v-html="renderFormula(textOf(blk))" />
             <div v-else-if="blk.block_label === 'seal'" class="r-seal">{{ textOf(blk) }}</div>
             <p v-else class="r-p">{{ textOf(blk) }}</p>
+
+            <!-- Auto-displayed Chinese translation directly beneath parsed content in 文档解析 tab -->
+            <div
+              v-if="
+                store.resultTab === 'doc' &&
+                store.reader.showInlineTranslation &&
+                blk.translated_content &&
+                blk.translated_content.trim() !== textOf(blk).trim()
+              "
+              class="inline-zh"
+            >
+              <span class="inline-zh-label">中文译文</span>
+              <div v-if="blk.block_label === 'table'" class="r-table" v-html="renderTable(blk.translated_content)" />
+              <p v-else class="inline-zh-text">{{ blk.translated_content }}</p>
+            </div>
           </template>
         </div>
       </article>
@@ -157,20 +321,23 @@ import { computed, reactive, ref, watch } from 'vue'
 import katex from 'katex'
 import Icon from './Icon.vue'
 import { useOcrStore } from '@/stores/ocrStore'
-import { BLOCK_LABEL_ZH, type BlockItem } from '@/types/ocr'
+import { BLOCK_LABEL_ZH, type BlockItem, type SummaryItem, type SummaryScope } from '@/types/ocr'
 
 const store = useOcrStore()
-const editMode = ref(false)
 const copied = ref(false)
 const savedId = ref<string | null>(null)
+const chatInput = ref('')
 const drafts = reactive<Record<string, string>>({})
+const zhDrafts = reactive<Record<string, string>>({})
 
 const doc = computed(() => store.activeDocument)
 const page = computed(() => store.currentPage)
 
-const primaryLangLabel = computed(() => {
-  const first = doc.value?.languages?.[0]
-  return first ? `${first.name} ${Math.round(first.ratio * 100)}%` : ''
+const activeSummaries = computed(() => store.summariesByScope[store.summaryScope] || [])
+const summaryScopeLabel = computed(() => {
+  if (store.summaryScope === 'page') return '每页总结'
+  if (store.summaryScope === 'section') return '分章总结'
+  return '整篇总结'
 })
 
 watch(
@@ -179,6 +346,7 @@ watch(
     if (!p) return
     for (const blk of p.blocks) {
       drafts[blk.id] = textOf(blk)
+      zhDrafts[blk.id] = blk.translated_content || ''
     }
   },
   { immediate: true }
@@ -186,12 +354,12 @@ watch(
 
 const sheetStyle = computed(() => {
   const fontMap: Record<string, string> = {
-    sans: 'var(--font-ocr-sans)',
     serif: 'var(--font-ocr-serif)',
+    sans: 'var(--font-ocr-sans)',
     kai: 'var(--font-ocr-kai)',
   }
   return {
-    fontFamily: fontMap[store.reader.fontPreset] || 'var(--font-ocr-sans)',
+    fontFamily: fontMap[store.reader.fontPreset] || 'var(--font-ocr-serif)',
     fontSize: `${Math.max(14, store.reader.fontSizePt)}pt`,
     lineHeight: String(store.reader.lineHeight),
   }
@@ -210,6 +378,7 @@ const formattedJson = computed(() => {
         language: b.language_name || b.language_code,
         bbox: b.bbox,
         content: textOf(b),
+        translated_zh: b.translated_content || '',
       })),
     },
     null,
@@ -225,11 +394,51 @@ function isHighlighted(id: string): boolean {
   return store.hoveredBlockId === id || store.focusedBlockId === id
 }
 
+function openTranslateTab() {
+  store.resultTab = 'translate'
+  if (doc.value && doc.value.translation_status === 'none' && doc.value.status === 'completed') {
+    store.triggerTranslate(false)
+  }
+}
+
+function openSummaryTab() {
+  store.resultTab = 'summary'
+  if (doc.value && !store.summariesByScope[store.summaryScope]?.length && doc.value.status === 'completed') {
+    store.generateSummaries(store.summaryScope, false)
+  }
+}
+
+function selectSummaryScope(scope: SummaryScope) {
+  store.summaryScope = scope
+  if (doc.value && !store.summariesByScope[scope]?.length && doc.value.status === 'completed') {
+    store.generateSummaries(scope, false)
+  }
+}
+
+function onClickSummary(item: SummaryItem) {
+  const p = Number(item.ref_key)
+  if (!Number.isNaN(p) && p >= 0) {
+    store.activePageIndex = p
+  }
+}
+
+async function askStarter(q: string) {
+  await store.sendChat(q)
+}
+
+async function submitChat() {
+  const q = chatInput.value.trim()
+  if (!q) return
+  chatInput.value = ''
+  await store.sendChat(q)
+}
+
 function esc(raw: string): string {
   return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
 function renderTable(raw: string): string {
+  if (!raw) return ''
   if (/<table[\s>]/i.test(raw)) {
     return raw.replace(/<script[\s\S]*?<\/script>/gi, '')
   }
@@ -258,7 +467,10 @@ function renderFormula(raw: string): string {
 }
 
 async function saveDraft(blk: BlockItem) {
-  await store.saveBlockEdit(blk.id, drafts[blk.id] ?? '')
+  await store.saveBlockEdit(blk.id, {
+    edited_content: drafts[blk.id] ?? '',
+    translated_content: zhDrafts[blk.id] ?? '',
+  })
   savedId.value = blk.id
   window.setTimeout(() => {
     if (savedId.value === blk.id) savedId.value = null
@@ -285,13 +497,13 @@ async function copyAll() {
 }
 
 .model-strip {
-  height: 44px;
+  height: 46px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 0 14px;
+  padding: 0 12px;
   background: var(--c-bg);
   border-bottom: 1px solid var(--c-border);
 }
@@ -299,20 +511,37 @@ async function copyAll() {
 .model-tab {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   height: 100%;
-  padding: 0 14px;
+  padding: 0 12px;
   background: var(--c-panel);
   border-radius: 8px 8px 0 0;
   border: 1px solid var(--c-border);
   border-bottom-color: var(--c-panel);
   margin-bottom: -1px;
+  white-space: nowrap;
 }
-
 .model-label {
   color: var(--c-text-3);
 }
 .model-val {
+  color: var(--c-accent);
+  font-weight: 600;
+}
+
+.doc-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.doc-search-input {
+  height: 34px;
+  width: 180px;
+  padding: 0 10px;
+}
+.hit-cnt {
+  white-space: nowrap;
   color: var(--c-accent);
   font-weight: 600;
 }
@@ -324,7 +553,7 @@ async function copyAll() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 14px;
+  padding: 0 12px;
   background: var(--c-panel);
   border-bottom: 1px solid var(--c-border);
 }
@@ -341,24 +570,15 @@ async function copyAll() {
 .bar-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
-}
-
-.lang-chip {
-  max-width: 210px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: inline-block;
-  line-height: 30px;
 }
 
 .result-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px clamp(16px, 2.5vw, 32px) 48px;
-  transition: background-color 0.18s;
+  padding: 18px clamp(14px, 2vw, 28px) 48px;
 }
 .paper-white {
   background: #ffffff;
@@ -376,7 +596,7 @@ async function copyAll() {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 12px;
   color: var(--c-text-3);
 }
 .failed-box {
@@ -405,12 +625,19 @@ async function copyAll() {
   gap: 12px;
 }
 
-.lang-banner {
+.doc-meta-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--c-border);
+}
+.lang-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--c-border);
+  gap: 6px;
 }
 
 .res-block {
@@ -421,7 +648,6 @@ async function copyAll() {
   cursor: pointer;
   transition: border-color 0.12s, background-color 0.12s;
 }
-
 .res-block.active {
   border-color: var(--c-accent-line);
   background: rgba(59, 91, 219, 0.06);
@@ -457,6 +683,26 @@ async function copyAll() {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.inline-zh {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--c-accent);
+  background: var(--c-bg);
+  border-radius: 0 6px 6px 0;
+}
+.inline-zh-label {
+  display: inline-block;
+  color: var(--c-accent);
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.inline-zh-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--c-text-2);
 }
 
 .r-table {
@@ -524,9 +770,124 @@ async function copyAll() {
   word-break: break-word;
 }
 
+/* AI Summary */
+.ai-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.ai-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.summary-card {
+  padding: 16px;
+  border-radius: 8px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.summary-card:hover {
+  border-color: var(--c-accent);
+}
+.sum-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Q&A Chat */
+.chat-panel {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.chat-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.chat-starter {
+  padding: 28px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.chat-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-msg.user {
+  align-items: flex-end;
+}
+.chat-msg.assistant {
+  align-items: flex-start;
+}
+.msg-bubble {
+  max-width: 90%;
+  padding: 12px 14px;
+  border-radius: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+}
+.chat-msg.user .msg-bubble {
+  background: var(--c-accent);
+  border-color: var(--c-accent);
+  color: #fff;
+}
+.cites-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cite-btn {
+  cursor: pointer;
+  color: var(--c-accent);
+  border-color: var(--c-accent-line);
+}
+.chat-input-bar {
+  display: flex;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--c-border);
+}
+.chat-input {
+  flex: 1;
+  min-width: 0;
+}
+
 @media (max-width: 1200px) {
-  .lang-chip {
+  .model-tab {
     display: none;
+  }
+  .doc-search-input {
+    width: 140px;
   }
 }
 </style>

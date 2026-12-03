@@ -1,9 +1,7 @@
 export type PreprocessMode = 'auto' | 'photo' | 'scan' | 'electronic' | 'none'
 export type ExportFormat = 'docx' | 'pdf' | 'html' | 'md' | 'txt' | 'json'
 export type ExportLayout = 'original' | 'reading'
-export type ResultViewMode = 'original' | 'reading' | 'edit'
-export type SerifPreset = 'classic' | 'editorial' | 'multilingual'
-export type PaperTheme = 'ivory' | 'parchment' | 'white' | 'ink'
+export type SummaryScope = 'document' | 'page' | 'section'
 
 export interface LanguageTag {
   code: string
@@ -24,6 +22,7 @@ export interface BlockItem {
   polygon: number[][]
   content: string
   edited_content: string | null
+  translated_content: string
   language_code: string
   language_name: string
   language_native: string
@@ -41,6 +40,7 @@ export interface PageItem {
   primary_language: string
   languages: LanguageTag[]
   markdown_content: string
+  translated_markdown: string
   status: string
   original_image_url: string
   preprocessed_image_url: string
@@ -54,6 +54,7 @@ export interface DocumentSummary {
   file_ext: string
   file_size: number
   category: string
+  country: string
   preprocess_mode: string
   detected_quality: string
   status: 'queued' | 'processing' | 'completed' | 'failed' | string
@@ -63,6 +64,7 @@ export interface DocumentSummary {
   processed_pages: number
   primary_language: string
   languages: LanguageTag[]
+  translation_status: 'none' | 'translating' | 'completed' | 'failed' | string
   metrics: {
     elapsed_seconds?: number
     pages_per_second?: number
@@ -91,27 +93,69 @@ export interface BatchItem {
   documents: DocumentSummary[]
 }
 
+export interface SearchHit {
+  document_id: string
+  filename: string
+  primary_language: string
+  country: string
+  created_at: string
+  page_index: number
+  block_id: string
+  block_label: string
+  snippet: string
+  translated_snippet: string
+}
+
+export interface DocumentSearchHit {
+  block_id: string
+  page_index: number
+  block_order: number
+  block_label: string
+  snippet: string
+  translated_snippet: string
+}
+
+export interface SummaryItem {
+  id: string
+  document_id: string
+  scope: SummaryScope
+  ref_key: string
+  title: string
+  content: string
+  created_at: string
+}
+
+export interface ChatCitation {
+  page_index: number
+  page_number: number
+  block_id: string
+  excerpt: string
+}
+
+export interface ChatMessage {
+  id: string
+  document_id: string
+  role: 'user' | 'assistant'
+  content: string
+  citations: ChatCitation[]
+  created_at: string
+}
+
 export interface SystemStatus {
   status: string
   model_name: string
   pipeline_version: string
   vllm_connected: boolean
   vllm_models: string[]
+  llm_connected: boolean
+  llm_model: string
+  paddle_cuda: boolean
   preprocess_processes: number
   ocr_workers: number
+  pipeline_pool_size: number
   vl_rec_max_concurrency: number
   active_jobs: number
   total_documents: number
-}
-
-export interface TypographyConfig {
-  serifPreset: SerifPreset
-  fontSizePt: number
-  lineHeight: number
-  letterSpacing: 'normal' | 'wide'
-  paperTheme: PaperTheme
-  showLanguageTags: boolean
-  showBlockBorders: boolean
 }
 
 export const BLOCK_LABEL_ZH: Record<string, string> = {
@@ -127,21 +171,6 @@ export const BLOCK_LABEL_ZH: Record<string, string> = {
   footer: '页脚',
   footnote: '脚注',
   caption: '图题',
-}
-
-export const BLOCK_LABEL_COLOR: Record<string, string> = {
-  doc_title: '#1e3a5f',
-  section_title: '#2b547e',
-  text: '#166534',
-  table: '#92400e',
-  formula: '#6b21a8',
-  figure: '#0f766e',
-  chart: '#0f766e',
-  seal: '#9a3412',
-  header: '#57534e',
-  footer: '#57534e',
-  footnote: '#57534e',
-  caption: '#4338ca',
 }
 
 export const QUALITY_ZH: Record<string, string> = {

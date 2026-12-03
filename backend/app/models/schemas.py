@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 PreprocessMode = Literal["auto", "photo", "scan", "electronic", "none"]
 ExportFormat = Literal["docx", "pdf", "md", "html", "txt", "json"]
 ExportLayout = Literal["original", "reading"]
+SummaryScope = Literal["document", "page", "section"]
 
 
 class LanguageTag(BaseModel):
@@ -28,6 +29,7 @@ class BlockOut(BaseModel):
     polygon: list[list[float]] = Field(default_factory=list)
     content: str
     edited_content: str | None = None
+    translated_content: str = ""
     language_code: str = ""
     language_name: str = ""
     language_native: str = ""
@@ -45,6 +47,7 @@ class PageOut(BaseModel):
     primary_language: str = ""
     languages: list[LanguageTag] = Field(default_factory=list)
     markdown_content: str = ""
+    translated_markdown: str = ""
     status: str = "completed"
     original_image_url: str = ""
     preprocessed_image_url: str = ""
@@ -58,6 +61,7 @@ class DocumentSummary(BaseModel):
     file_ext: str
     file_size: int
     category: str
+    country: str = ""
     preprocess_mode: str
     detected_quality: str
     status: str
@@ -67,6 +71,7 @@ class DocumentSummary(BaseModel):
     processed_pages: int
     primary_language: str = ""
     languages: list[LanguageTag] = Field(default_factory=list)
+    translation_status: str = "none"
     metrics: dict[str, Any] = Field(default_factory=dict)
     error_message: str = ""
     created_at: str
@@ -92,11 +97,13 @@ class BatchOut(BaseModel):
 
 
 class UpdateBlockRequest(BaseModel):
-    edited_content: str
+    edited_content: str | None = None
+    translated_content: str | None = None
 
 
 class UpdateDocumentMetaRequest(BaseModel):
     category: str | None = None
+    country: str | None = None
     preprocess_mode: PreprocessMode | None = None
 
 
@@ -108,12 +115,65 @@ class BatchExportRequest(BaseModel):
     include_original_images: bool = True
 
 
+class SearchHit(BaseModel):
+    document_id: str
+    filename: str
+    primary_language: str = ""
+    country: str = ""
+    created_at: str = ""
+    page_index: int
+    block_id: str
+    block_label: str
+    snippet: str
+    translated_snippet: str = ""
+
+
+class DocumentSearchHit(BaseModel):
+    block_id: str
+    page_index: int
+    block_order: int
+    block_label: str
+    snippet: str
+    translated_snippet: str = ""
+
+
+class SummaryOut(BaseModel):
+    id: str
+    document_id: str
+    scope: str
+    ref_key: str
+    title: str
+    content: str
+    created_at: str
+
+
+class SummaryRequest(BaseModel):
+    scope: SummaryScope = "document"
+    force: bool = False
+
+
+class ChatRequest(BaseModel):
+    question: str
+
+
+class ChatMessageOut(BaseModel):
+    id: str
+    document_id: str
+    role: str
+    content: str
+    citations: list[dict[str, Any]] = Field(default_factory=list)
+    created_at: str
+
+
 class SystemStatus(BaseModel):
     status: str
     model_name: str
     pipeline_version: str
     vllm_connected: bool
     vllm_models: list[str] = Field(default_factory=list)
+    llm_connected: bool = False
+    llm_model: str = ""
+    paddle_cuda: bool = False
     preprocess_processes: int
     ocr_workers: int
     pipeline_pool_size: int = 1

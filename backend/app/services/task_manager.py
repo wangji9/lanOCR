@@ -8,13 +8,13 @@ import threading
 import time
 import uuid
 from collections import Counter
-from pathlib import Path
 from typing import Any, AsyncIterator
 
 from app.core.config import settings
 from app.core.database import db
+from app.services.ai_service import ai_service
 from app.services.document_loader import extract_document_pages
-from app.services.language_detector import merge_language_distributions
+from app.services.language_detector import infer_country_from_language, merge_language_distributions
 from app.services.ocr_engine import ocr_engine
 from app.services.preprocessor import preprocess_page_worker
 
@@ -84,7 +84,7 @@ class OCRTaskManager:
     """
     Hybrid multi-process + multi-thread document processing scheduler:
     - ProcessPoolExecutor: parallel CPU-bound image preprocessing across pages & documents
-    - ThreadPoolExecutor: concurrent document orchestration and parallel GPU vLLM/PaddleOCR-VL calls
+    - ThreadPoolExecutor: concurrent document orchestration, mini-batch OCR & automatic Chinese translation
     """
 
     def __init__(self) -> None:
@@ -107,7 +107,7 @@ class OCRTaskManager:
             )
         if self._page_ocr_pool is None:
             self._page_ocr_pool = concurrent.futures.ThreadPoolExecutor(
-                max_workers=max(4, settings.pipeline_pool_size * 3),
+                max_workers=max(4, settings.pipeline_pool_size * 2),
                 thread_name_prefix="lanocr-page",
             )
         logger.info(
@@ -136,6 +136,22 @@ class OCRTaskManager:
         with self._active_lock:
             self._active_jobs.add(doc_id)
         self._doc_pool.submit(self._run_document_pipeline, doc_id)
+
+    def submit_translation(self, doc_id: str, force: bool = False) -> None:
+        self.start()
+        assert self._doc_pool is not None
+        self._doc_pool.submit(self._run_translation_only, doc_id, force)
+
+    def _run_translation_only(self, doc_id: str, force: bool = False) -> None:
+        try:
+            db.update_document(doc_id, translation_status="translating")
+            self._emit_doc_update(doc_id)
+            ai_service.translate_document(doc_id, force=force)
+            self._emit_doc_update(doc_id, event_type="doc_translated")
+        except Exception as exc:
+            logger.warning("Async translation failed for %s: %s", doc_id, exc)
+            db.update_document(doc_id, translation_status="failed")
+            self._emit_doc_update(doc_id)
 
     def _emit_doc_update(self, doc_id: str, event_type: str = "doc_progress") -> None:
         doc = db.get_document(doc_id)
@@ -169,6 +185,7 @@ class OCRTaskManager:
                 status="processing",
                 stage="文档解析与分页",
                 progress=8.0,
+                translation_status="none",
                 error_message="",
             )
             self._emit_doc_update(doc_id)
@@ -183,7 +200,7 @@ class OCRTaskManager:
                 page_count=page_count,
                 processed_pages=0,
                 stage="多进程图像质量检测与预处理",
-                progress=18.0,
+                progress=15.0,
             )
             self._emit_doc_update(doc_id)
 
@@ -208,9 +225,10 @@ class OCRTaskManager:
             for fut in concurrent.futures.as_completed(futures):
                 pre_results.append(fut.result())
                 completed_pre += 1
-                pct = 18.0 + (completed_pre / page_count) * 18.0  # 18% -> 36%
-                db.update_document(doc_id, progress=round(pct, 2))
-                self._emit_doc_update(doc_id)
+                if completed_pre % max(1, page_count // 10) == 0 or completed_pre == page_count:
+                    pct = 15.0 + (completed_pre / page_count) * 15.0
+                    db.update_document(doc_id, progress=round(pct, 2))
+                    self._emit_doc_update(doc_id)
 
             pre_results.sort(key=lambda r: r["page_index"])
             quality_counts = Counter(r["detected_quality"] for r in pre_results)
@@ -220,72 +238,79 @@ class OCRTaskManager:
                 doc_id,
                 detected_quality=dominant_quality,
                 stage="PaddleOCR-VL-1.8 识别与版面分析",
-                progress=38.0,
+                progress=32.0,
             )
             self._emit_doc_update(doc_id)
 
-            # Stage 3: Multi-threaded concurrent OCR via PaddleOCR-VL-1.8
+            # Stage 3: Mini-batch concurrent OCR via PaddleOCR-VL-1.8
+            batch_size = max(1, settings.ocr_batch_size)
+            chunks = [pre_results[i : i + batch_size] for i in range(0, len(pre_results), batch_size)]
+            pr_by_index = {pr["page_index"]: pr for pr in pre_results}
+
             assert self._page_ocr_pool is not None
-            ocr_futures = {
+            batch_futures = {
                 self._page_ocr_pool.submit(
-                    ocr_engine.parse_page,
-                    pr["preprocessed_image_path"],
-                    pr["page_index"],
-                ): pr
-                for pr in pre_results
+                    ocr_engine.parse_pages_batch,
+                    [item["preprocessed_image_path"] for item in ch],
+                    [item["page_index"] for item in ch],
+                ): ch
+                for ch in chunks
             }
 
             doc_lang_dists: list[list[dict[str, Any]]] = []
             processed_pages = 0
             total_blocks = 0
 
-            for fut in concurrent.futures.as_completed(ocr_futures):
-                pr = ocr_futures[fut]
-                parsed = fut.result()
-                page_id = str(uuid.uuid4())
+            for fut in concurrent.futures.as_completed(batch_futures):
+                parsed_list = fut.result()
+                for parsed in parsed_list:
+                    pr = pr_by_index[parsed.page_index]
+                    page_id = str(uuid.uuid4())
 
-                db.upsert_page(
-                    page_id=page_id,
-                    document_id=doc_id,
-                    page_index=parsed.page_index,
-                    width=parsed.width,
-                    height=parsed.height,
-                    original_image_path=pr["original_image_path"],
-                    preprocessed_image_path=pr["preprocessed_image_path"],
-                    detected_quality=pr["detected_quality"],
-                    preprocess_ops=pr["preprocess_ops"],
-                    primary_language=parsed.primary_language,
-                    languages=parsed.languages,
-                    markdown_content=parsed.markdown_content,
-                    status="completed",
-                )
+                    db.upsert_page(
+                        page_id=page_id,
+                        document_id=doc_id,
+                        page_index=parsed.page_index,
+                        width=parsed.width,
+                        height=parsed.height,
+                        original_image_path=pr["original_image_path"],
+                        preprocessed_image_path=pr["preprocessed_image_path"],
+                        detected_quality=pr["detected_quality"],
+                        preprocess_ops=pr["preprocess_ops"],
+                        primary_language=parsed.primary_language,
+                        languages=parsed.languages,
+                        markdown_content=parsed.markdown_content,
+                        status="completed",
+                    )
 
-                block_records = [
-                    {
-                        "id": b.id,
-                        "page_id": page_id,
-                        "document_id": doc_id,
-                        "page_index": parsed.page_index,
-                        "block_order": b.block_order,
-                        "block_label": b.block_label,
-                        "bbox": b.bbox,
-                        "polygon": b.polygon,
-                        "content": b.content,
-                        "edited_content": None,
-                        "language_code": b.language_code,
-                        "language_name": b.language_name,
-                        "language_native": b.language_native,
-                        "confidence": b.confidence,
-                    }
-                    for b in parsed.blocks
-                ]
-                db.insert_blocks(block_records)
-                total_blocks += len(block_records)
-                if parsed.languages:
-                    doc_lang_dists.append(parsed.languages)
+                    block_records = [
+                        {
+                            "id": b.id,
+                            "page_id": page_id,
+                            "document_id": doc_id,
+                            "page_index": parsed.page_index,
+                            "block_order": b.block_order,
+                            "block_label": b.block_label,
+                            "bbox": b.bbox,
+                            "polygon": b.polygon,
+                            "content": b.content,
+                            "edited_content": None,
+                            "translated_content": "",
+                            "language_code": b.language_code,
+                            "language_name": b.language_name,
+                            "language_native": b.language_native,
+                            "confidence": b.confidence,
+                        }
+                        for b in parsed.blocks
+                    ]
+                    db.insert_blocks(block_records)
+                    total_blocks += len(block_records)
+                    if parsed.languages:
+                        doc_lang_dists.append(parsed.languages)
 
-                processed_pages += 1
-                pct = 38.0 + (processed_pages / page_count) * 56.0  # 38% -> 94%
+                    processed_pages += 1
+
+                pct = 32.0 + (processed_pages / page_count) * 62.0  # 32% -> 94%
                 db.update_document(
                     doc_id,
                     processed_pages=processed_pages,
@@ -293,12 +318,10 @@ class OCRTaskManager:
                 )
                 self._emit_doc_update(doc_id)
 
-            # Stage 4: Language aggregation & finalization
-            db.update_document(doc_id, stage="语种标注与结构汇总", progress=96.0)
-            self._emit_doc_update(doc_id)
-
+            # Stage 4: Language & country aggregation + OCR completion
             merged_langs = merge_language_distributions(doc_lang_dists)
             primary_lang = merged_langs[0]["code"] if merged_langs else ""
+            inferred_country = doc.get("country") or infer_country_from_language(primary_lang)
             elapsed = round(time.perf_counter() - t0, 2)
             pages_per_sec = round(page_count / max(elapsed, 0.01), 2)
 
@@ -308,6 +331,7 @@ class OCRTaskManager:
                 stage="识别完成",
                 progress=100.0,
                 primary_language=primary_lang,
+                country=inferred_country,
                 languages=merged_langs,
                 metrics={
                     "elapsed_seconds": elapsed,
@@ -316,6 +340,10 @@ class OCRTaskManager:
                 },
             )
             self._emit_doc_update(doc_id, event_type="doc_completed")
+
+            # Stage 5: Trigger Paddle PPDocTranslation automatically in background for non-Chinese docs
+            if settings.auto_translate_zh:
+                self.submit_translation(doc_id, force=False)
 
         except Exception as exc:
             logger.exception("Document pipeline failed for %s: %s", doc_id, exc)

@@ -56,9 +56,9 @@
           <div class="pref-row">
             <span>识别结果字体风格</span>
             <select v-model="store.reader.fontPreset" class="select">
-              <option value="sans">思源黑体 · PaddleOCR 默认</option>
-              <option value="serif">思源宋体 · 典籍衬线</option>
-              <option value="kai">楷体雅韵 · 传统阅读</option>
+              <option value="serif">宋体（思源宋体）</option>
+              <option value="sans">黑体（思源黑体）</option>
+              <option value="kai">楷体雅韵</option>
             </select>
           </div>
 

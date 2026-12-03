@@ -59,17 +59,17 @@
 }
 
 :root {
-  /* PaddleOCR modern crisp UI font (PingFang / Microsoft YaHei / Noto Sans CJK SC + Khmer) */
-  --font-ui: 'PingFang SC', 'Noto Sans SC Web', 'Microsoft YaHei', 'Noto Sans Khmer Web',
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-
-  /* Rich OCR reading fonts (NO jagged SimSun fallback) */
-  --font-ocr-sans: 'PingFang SC', 'Noto Sans SC Web', 'Microsoft YaHei', 'Noto Sans Khmer Web',
-    -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-ocr-serif: 'Noto Serif SC Web', 'Source Han Serif SC', 'Noto Serif Khmer Web',
+  /* Chinese Songti / Serif as primary platform typography */
+  --font-ui: 'Noto Serif SC Web', 'Songti SC', 'STSong', 'SimSun', 'Noto Serif Khmer Web',
     Georgia, 'Times New Roman', serif;
+
+  /* Rich OCR reading fonts */
+  --font-ocr-serif: 'Noto Serif SC Web', 'Songti SC', 'STSong', 'SimSun', 'Noto Serif Khmer Web',
+    Georgia, 'Times New Roman', serif;
+  --font-ocr-sans: 'Noto Sans SC Web', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans Khmer Web',
+    sans-serif;
   --font-ocr-kai: 'KaiTi', 'STKaiti', 'Noto Serif SC Web', 'Noto Serif Khmer Web', serif;
-  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Noto Sans SC Web', monospace;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Noto Serif SC Web', monospace;
 
   /* Type scale (minimum 14pt across the entire platform) */
   --fs-base: 14pt;

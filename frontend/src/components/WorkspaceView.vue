@@ -7,24 +7,32 @@
           原文对照
         </button>
         <button :class="{ on: store.mobilePane === 'result' }" @click="store.mobilePane = 'result'">
-          识别结果
+          解析与翻译
         </button>
       </div>
     </div>
 
-    <div class="split" :class="`mobile-${store.mobilePane}`">
+    <!-- 3-column layout when 翻译 tab is active: 左原文 PDF / 中 OCR 文本 / 右中文译文 -->
+    <div
+      class="split"
+      :class="[`mobile-${store.mobilePane}`, { 'three-col': isThreeCol }]"
+    >
       <SourcePane class="pane-left" />
-      <ResultPane class="pane-right" />
+      <ResultPane class="pane-center" />
+      <TranslatePane v-if="isThreeCol" class="pane-right" />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import SourcePane from './SourcePane.vue'
 import ResultPane from './ResultPane.vue'
+import TranslatePane from './TranslatePane.vue'
 import { useOcrStore } from '@/stores/ocrStore'
 
 const store = useOcrStore()
+const isThreeCol = computed(() => store.resultTab === 'translate')
 </script>
 
 <style scoped>
@@ -51,18 +59,36 @@ const store = useOcrStore()
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
+.split.three-col {
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 1fr);
+}
+
+@media (max-width: 1120px) {
+  .split.three-col {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .split.three-col .pane-left {
+    display: none;
+  }
+}
+
 @media (max-width: 960px) {
   .mobile-switch {
     display: flex;
     justify-content: center;
   }
-  .split {
+  .split,
+  .split.three-col {
     grid-template-columns: minmax(0, 1fr);
   }
+  .split.mobile-source .pane-center,
   .split.mobile-source .pane-right {
     display: none;
   }
   .split.mobile-result .pane-left {
+    display: none;
+  }
+  .split.three-col.mobile-result .pane-left {
     display: none;
   }
 }

@@ -9,6 +9,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HF_ENDPOINT=https://hf-mirror.com
 
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG PADDLE_CUDA_INDEX_URL=https://www.paddlepaddle.org.cn/packages/stable/cu130/
 ENV PIP_INDEX_URL=${PIP_INDEX_URL}
 
 RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g; s|security.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true \
@@ -39,7 +40,7 @@ WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 
 RUN pip install --upgrade pip \
-    && pip install paddlepaddle==3.3.1 \
+    && pip install paddlepaddle-gpu==3.3.1 -i ${PADDLE_CUDA_INDEX_URL} \
     && pip install --extra-index-url https://pypi.org/simple -r /app/requirements.txt
 
 COPY app /app/app

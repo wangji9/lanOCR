@@ -167,6 +167,43 @@ def _refine_latin(text: str) -> str:
     return "en"
 
 
+COUNTRY_BY_LANG: dict[str, str] = {
+    "km": "柬埔寨",
+    "zh": "中国",
+    "de": "德国",
+    "en": "英语国家",
+    "th": "泰国",
+    "lo": "老挝",
+    "my": "缅甸",
+    "vi": "越南",
+    "ja": "日本",
+    "ko": "韩国",
+    "fr": "法国",
+    "es": "西班牙/拉美",
+    "pt": "葡萄牙/巴西",
+    "it": "意大利",
+    "nl": "荷兰",
+    "ru": "俄罗斯",
+    "kk": "哈萨克斯坦",
+    "uk": "乌克兰",
+    "ar": "阿拉伯地区",
+    "fa": "伊朗",
+    "tr": "土耳其",
+    "hi": "印度",
+    "bn": "孟加拉国",
+    "id": "印度尼西亚",
+    "ms": "马来西亚",
+    "bo": "中国西藏",
+    "mn": "蒙古/内蒙古",
+    "ug": "中国新疆",
+    "ii": "中国彝族地区",
+}
+
+
+def infer_country_from_language(code: str) -> str:
+    return COUNTRY_BY_LANG.get(code or "", "其他/国际")
+
+
 def get_language_meta(code: str) -> tuple[str, str]:
     return LANGUAGE_META.get(code, LANGUAGE_META["unknown"])
 

@@ -54,14 +54,20 @@
       <section v-if="recentDocs.length" class="recent-section">
         <div class="recent-head">
           <h2>最近解析文档</h2>
-          <button
-            v-if="store.selectedIds.length"
-            class="btn btn-primary"
-            @click="store.openExport(store.selectedIds)"
-          >
-            <Icon name="download" :size="18" />
-            批量导出（{{ store.selectedIds.length }}）
-          </button>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <button class="btn" @click="store.openLibrary()">
+              <Icon name="library" :size="18" />
+              进入个人图书馆
+            </button>
+            <button
+              v-if="store.selectedIds.length"
+              class="btn btn-primary"
+              @click="store.openExport(store.selectedIds)"
+            >
+              <Icon name="download" :size="18" />
+              批量导出（{{ store.selectedIds.length }}）
+            </button>
+          </div>
         </div>
 
         <div class="doc-grid">

@@ -121,16 +121,25 @@ def _extract_res_dict(res: Any) -> dict[str, Any]:
     return {}
 
 
+def is_paddle_cuda_available() -> bool:
+    try:
+        import paddle
+
+        return bool(paddle.is_compiled_with_cuda())
+    except Exception:
+        return False
+
+
 class PaddleOCRVLEngine:
     """
-    Thread-safe wrapper around PaddleOCR-VL-1.8 (PP-DocLayoutV4 + vLLM-served PaddleOCR-VL-1.8-0.9B).
-    Includes automatic fallback to direct vLLM multimodal OCR if the full PaddleX layout pipeline
-    encounters an edge case.
+    High-throughput wrapper around PaddleOCR-VL-1.8 (PP-DocLayoutV4 + vLLM-served PaddleOCR-VL-1.8-0.9B).
+    Supports multi-instance pipeline pooling AND mini-batch page prediction so layout detection
+    and vLLM recognition run concurrently at high throughput.
     """
 
     def __init__(self) -> None:
         self._init_lock = threading.Lock()
-        self._pool: "queue.Queue[Any]" = queue.Queue()
+        self._pool: queue.Queue[Any] = queue.Queue()
         self._created = 0
         self._pipeline_error: str | None = None
 
@@ -139,7 +148,6 @@ class PaddleOCRVLEngine:
         return max(1, settings.pipeline_pool_size)
 
     def _acquire_pipeline(self) -> Any:
-        """Borrow a PaddleOCRVL instance; lazily grows the pool up to `pipeline_pool_size`."""
         if settings.ocr_engine_mode == "vllm_direct":
             return None
         try:
@@ -176,12 +184,14 @@ class PaddleOCRVLEngine:
 
     def _create_pipeline(self) -> Any:
         try:
+            import paddle
             from paddleocr import PaddleOCRVL
         except Exception as exc:
             self._pipeline_error = str(exc)
             logger.warning("paddleocr import failed, using direct vLLM OCR: %s", exc)
             return None
 
+        device = "gpu:0" if paddle.is_compiled_with_cuda() else "cpu"
         kwargs: dict[str, Any] = {
             "pipeline_version": settings.paddle_pipeline_version,
             "vl_rec_backend": settings.vl_rec_backend,
@@ -193,17 +203,24 @@ class PaddleOCRVLEngine:
             "use_chart_recognition": settings.use_chart_recognition,
             "use_seal_recognition": settings.use_seal_recognition,
             "use_layout_deform": settings.use_layout_deform,
+            "use_queues": True,
+            "device": device,
         }
         logger.info(
-            "Initializing PaddleOCRVL instance #%d (version=%s, backend=%s)",
+            "Initializing PaddleOCRVL #%d (version=%s, device=%s, backend=%s)",
             self._created + 1,
             settings.paddle_pipeline_version,
+            device,
             settings.vl_rec_backend,
         )
         attempts = [
             kwargs,
-            {k: v for k, v in kwargs.items() if k != "use_layout_deform"},
-            {**{k: v for k, v in kwargs.items() if k != "use_layout_deform"}, "pipeline_version": "v1.6"},
+            {k: v for k, v in kwargs.items() if k not in ("device", "use_queues")},
+            {k: v for k, v in kwargs.items() if k not in ("device", "use_queues", "use_layout_deform")},
+            {
+                **{k: v for k, v in kwargs.items() if k not in ("device", "use_queues", "use_layout_deform")},
+                "pipeline_version": "v1.6",
+            },
         ]
         for attempt in attempts:
             try:
@@ -220,33 +237,42 @@ class PaddleOCRVLEngine:
         logger.warning("PaddleOCRVL init failed for all configurations: %s", self._pipeline_error)
         return None
 
-    def parse_page(self, image_path: str, page_index: int) -> ParsedPage:
-        with Image.open(image_path) as im:
-            width, height = im.size
+    def parse_pages_batch(self, image_paths: list[str], page_indices: list[int]) -> list[ParsedPage]:
+        """Parse a batch of pages together so PP-DocLayoutV4 & vLLM maximize batch concurrency."""
+        if not image_paths:
+            return []
+
+        dims: list[tuple[int, int]] = []
+        for p in image_paths:
+            with Image.open(p) as im:
+                dims.append(im.size)
 
         pipeline = self._acquire_pipeline()
         if pipeline is not None:
             try:
-                return self._parse_with_paddle_pipeline(pipeline, image_path, page_index, width, height)
+                outputs = list(pipeline.predict(image_paths))
+                if len(outputs) == len(image_paths):
+                    return [
+                        self._build_parsed_page(outputs[i], page_indices[i], dims[i][0], dims[i][1])
+                        for i in range(len(image_paths))
+                    ]
             except Exception as exc:
-                logger.warning("PaddleOCRVL predict error on page %d, falling back to direct vLLM: %s", page_index, exc)
+                logger.warning("Batch PaddleOCRVL predict error, falling back to per-page: %s", exc)
             finally:
                 self._release_pipeline(pipeline)
 
-        return self._parse_with_vllm_direct(image_path, page_index, width, height)
+        return [
+            self._parse_with_vllm_direct(image_paths[i], page_indices[i], dims[i][0], dims[i][1])
+            for i in range(len(image_paths))
+        ]
 
-    def _parse_with_paddle_pipeline(
-        self, pipeline: Any, image_path: str, page_index: int, width: int, height: int
-    ) -> ParsedPage:
-        outputs = list(pipeline.predict(image_path))
-        if not outputs:
-            return ParsedPage(page_index=page_index, width=width, height=height, markdown_content="")
+    def parse_page(self, image_path: str, page_index: int) -> ParsedPage:
+        return self.parse_pages_batch([image_path], [page_index])[0]
 
-        res = outputs[0]
+    def _build_parsed_page(self, res: Any, page_index: int, width: int, height: int) -> ParsedPage:
         data = _extract_res_dict(res)
         raw_blocks = data.get("parsing_res_list") or []
 
-        # Attempt to get markdown directly from result object if available
         md_text = ""
         if hasattr(res, "markdown"):
             md_obj = res.markdown

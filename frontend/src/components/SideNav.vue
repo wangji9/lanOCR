@@ -5,6 +5,10 @@
         <Icon name="plus" :size="18" />
         新建解析
       </button>
+      <button class="btn btn-block nav-btn" :class="{ on: store.view === 'library' }" @click="store.openLibrary()">
+        <Icon name="library" :size="18" />
+        个人图书馆
+      </button>
       <button class="btn btn-block nav-btn" :class="{ on: store.view === 'settings' }" @click="store.openSettings()">
         <Icon name="settings" :size="18" />
         系统设置
@@ -25,13 +29,13 @@
 
     <div class="search">
       <Icon name="search" :size="18" class="search-icon" />
-      <input v-model="store.searchQuery" class="input search-input" placeholder="搜索文档" />
+      <input v-model="store.sidebarSearch" class="input search-input" placeholder="搜索文档" />
     </div>
 
     <ul class="list">
-      <li v-if="!store.filteredDocuments.length" class="empty">暂无文档</li>
+      <li v-if="!store.filteredSidebarDocs.length" class="empty">暂无文档</li>
       <li
-        v-for="doc in store.filteredDocuments"
+        v-for="doc in store.filteredSidebarDocs"
         :key="doc.id"
         class="item"
         :class="{ active: store.activeDocument?.id === doc.id }"

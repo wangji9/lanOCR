@@ -12,6 +12,7 @@
     <div class="body">
       <SideNav />
       <HomeUploadView v-if="store.view === 'home'" />
+      <LibraryView v-else-if="store.view === 'library'" />
       <SystemSettingsView v-else-if="store.view === 'settings'" />
       <WorkspaceView v-else />
     </div>
@@ -26,6 +27,7 @@ import { onMounted, onUnmounted } from 'vue'
 import AppHeader from '@/components/AppHeader.vue'
 import SideNav from '@/components/SideNav.vue'
 import HomeUploadView from '@/components/HomeUploadView.vue'
+import LibraryView from '@/components/LibraryView.vue'
 import SystemSettingsView from '@/components/SystemSettingsView.vue'
 import WorkspaceView from '@/components/WorkspaceView.vue'
 import ParseConfigDrawer from '@/components/ParseConfigDrawer.vue'

@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     # Concurrency settings (multi-process preprocessing + multi-thread OCR dispatch)
     preprocess_processes: int = 24
     ocr_workers: int = 12
-    pipeline_pool_size: int = 6
+    pipeline_pool_size: int = 2
     vl_rec_max_concurrency: int = 64
 
     # PaddleOCR-VL-1.8 settings
@@ -38,11 +38,19 @@ class Settings(BaseSettings):
     use_layout_deform: bool = False
     use_chart_recognition: bool = False
     use_seal_recognition: bool = True
-    use_doc_orientation_classify: bool = True
+    use_doc_orientation_classify: bool = False
     use_doc_unwarping: bool = False
+    ocr_batch_size: int = 8
+
+    # Local LLM & Paddle PPDocTranslation settings
+    llm_base_url: str = "http://wangji-paperpulse-llm:11434/v1"
+    llm_model: str = "qwen3:4b-instruct-2507-q4_K_M"
+    llm_api_key: str = "ollama"
+    auto_translate_zh: bool = True
+    translate_workers: int = 4
 
     # Rendering settings
-    pdf_render_dpi: int = 240
+    pdf_render_dpi: int = 200
     max_pages_per_doc: int = 200
     max_upload_mb: int = 150
 

@@ -1,11 +1,16 @@
 import type {
   BatchItem,
   BlockItem,
+  ChatMessage,
   DocumentDetail,
+  DocumentSearchHit,
   DocumentSummary,
   ExportFormat,
   ExportLayout,
   PreprocessMode,
+  SearchHit,
+  SummaryItem,
+  SummaryScope,
   SystemStatus,
 } from '@/types/ocr'
 
@@ -19,7 +24,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
       const data = await resp.json()
       if (data?.detail) msg = String(data.detail)
     } catch {
-      // ignore parse failure
+      // ignore
     }
     throw new Error(msg)
   }
@@ -34,16 +39,41 @@ export const ocrApi = {
   listDocuments(params?: {
     status?: string
     language?: string
+    country?: string
     category?: string
     query?: string
+    date_from?: string
+    date_to?: string
   }): Promise<DocumentSummary[]> {
     const qs = new URLSearchParams()
     if (params?.status) qs.set('status', params.status)
     if (params?.language) qs.set('language', params.language)
+    if (params?.country) qs.set('country', params.country)
     if (params?.category) qs.set('category', params.category)
     if (params?.query) qs.set('query', params.query)
+    if (params?.date_from) qs.set('date_from', params.date_from)
+    if (params?.date_to) qs.set('date_to', params.date_to)
     const suffix = qs.toString() ? `?${qs.toString()}` : ''
     return request<DocumentSummary[]>(`/documents${suffix}`)
+  },
+
+  searchLibrary(params: {
+    q: string
+    language?: string
+    country?: string
+    date_from?: string
+    date_to?: string
+  }): Promise<SearchHit[]> {
+    const qs = new URLSearchParams({ q: params.q })
+    if (params.language) qs.set('language', params.language)
+    if (params.country) qs.set('country', params.country)
+    if (params.date_from) qs.set('date_from', params.date_from)
+    if (params.date_to) qs.set('date_to', params.date_to)
+    return request<SearchHit[]>(`/documents/search?${qs.toString()}`)
+  },
+
+  searchDocument(docId: string, q: string): Promise<DocumentSearchHit[]> {
+    return request<DocumentSearchHit[]>(`/documents/${docId}/search?q=${encodeURIComponent(q)}`)
   },
 
   getDocument(docId: string): Promise<DocumentDetail> {
@@ -54,7 +84,7 @@ export const ocrApi = {
     files: File[],
     preprocessMode: PreprocessMode,
     category: string,
-    batchName?: string
+    country = ''
   ): Promise<BatchItem> {
     const form = new FormData()
     for (const f of files) {
@@ -62,26 +92,28 @@ export const ocrApi = {
     }
     form.append('preprocess_mode', preprocessMode)
     form.append('category', category)
-    if (batchName) {
-      form.append('batch_name', batchName)
-    }
+    if (country) form.append('country', country)
     return request<BatchItem>('/documents/upload', {
       method: 'POST',
       body: form,
     })
   },
 
-  updateBlock(docId: string, blockId: string, editedContent: string): Promise<BlockItem> {
+  updateBlock(
+    docId: string,
+    blockId: string,
+    payload: { edited_content?: string; translated_content?: string }
+  ): Promise<BlockItem> {
     return request<BlockItem>(`/documents/${docId}/blocks/${blockId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ edited_content: editedContent }),
+      body: JSON.stringify(payload),
     })
   },
 
   updateDocumentMeta(
     docId: string,
-    payload: { category?: string; preprocess_mode?: PreprocessMode }
+    payload: { category?: string; country?: string; preprocess_mode?: PreprocessMode }
   ): Promise<DocumentSummary> {
     return request<DocumentSummary>(`/documents/${docId}/meta`, {
       method: 'PATCH',
@@ -97,14 +129,47 @@ export const ocrApi = {
     })
   },
 
-  deleteDocument(docId: string): Promise<{ deleted: string }> {
-    return request<{ deleted: string }>(`/documents/${docId}`, {
+  translateDocument(docId: string, force = false): Promise<DocumentSummary> {
+    return request<DocumentSummary>(`/documents/${docId}/translate?force=${force}`, {
+      method: 'POST',
+    })
+  },
+
+  getSummaries(docId: string, scope?: SummaryScope): Promise<SummaryItem[]> {
+    const qs = scope ? `?scope=${scope}` : ''
+    return request<SummaryItem[]>(`/documents/${docId}/summaries${qs}`)
+  },
+
+  generateSummaries(docId: string, scope: SummaryScope, force = false): Promise<SummaryItem[]> {
+    return request<SummaryItem[]>(`/documents/${docId}/summaries`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope, force }),
+    })
+  },
+
+  getChatHistory(docId: string): Promise<ChatMessage[]> {
+    return request<ChatMessage[]>(`/documents/${docId}/chat`)
+  },
+
+  sendChat(docId: string, question: string): Promise<ChatMessage> {
+    return request<ChatMessage>(`/documents/${docId}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question }),
+    })
+  },
+
+  clearChat(docId: string): Promise<{ cleared: string }> {
+    return request<{ cleared: string }>(`/documents/${docId}/chat`, {
       method: 'DELETE',
     })
   },
 
-  listBatches(): Promise<BatchItem[]> {
-    return request<BatchItem[]>('/batches')
+  deleteDocument(docId: string): Promise<{ deleted: string }> {
+    return request<{ deleted: string }>(`/documents/${docId}`, {
+      method: 'DELETE',
+    })
   },
 
   getDocumentExportUrl(
