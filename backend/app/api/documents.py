@@ -56,7 +56,7 @@ async def upload_documents(
     effective_category = category.strip() or "默认文档集"
 
     created_docs: list[dict[str, Any]] = []
-    skipped_files: list[str] = []
+    staged_docs: list[dict[str, Any]] = []
     max_bytes = settings.max_upload_mb * 1024 * 1024
 
     for up in files:
@@ -65,7 +65,6 @@ async def upload_documents(
         ext = Path(orig_name).suffix.lower()
         if orig_name.startswith((".", "~$")) or ext not in SUPPORTED_EXTS:
             if skip_unsupported:
-                skipped_files.append(orig_name)
                 continue
             raise HTTPException(status_code=400, detail=f"不支持的文件格式: {orig_name}")
 
@@ -88,25 +87,37 @@ async def upload_documents(
 
         rel_parent = str(Path(raw_rel).parent).replace("\\", "/")
         folder_note = f"目录路径：{rel_parent}" if rel_parent and rel_parent != "." else ""
+        staged_docs.append(
+            {
+                "doc_id": doc_id,
+                "filename": orig_name,
+                "file_ext": ext,
+                "file_size": size,
+                "source_path": str(dest_path),
+                "notes": folder_note,
+            }
+        )
+
+    if not staged_docs:
+        raise HTTPException(status_code=400, detail="未检测到可解析的文档文件（支持 PDF / Word / 图片）")
+
+    effective_batch_name = batch_name.strip() or f"{effective_category} · {len(staged_docs)} 份文档"
+    db.create_batch(batch_id, effective_batch_name, preprocess_mode, len(staged_docs))
+
+    for item in staged_docs:
         doc = db.create_document(
-            doc_id=doc_id,
+            doc_id=item["doc_id"],
             batch_id=batch_id,
-            filename=orig_name,
-            file_ext=ext,
-            file_size=size,
-            source_path=str(dest_path),
+            filename=item["filename"],
+            file_ext=item["file_ext"],
+            file_size=item["file_size"],
+            source_path=item["source_path"],
             category=effective_category,
             preprocess_mode=preprocess_mode,
             country=country.strip(),
-            notes=folder_note,
+            notes=item["notes"],
         )
         created_docs.append(doc)
-
-    if not created_docs:
-        raise HTTPException(status_code=400, detail="未检测到可解析的文档文件（支持 PDF / Word / 图片）")
-
-    effective_batch_name = batch_name.strip() or f"{effective_category} · {len(created_docs)} 份文档"
-    db.create_batch(batch_id, effective_batch_name, preprocess_mode, len(created_docs))
 
     for doc in created_docs:
         task_manager.submit_document(doc["id"])
