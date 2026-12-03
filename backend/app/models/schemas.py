@@ -116,6 +116,7 @@ class SystemStatus(BaseModel):
     vllm_models: list[str] = Field(default_factory=list)
     preprocess_processes: int
     ocr_workers: int
+    pipeline_pool_size: int = 1
     vl_rec_max_concurrency: int
     active_jobs: int
     total_documents: int

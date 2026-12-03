@@ -107,13 +107,14 @@ class OCRTaskManager:
             )
         if self._page_ocr_pool is None:
             self._page_ocr_pool = concurrent.futures.ThreadPoolExecutor(
-                max_workers=max(2, settings.ocr_workers * 2),
+                max_workers=max(4, settings.pipeline_pool_size * 3),
                 thread_name_prefix="lanocr-page",
             )
         logger.info(
-            "TaskManager started: preprocess_processes=%d, ocr_workers=%d",
+            "TaskManager started: preprocess_processes=%d, doc_workers=%d, pipeline_pool=%d",
             settings.preprocess_processes,
             settings.ocr_workers,
+            settings.pipeline_pool_size,
         )
 
     def shutdown(self) -> None:

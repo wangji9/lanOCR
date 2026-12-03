@@ -23,6 +23,7 @@ def health_check() -> SystemStatus:
         vllm_models=models,
         preprocess_processes=settings.preprocess_processes,
         ocr_workers=settings.ocr_workers,
+        pipeline_pool_size=settings.pipeline_pool_size,
         vl_rec_max_concurrency=settings.vl_rec_max_concurrency,
         active_jobs=task_manager.active_job_count,
         total_documents=total_docs,

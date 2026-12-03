@@ -15,13 +15,17 @@ services:
       - --served-model-name
       - PaddleOCR-VL-1.8-0.9B
       - --trust-remote-code
+      - --dtype
+      - bfloat16
       - --max-num-batched-tokens
-      - "16384"
+      - "32768"
+      - --max-num-seqs
+      - "128"
       - --no-enable-prefix-caching
       - --mm-processor-cache-gb
       - "0"
       - --gpu-memory-utilization
-      - "${VLLM_GPU_MEM_UTIL:-0.25}"
+      - "${VLLM_GPU_MEM_UTIL:-0.3}"
       - --host
       - 0.0.0.0
       - --port
@@ -49,17 +53,20 @@ services:
       - WORK_DIR=/data/lanocr/work
       - EXPORT_DIR=/data/lanocr/exports
       - DB_PATH=/data/lanocr/lanocr.db
-      - PREPROCESS_PROCESSES=${PREPROCESS_PROCESSES:-4}
-      - OCR_WORKERS=${OCR_WORKERS:-4}
-      - VL_REC_MAX_CONCURRENCY=${VL_REC_MAX_CONCURRENCY:-16}
+      - PREPROCESS_PROCESSES=${PREPROCESS_PROCESSES:-24}
+      - OCR_WORKERS=${OCR_WORKERS:-12}
+      - PIPELINE_POOL_SIZE=${PIPELINE_POOL_SIZE:-6}
+      - VL_REC_MAX_CONCURRENCY=${VL_REC_MAX_CONCURRENCY:-64}
+      - PDF_RENDER_DPI=${PDF_RENDER_DPI:-240}
+      - USE_DOC_ORIENTATION_CLASSIFY=true
       - PADDLE_PIPELINE_VERSION=v1.8
       - VL_REC_BACKEND=vllm-server
       - VL_REC_SERVER_URL=http://paddleocr-vl-vllm:8118/v1
       - VL_REC_API_MODEL_NAME=PaddleOCR-VL-1.8-0.9B
       - USE_LAYOUT_DEFORM=false
       - USE_SEAL_RECOGNITION=true
-      - OMP_NUM_THREADS=4
-      - MKL_NUM_THREADS=4
+      - OMP_NUM_THREADS=6
+      - MKL_NUM_THREADS=6
       - FLAGS_use_mkldnn=0
       - PADDLE_PDX_MODEL_SOURCE=bos
       - PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True

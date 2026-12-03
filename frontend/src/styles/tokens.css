@@ -1,9 +1,7 @@
-/* Self-hosted Noto Serif fonts (mounted from host/container into /fonts) */
 @font-face {
   font-family: 'LanOCR Khmer Serif';
   src: url('/fonts/NotoSerifKhmer-Regular.ttf') format('truetype');
   font-weight: 400;
-  font-style: normal;
   font-display: swap;
 }
 
@@ -11,56 +9,39 @@
   font-family: 'LanOCR Khmer Serif';
   src: url('/fonts/NotoSerifKhmer-Bold.ttf') format('truetype');
   font-weight: 700;
-  font-style: normal;
   font-display: swap;
 }
 
 :root {
-  /* Strict Serif Font Families */
-  --font-serif-classic: 'LanOCR Khmer Serif', 'Noto Serif Khmer', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', Georgia, 'Times New Roman', serif;
-  --font-serif-editorial: 'LanOCR Khmer Serif', Georgia, 'Noto Serif CJK SC', 'Source Han Serif SC', 'Songti SC', 'Times New Roman', serif;
-  --font-serif-multilingual: 'LanOCR Khmer Serif', 'Noto Serif Khmer', 'Noto Serif', 'Noto Serif CJK SC', 'SimSun', serif;
+  --font-serif: 'LanOCR Khmer Serif', 'Noto Serif Khmer', 'Noto Serif CJK SC', 'Source Han Serif SC',
+    'Songti SC', 'STSong', 'SimSun', Georgia, 'Times New Roman', serif;
+  --font-serif-latin: Georgia, 'LanOCR Khmer Serif', 'Noto Serif CJK SC', 'Songti SC', 'SimSun', serif;
+  --font-mono-serif: 'Courier New', 'Noto Serif CJK SC', 'SimSun', serif;
 
-  /* Standardized Typographic Scale (STRICT MINIMUM: 14pt) */
-  --font-h1: 22pt;
-  --font-h2: 18pt;
-  --font-h3: 16pt;
-  --font-body: 14pt;
-  --font-min: 14pt;
+  /* Type scale — nothing below 14pt */
+  --fs-base: 14pt;
+  --fs-h1: 26pt;
+  --fs-h2: 16pt;
+  --fs-h3: 14pt;
 
-  /* Scholarly Paper Palette */
-  --bg-canvas: #f7f4ec;
-  --bg-panel: #ffffff;
-  --bg-subtle: #f2ede2;
-  --bg-elevated: #fcfaf5;
+  /* Neutral palette with a single accent */
+  --c-bg: #f5f6f8;
+  --c-panel: #ffffff;
+  --c-canvas: #eef0f3;
+  --c-hover: #f1f3f6;
+  --c-border: #e4e6ea;
+  --c-border-strong: #cdd1d8;
+  --c-text: #1f2329;
+  --c-text-2: #4a515c;
+  --c-text-3: #69707b;
+  --c-accent: #3456d1;
+  --c-accent-hover: #2944b3;
+  --c-accent-soft: rgba(52, 86, 209, 0.07);
+  --c-accent-line: rgba(52, 86, 209, 0.6);
+  --c-danger: #b42318;
 
-  --ink-primary: #1c1917;
-  --ink-secondary: #44403c;
-  --ink-muted: #57534e;
-
-  --accent-indigo: #1e3a5f;
-  --accent-indigo-hover: #152b47;
-  --accent-indigo-soft: #eaf0f8;
-
-  --accent-seal: #9a3412;
-  --accent-seal-soft: #fdf2ed;
-
-  --accent-jade: #166534;
-  --accent-jade-soft: #ecfdf3;
-
-  --accent-amber: #92400e;
-  --accent-amber-soft: #fef7e6;
-
-  --accent-danger: #991b1b;
-  --accent-danger-soft: #fef2f2;
-
-  --border-main: #d8d0c0;
-  --border-strong: #b8ae9b;
-
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-
-  --shadow-card: 0 2px 10px rgba(28, 25, 23, 0.06);
-  --shadow-modal: 0 18px 48px rgba(28, 25, 23, 0.22);
+  --radius: 6px;
+  --header-h: 56px;
+  --bar-h: 52px;
+  --sidebar-w: 272px;
 }

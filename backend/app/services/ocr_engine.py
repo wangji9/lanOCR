@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import queue
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -129,10 +130,36 @@ class PaddleOCRVLEngine:
 
     def __init__(self) -> None:
         self._init_lock = threading.Lock()
-        self._predict_lock = threading.Lock()
-        self._pipeline: Any = None
+        self._pool: "queue.Queue[Any]" = queue.Queue()
+        self._created = 0
         self._pipeline_error: str | None = None
-        self._thread_local = threading.local()
+
+    @property
+    def pool_size(self) -> int:
+        return max(1, settings.pipeline_pool_size)
+
+    def _acquire_pipeline(self) -> Any:
+        """Borrow a PaddleOCRVL instance; lazily grows the pool up to `pipeline_pool_size`."""
+        if settings.ocr_engine_mode == "vllm_direct":
+            return None
+        try:
+            return self._pool.get_nowait()
+        except queue.Empty:
+            pass
+        with self._init_lock:
+            if self._created < self.pool_size:
+                pipeline = self._create_pipeline()
+                if pipeline is None:
+                    return None
+                self._created += 1
+                return pipeline
+            if self._created == 0:
+                return None
+        return self._pool.get()
+
+    def _release_pipeline(self, pipeline: Any) -> None:
+        if pipeline is not None:
+            self._pool.put(pipeline)
 
     def check_vllm_health(self) -> tuple[bool, list[str]]:
         url = settings.vl_rec_server_url.rstrip("/") + "/models"
@@ -147,71 +174,71 @@ class PaddleOCRVLEngine:
             logger.debug("vLLM health check failed: %s", exc)
         return False, []
 
-    def _get_pipeline(self) -> Any:
-        if settings.ocr_engine_mode == "vllm_direct":
+    def _create_pipeline(self) -> Any:
+        try:
+            from paddleocr import PaddleOCRVL
+        except Exception as exc:
+            self._pipeline_error = str(exc)
+            logger.warning("paddleocr import failed, using direct vLLM OCR: %s", exc)
             return None
-        if self._pipeline is not None:
-            return self._pipeline
-        with self._init_lock:
-            if self._pipeline is not None:
-                return self._pipeline
-            try:
-                from paddleocr import PaddleOCRVL
 
-                logger.info(
-                    "Initializing PaddleOCRVL(pipeline_version=%s, vl_rec_backend=%s, url=%s)",
-                    settings.paddle_pipeline_version,
-                    settings.vl_rec_backend,
-                    settings.vl_rec_server_url,
-                )
-                kwargs: dict[str, Any] = {
-                    "pipeline_version": settings.paddle_pipeline_version,
-                    "vl_rec_backend": settings.vl_rec_backend,
-                    "vl_rec_server_url": settings.vl_rec_server_url,
-                    "vl_rec_api_model_name": settings.vl_rec_api_model_name,
-                    "vl_rec_max_concurrency": settings.vl_rec_max_concurrency,
-                    "use_doc_orientation_classify": settings.use_doc_orientation_classify,
-                    "use_doc_unwarping": settings.use_doc_unwarping,
-                    "use_chart_recognition": settings.use_chart_recognition,
-                    "use_seal_recognition": settings.use_seal_recognition,
-                }
-                if settings.use_layout_deform:
-                    kwargs["use_layout_deform"] = True
-                try:
-                    self._pipeline = PaddleOCRVL(**kwargs)
-                except (TypeError, ValueError):
-                    kwargs.pop("use_layout_deform", None)
-                    try:
-                        self._pipeline = PaddleOCRVL(**kwargs)
-                    except ValueError:
-                        kwargs["pipeline_version"] = "v1.6"
-                        self._pipeline = PaddleOCRVL(**kwargs)
+        kwargs: dict[str, Any] = {
+            "pipeline_version": settings.paddle_pipeline_version,
+            "vl_rec_backend": settings.vl_rec_backend,
+            "vl_rec_server_url": settings.vl_rec_server_url,
+            "vl_rec_api_model_name": settings.vl_rec_api_model_name,
+            "vl_rec_max_concurrency": settings.vl_rec_max_concurrency,
+            "use_doc_orientation_classify": settings.use_doc_orientation_classify,
+            "use_doc_unwarping": settings.use_doc_unwarping,
+            "use_chart_recognition": settings.use_chart_recognition,
+            "use_seal_recognition": settings.use_seal_recognition,
+            "use_layout_deform": settings.use_layout_deform,
+        }
+        logger.info(
+            "Initializing PaddleOCRVL instance #%d (version=%s, backend=%s)",
+            self._created + 1,
+            settings.paddle_pipeline_version,
+            settings.vl_rec_backend,
+        )
+        attempts = [
+            kwargs,
+            {k: v for k, v in kwargs.items() if k != "use_layout_deform"},
+            {**{k: v for k, v in kwargs.items() if k != "use_layout_deform"}, "pipeline_version": "v1.6"},
+        ]
+        for attempt in attempts:
+            try:
+                pipeline = PaddleOCRVL(**attempt)
                 self._pipeline_error = None
-                logger.info("PaddleOCRVL-1.8 pipeline ready.")
+                return pipeline
+            except (TypeError, ValueError) as exc:
+                self._pipeline_error = str(exc)
+                continue
             except Exception as exc:
                 self._pipeline_error = str(exc)
-                logger.warning("PaddleOCRVL init failed, will use direct vLLM OCR fallback: %s", exc)
+                logger.warning("PaddleOCRVL init failed, using direct vLLM OCR: %s", exc)
                 return None
-            return self._pipeline
+        logger.warning("PaddleOCRVL init failed for all configurations: %s", self._pipeline_error)
+        return None
 
     def parse_page(self, image_path: str, page_index: int) -> ParsedPage:
         with Image.open(image_path) as im:
             width, height = im.size
 
-        pipeline = self._get_pipeline()
+        pipeline = self._acquire_pipeline()
         if pipeline is not None:
             try:
                 return self._parse_with_paddle_pipeline(pipeline, image_path, page_index, width, height)
             except Exception as exc:
                 logger.warning("PaddleOCRVL predict error on page %d, falling back to direct vLLM: %s", page_index, exc)
+            finally:
+                self._release_pipeline(pipeline)
 
         return self._parse_with_vllm_direct(image_path, page_index, width, height)
 
     def _parse_with_paddle_pipeline(
         self, pipeline: Any, image_path: str, page_index: int, width: int, height: int
     ) -> ParsedPage:
-        with self._predict_lock:
-            outputs = list(pipeline.predict(image_path))
+        outputs = list(pipeline.predict(image_path))
         if not outputs:
             return ParsedPage(page_index=page_index, width=width, height=height, markdown_content="")
 

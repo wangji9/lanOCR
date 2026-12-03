@@ -23,9 +23,10 @@ class Settings(BaseSettings):
     db_path: Path = Path("/data/lanocr/lanocr.db")
 
     # Concurrency settings (multi-process preprocessing + multi-thread OCR dispatch)
-    preprocess_processes: int = 4
-    ocr_workers: int = 4
-    vl_rec_max_concurrency: int = 16
+    preprocess_processes: int = 24
+    ocr_workers: int = 12
+    pipeline_pool_size: int = 6
+    vl_rec_max_concurrency: int = 64
 
     # PaddleOCR-VL-1.8 settings
     ocr_engine_mode: str = "paddleocr_vl_1_8"  # paddleocr_vl_1_8 | vllm_direct
@@ -37,11 +38,11 @@ class Settings(BaseSettings):
     use_layout_deform: bool = False
     use_chart_recognition: bool = False
     use_seal_recognition: bool = True
-    use_doc_orientation_classify: bool = False
+    use_doc_orientation_classify: bool = True
     use_doc_unwarping: bool = False
 
     # Rendering settings
-    pdf_render_dpi: int = 200
+    pdf_render_dpi: int = 240
     max_pages_per_doc: int = 200
     max_upload_mb: int = 150
 
