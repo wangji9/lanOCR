@@ -77,6 +77,8 @@ class DocumentSummary(BaseModel):
     primary_language: str = ""
     languages: list[LanguageTag] = Field(default_factory=list)
     translation_status: str = "none"
+    translated_pages: int = 0
+    translation_progress: float = 0.0
     metrics: dict[str, Any] = Field(default_factory=dict)
     error_message: str = ""
     created_at: str

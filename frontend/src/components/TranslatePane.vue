@@ -3,45 +3,83 @@
     <div class="pane-bar">
       <div class="bar-left">
         <span class="pane-title">中文译文</span>
-        <span v-if="doc?.translation_status === 'translating'" class="chip">翻译中...</span>
+        <span v-if="doc?.translation_status === 'translating'" class="trans-prog-txt">
+          {{ doc.translated_pages || 0 }}/{{ doc.page_count || '?' }} 页 · {{ Math.round(doc.translation_progress || 0) }}%
+        </span>
       </div>
       <div class="bar-right">
         <button
+          class="btn export-zh-btn"
+          title="导出译文或双语对照文档"
+          :disabled="!doc || doc.status !== 'completed'"
+          @click="doc && store.openExport([doc.id], ['translation', 'ocr'])"
+        >
+          <Icon name="download" :size="16" />
+          导出译文
+        </button>
+        <button
           class="icon-btn"
-          title="重新翻译"
+          title="使用当前模型重新翻译"
           :disabled="!doc || doc.translation_status === 'translating'"
           @click="store.triggerTranslate(true)"
         >
-          <Icon name="refresh" :size="19" />
+          <Icon name="refresh" :size="18" />
         </button>
         <button class="icon-btn" :title="copied ? '已复制' : '复制本页译文'" :disabled="!page" @click="copyTranslations">
-          <Icon :name="copied ? 'check' : 'copy'" :size="19" />
+          <Icon :name="copied ? 'check' : 'copy'" :size="18" />
         </button>
       </div>
     </div>
 
-    <div class="pane-body" :class="`paper-${store.reader.paperTheme}`" :style="sheetStyle">
+    <div
+      ref="paneBodyRef"
+      class="pane-body"
+      :class="`paper-${store.reader.paperTheme}`"
+      :style="sheetStyle"
+      @scroll="onBodyScroll"
+    >
       <div v-if="!page" class="empty">暂无译文</div>
+
+      <!-- Translation Progress Card when current page isn't translated yet -->
       <div v-else-if="doc?.translation_status === 'translating' && !hasAnyTranslation" class="empty">
-        正在调用 Paddle 翻译管线译为中文...
+        <div class="trans-progress-card">
+          <h3>正在使用 {{ activeModelLabel }} 译为中文</h3>
+          <div class="progress"><i :style="{ width: `${Math.max(4, doc.translation_progress || 0)}%` }" /></div>
+          <div class="pct">
+            已完成 {{ doc.translated_pages || 0 }} / {{ doc.page_count || '?' }} 页（{{ Math.round(doc.translation_progress || 0) }}%）
+          </div>
+        </div>
       </div>
+
       <div v-else class="trans-list">
+        <!-- Inline Live Progress Strip if current page translated while remaining pages continue -->
+        <div v-if="doc?.translation_status === 'translating'" class="live-trans-bar">
+          <div class="live-head">
+            <span>{{ activeModelLabel }} 后台同步翻译中：{{ doc.translated_pages || 0 }} / {{ doc.page_count || '?' }} 页</span>
+            <strong>{{ Math.round(doc.translation_progress || 0) }}%</strong>
+          </div>
+          <div class="progress"><i :style="{ width: `${Math.max(4, doc.translation_progress || 0)}%` }" /></div>
+        </div>
+
         <div
           v-for="blk in page.blocks"
           :key="blk.id"
+          :id="`trans-block-${blk.id}`"
           class="trans-block"
           :class="{ active: isHighlighted(blk.id) }"
           @mouseenter="store.hoveredBlockId = blk.id"
           @mouseleave="store.hoveredBlockId = null"
-          @click="store.focusBlock(blk.id)"
+          @click="store.focusBlock(blk.id, 'translate')"
         >
           <span v-if="isHighlighted(blk.id)" class="b-tag">
             {{ BLOCK_LABEL_ZH[blk.block_label] || blk.block_label }}
           </span>
-          <figure v-if="blk.image_url" class="r-figure">
+          <figure v-if="blk.image_url" class="r-figure" :style="figStyle">
             <img :src="blk.image_url" :alt="BLOCK_LABEL_ZH[blk.block_label] || '文档图像'" loading="lazy" />
           </figure>
           <div v-if="blk.block_label === 'table'" class="r-table" v-html="renderTable(zhOf(blk))" />
+          <h1 v-else-if="blk.block_label === 'doc_title'" class="zh-h1">{{ zhOf(blk) || '（待翻译）' }}</h1>
+          <h2 v-else-if="blk.block_label === 'section_title'" class="zh-h2">{{ zhOf(blk) || '（待翻译）' }}</h2>
           <p v-else-if="zhOf(blk) || !blk.image_url" class="zh-p">{{ zhOf(blk) || '（待翻译）' }}</p>
         </div>
       </div>
@@ -50,16 +88,25 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { useOcrStore } from '@/stores/ocrStore'
 import { BLOCK_LABEL_ZH, type BlockItem } from '@/types/ocr'
 
 const store = useOcrStore()
+const paneBodyRef = ref<HTMLElement | null>(null)
 const copied = ref(false)
+let suppressScroll = false
 
 const doc = computed(() => store.activeDocument)
 const page = computed(() => store.currentPage)
+
+const activeModelLabel = computed(() => {
+  if (store.systemStatus?.active_ai_profile_id === 'local') {
+    return store.systemStatus?.translate_model || 'HY-MT1.5-7B'
+  }
+  return store.systemStatus?.active_ai_label || '外部翻译模型'
+})
 
 const hasAnyTranslation = computed(() =>
   Boolean(page.value?.blocks.some((b) => (b.translated_content || '').trim()))
@@ -71,12 +118,41 @@ const sheetStyle = computed(() => {
     sans: 'var(--font-ocr-sans)',
     kai: 'var(--font-ocr-kai)',
   }
+  const scaledPt = Math.max(12, +(store.reader.fontSizePt * store.workspaceZoom).toFixed(1))
   return {
     fontFamily: fontMap[store.reader.fontPreset] || 'var(--font-ocr-serif)',
-    fontSize: `${Math.max(14, store.reader.fontSizePt)}pt`,
+    fontSize: `${scaledPt}pt`,
     lineHeight: String(store.reader.lineHeight),
   }
 })
+
+const figStyle = computed(() => ({
+  maxWidth: `${Math.round(520 * store.workspaceZoom)}px`,
+}))
+
+watch(
+  () => store.scrollSyncState.seq,
+  () => {
+    const st = store.scrollSyncState
+    if (!st.origin || st.origin === 'translate' || !paneBodyRef.value) return
+    const el = paneBodyRef.value
+    const max = Math.max(1, el.scrollHeight - el.clientHeight)
+    suppressScroll = true
+    el.scrollTop = st.ratio * max
+    window.requestAnimationFrame(() => {
+      suppressScroll = false
+    })
+  }
+)
+
+function onBodyScroll() {
+  if (suppressScroll || !paneBodyRef.value) return
+  const el = paneBodyRef.value
+  const max = el.scrollHeight - el.clientHeight
+  if (max > 10) {
+    store.emitScrollSync('translate', el.scrollTop / max)
+  }
+}
 
 function zhOf(blk: BlockItem): string {
   return (blk.translated_content || '').trim()
@@ -125,7 +201,7 @@ async function copyTranslations() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 14px;
+  padding: 0 12px;
   background: var(--c-panel);
   border-bottom: 1px solid var(--c-border);
 }
@@ -134,7 +210,7 @@ async function copyTranslations() {
 .bar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -142,15 +218,24 @@ async function copyTranslations() {
   font-weight: 700;
   color: var(--c-accent);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.trans-prog-txt {
+  color: var(--c-accent);
+  white-space: nowrap;
+}
+
+.export-zh-btn {
+  height: 34px;
+  padding: 0 12px;
+  box-shadow: none;
 }
 
 .pane-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px clamp(14px, 2vw, 24px) 48px;
+  padding: 18px clamp(14px, 1.8vw, 22px) 48px;
 }
 .paper-white {
   background: #ffffff;
@@ -168,6 +253,39 @@ async function copyTranslations() {
   align-items: center;
   justify-content: center;
   color: var(--c-text-3);
+}
+
+.trans-progress-card {
+  width: min(380px, 100%);
+  padding: 22px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: center;
+  color: var(--c-text);
+}
+.pct {
+  color: var(--c-accent);
+  font-weight: 700;
+}
+
+.live-trans-bar {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--c-accent-soft);
+  border: 1px solid var(--c-accent-line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.live-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--c-accent);
 }
 
 .trans-list {
@@ -214,12 +332,23 @@ async function copyTranslations() {
   pointer-events: none;
 }
 
+.zh-h1 {
+  font-size: 1.45em;
+  line-height: 1.35;
+}
+.zh-h2 {
+  font-size: 1.2em;
+  line-height: 1.4;
+}
 .zh-p {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
+.r-table {
+  overflow-x: auto;
+}
 .r-table :deep(table) {
   width: 100%;
   border-collapse: collapse;

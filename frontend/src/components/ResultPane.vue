@@ -1,23 +1,93 @@
 <template>
   <section class="result-pane">
-    <!-- Top model strip -->
-    <div class="model-strip">
-      <div class="model-tab">
-        <span class="model-label">解析模型</span>
-        <span class="model-val">PaddleOCR-VL-1.8</span>
+    <!-- Single 54px Top Toolbar aligned pixel-for-pixel with SourcePane and TranslatePane -->
+    <div class="pane-bar">
+      <div class="pill-tabs">
+        <button :class="{ on: store.resultTab === 'doc' }" @click="store.resultTab = 'doc'">
+          <Icon name="docText" :size="17" />
+          文档解析
+        </button>
+        <button :class="{ on: store.resultTab === 'translate' }" @click="openTranslateTab">
+          <Icon name="translate" :size="17" />
+          翻译
+        </button>
+        <button :class="{ on: store.resultTab === 'json' }" @click="store.resultTab = 'json'">
+          <Icon name="code" :size="17" />
+          JSON
+        </button>
+        <button :class="{ on: store.resultTab === 'edit' }" @click="store.resultTab = 'edit'">
+          <Icon name="edit" :size="17" />
+          校对
+        </button>
+        <button :class="{ on: store.resultTab === 'summary' }" @click="openSummaryTab">
+          <Icon name="sparkles" :size="17" />
+          AI总结
+        </button>
+        <button :class="{ on: store.resultTab === 'chat' }" @click="store.resultTab = 'chat'">
+          <Icon name="chat" :size="17" />
+          智能对话
+        </button>
       </div>
 
-      <!-- In-document keyword search -->
-      <div class="doc-search">
+      <div class="bar-actions">
+        <button
+          class="icon-btn"
+          :class="{ on: searchOpen || Boolean(store.docSearchHits.length) }"
+          title="检索本文内容"
+          @click="searchOpen = !searchOpen"
+        >
+          <Icon name="search" :size="18" />
+        </button>
+        <button
+          class="icon-btn"
+          :class="{ on: store.configDrawerOpen }"
+          title="参数与排版设置"
+          @click="store.configDrawerOpen = !store.configDrawerOpen"
+        >
+          <Icon name="sliders" :size="18" />
+        </button>
+        <button
+          class="icon-btn"
+          title="重新识别"
+          :disabled="!doc || doc.status === 'processing'"
+          @click="doc && store.reprocess(doc.id)"
+        >
+          <Icon name="refresh" :size="18" />
+        </button>
+        <button
+          class="icon-btn"
+          :title="copied ? '已复制' : '复制本页'"
+          :disabled="!page"
+          @click="copyAll"
+        >
+          <Icon :name="copied ? 'check' : 'copy'" :size="18" />
+        </button>
+        <button
+          class="icon-btn"
+          title="导出文档"
+          :disabled="!doc || doc.status !== 'completed'"
+          @click="doc && store.openExport([doc.id])"
+        >
+          <Icon name="download" :size="18" />
+        </button>
+      </div>
+    </div>
+
+    <div
+      ref="resultBodyRef"
+      class="result-body"
+      :class="`paper-${store.reader.paperTheme}`"
+      @scroll="onResultScroll"
+    >
+      <!-- Collapsible In-Document Search Bar -->
+      <div v-if="searchOpen || store.docSearchHits.length" class="doc-search-bar">
         <input
           v-model="store.docSearchQuery"
           class="input doc-search-input"
-          placeholder="检索本文内容..."
+          placeholder="输入关键词检索当前文档..."
           @keyup.enter="store.runDocSearch()"
         />
-        <button class="icon-btn" title="搜索" @click="store.runDocSearch()">
-          <Icon name="search" :size="17" />
-        </button>
+        <button class="btn btn-primary doc-search-go" @click="store.runDocSearch()">检索</button>
         <template v-if="store.docSearchHits.length">
           <span class="hit-cnt">{{ store.docSearchCursor + 1 }}/{{ store.docSearchHits.length }}</span>
           <button class="icon-btn" title="上一处" @click="store.stepDocSearch(-1)">
@@ -27,75 +97,11 @@
             <Icon name="chevronRight" :size="17" />
           </button>
         </template>
-      </div>
-    </div>
-
-    <!-- Sub-toolbar: 双语翻译 placed directly to the LEFT of JSON -->
-    <div class="pane-bar">
-      <div class="pill-tabs">
-        <button :class="{ on: store.resultTab === 'doc' }" @click="store.resultTab = 'doc'">
-          <Icon name="docText" :size="18" />
-          文档解析
-        </button>
-        <button :class="{ on: store.resultTab === 'translate' }" @click="openTranslateTab">
-          <Icon name="translate" :size="18" />
-          翻译
-        </button>
-        <button :class="{ on: store.resultTab === 'json' }" @click="store.resultTab = 'json'">
-          <Icon name="code" :size="18" />
-          JSON
-        </button>
-        <button :class="{ on: store.resultTab === 'edit' }" @click="store.resultTab = 'edit'">
-          <Icon name="edit" :size="18" />
-          校对
-        </button>
-        <button :class="{ on: store.resultTab === 'summary' }" @click="openSummaryTab">
-          <Icon name="sparkles" :size="18" />
-          AI总结
-        </button>
-        <button :class="{ on: store.resultTab === 'chat' }" @click="store.resultTab = 'chat'">
-          <Icon name="chat" :size="18" />
-          智能对话
+        <button class="icon-btn" title="关闭检索" @click="closeDocSearch">
+          <Icon name="close" :size="16" />
         </button>
       </div>
 
-      <div class="bar-actions">
-        <button
-          class="icon-btn"
-          :class="{ on: store.configDrawerOpen }"
-          title="参数与排版设置"
-          @click="store.configDrawerOpen = !store.configDrawerOpen"
-        >
-          <Icon name="sliders" :size="19" />
-        </button>
-        <button
-          class="icon-btn"
-          title="重新识别"
-          :disabled="!doc || doc.status === 'processing'"
-          @click="doc && store.reprocess(doc.id)"
-        >
-          <Icon name="refresh" :size="19" />
-        </button>
-        <button
-          class="icon-btn"
-          :title="copied ? '已复制' : '复制本页'"
-          :disabled="!page"
-          @click="copyAll"
-        >
-          <Icon :name="copied ? 'check' : 'copy'" :size="19" />
-        </button>
-        <button
-          class="icon-btn"
-          title="导出文档"
-          :disabled="!doc || doc.status !== 'completed'"
-          @click="doc && store.openExport([doc.id])"
-        >
-          <Icon name="download" :size="19" />
-        </button>
-      </div>
-    </div>
-
-    <div class="result-body" :class="`paper-${store.reader.paperTheme}`">
       <div v-if="!doc" class="empty">暂无文档</div>
 
       <div v-else-if="doc.status === 'processing' || doc.status === 'queued'" class="empty">
@@ -241,7 +247,16 @@
             </span>
           </div>
           <div v-if="store.resultTab === 'doc'" class="trans-status-bar">
-            <span v-if="doc.translation_status === 'translating'" class="lang-k">正在同步译为中文...</span>
+            <div v-if="doc.translation_status === 'translating'" class="doc-trans-prog">
+              <div class="prog-row">
+                <span class="lang-k">
+                  {{ translateModelLabel }} 译为中文（{{ doc.translated_pages || 0 }}/{{ doc.page_count || '?' }} 页 · {{ Math.round(doc.translation_progress || 0) }}%）
+                </span>
+              </div>
+              <div class="progress mini-prog">
+                <i :style="{ width: `${Math.max(4, doc.translation_progress || 0)}%` }" />
+              </div>
+            </div>
             <button
               v-else
               class="btn"
@@ -261,7 +276,7 @@
           :class="{ active: isHighlighted(blk.id) }"
           @mouseenter="store.hoveredBlockId = blk.id"
           @mouseleave="store.hoveredBlockId = null"
-          @click="store.focusBlock(blk.id)"
+          @click="store.focusBlock(blk.id, 'result')"
         >
           <span v-if="isHighlighted(blk.id)" class="res-tag">
             {{ BLOCK_LABEL_ZH[blk.block_label] || blk.block_label }}
@@ -293,7 +308,7 @@
           </template>
 
           <template v-else>
-            <figure v-if="blk.image_url" class="r-figure">
+            <figure v-if="blk.image_url" class="r-figure" :style="figStyle">
               <img
                 :src="blk.image_url"
                 :alt="BLOCK_LABEL_ZH[blk.block_label] || '文档图像'"
@@ -339,13 +354,22 @@ import { BLOCK_LABEL_ZH, type BlockItem, type SummaryItem, type SummaryScope } f
 const store = useOcrStore()
 const copied = ref(false)
 const savedId = ref<string | null>(null)
+const searchOpen = ref(false)
 const chatInput = ref('')
 const chatListRef = ref<HTMLElement | null>(null)
+const resultBodyRef = ref<HTMLElement | null>(null)
 const drafts = reactive<Record<string, string>>({})
 const zhDrafts = reactive<Record<string, string>>({})
+let suppressScroll = false
 
 const doc = computed(() => store.activeDocument)
 const page = computed(() => store.currentPage)
+const translateModelLabel = computed(() => {
+  if (store.systemStatus?.active_ai_profile_id === 'local') {
+    return store.systemStatus?.translate_model || 'HY-MT1.5-7B'
+  }
+  return store.systemStatus?.active_ai_label || '外部翻译模型'
+})
 
 const activeSummaries = computed(() => store.summariesByScope[store.summaryScope] || [])
 const summaryScopeLabel = computed(() => {
@@ -380,18 +404,53 @@ watch(
   }
 )
 
+watch(
+  () => store.scrollSyncState.seq,
+  () => {
+    const st = store.scrollSyncState
+    if (!st.origin || st.origin === 'result' || !resultBodyRef.value) return
+    const el = resultBodyRef.value
+    const max = Math.max(1, el.scrollHeight - el.clientHeight)
+    suppressScroll = true
+    el.scrollTop = st.ratio * max
+    window.requestAnimationFrame(() => {
+      suppressScroll = false
+    })
+  }
+)
+
+function onResultScroll() {
+  if (suppressScroll || !resultBodyRef.value) return
+  const el = resultBodyRef.value
+  const max = el.scrollHeight - el.clientHeight
+  if (max > 10) {
+    store.emitScrollSync('result', el.scrollTop / max)
+  }
+}
+
+function closeDocSearch() {
+  searchOpen.value = false
+  store.docSearchQuery = ''
+  store.docSearchHits = []
+}
+
 const sheetStyle = computed(() => {
   const fontMap: Record<string, string> = {
     serif: 'var(--font-ocr-serif)',
     sans: 'var(--font-ocr-sans)',
     kai: 'var(--font-ocr-kai)',
   }
+  const scaledPt = Math.max(12, +(store.reader.fontSizePt * store.workspaceZoom).toFixed(1))
   return {
     fontFamily: fontMap[store.reader.fontPreset] || 'var(--font-ocr-serif)',
-    fontSize: `${Math.max(14, store.reader.fontSizePt)}pt`,
+    fontSize: `${scaledPt}pt`,
     lineHeight: String(store.reader.lineHeight),
   }
 })
+
+const figStyle = computed(() => ({
+  maxWidth: `${Math.round(520 * store.workspaceZoom)}px`,
+}))
 
 const formattedJson = computed(() => {
   if (!page.value) return ''
@@ -525,77 +584,26 @@ async function copyAll() {
   overflow: hidden;
 }
 
-.model-strip {
-  min-height: 46px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 12px;
-  background: var(--c-bg);
-  border-bottom: 1px solid var(--c-border);
-  flex-wrap: wrap;
-}
-
-.model-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 12px;
-  background: var(--c-panel);
-  border-radius: 6px;
-  border: 1px solid var(--c-border);
-  white-space: nowrap;
-}
-.model-label {
-  color: var(--c-text-3);
-}
-.model-val {
-  color: var(--c-accent);
-  font-weight: 600;
-}
-
-.doc-search {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  flex: 1 1 200px;
-  justify-content: flex-end;
-}
-.doc-search-input {
-  height: 34px;
-  width: min(200px, 100%);
-  min-width: 110px;
-  padding: 0 10px;
-}
-.hit-cnt {
-  white-space: nowrap;
-  color: var(--c-accent);
-  font-weight: 600;
-}
-
 .pane-bar {
-  min-height: var(--bar-h);
+  height: var(--bar-h);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 4px 10px;
+  padding: 0 10px;
   background: var(--c-panel);
   border-bottom: 1px solid var(--c-border);
-  flex-wrap: wrap;
+  overflow-x: auto;
 }
 
 .pane-bar .pill-tabs {
   min-width: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 2px;
 }
 .pane-bar .pill-tabs button {
-  padding: 0 10px;
+  padding: 0 9px;
 }
 
 .bar-actions {
@@ -605,11 +613,46 @@ async function copyAll() {
   flex-shrink: 0;
 }
 
+.doc-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+}
+.doc-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+}
+.doc-search-go {
+  height: 34px;
+  padding: 0 12px;
+}
+.hit-cnt {
+  white-space: nowrap;
+  color: var(--c-accent);
+  font-weight: 600;
+}
+
+.doc-trans-prog {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 220px;
+}
+.mini-prog {
+  height: 5px;
+}
+
 .result-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px clamp(14px, 2vw, 28px) 48px;
+  padding: 18px clamp(14px, 1.8vw, 24px) 48px;
 }
 .paper-white {
   background: #ffffff;

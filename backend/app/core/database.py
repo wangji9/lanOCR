@@ -76,6 +76,8 @@ class Database:
                     primary_language TEXT DEFAULT '',
                     languages_json TEXT NOT NULL DEFAULT '[]',
                     translation_status TEXT NOT NULL DEFAULT 'none',
+                    translated_pages INTEGER NOT NULL DEFAULT 0,
+                    translation_progress REAL NOT NULL DEFAULT 0.0,
                     metrics_json TEXT NOT NULL DEFAULT '{}',
                     error_message TEXT DEFAULT '',
                     created_at TEXT NOT NULL,
@@ -188,6 +190,8 @@ class Database:
             self._ensure_column(conn, "documents", "country", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "documents", "notes", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "documents", "translation_status", "TEXT NOT NULL DEFAULT 'none'")
+            self._ensure_column(conn, "documents", "translated_pages", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "documents", "translation_progress", "REAL NOT NULL DEFAULT 0.0")
             self._ensure_column(conn, "pages", "translated_markdown", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "blocks", "translated_content", "TEXT DEFAULT ''")
             self._ensure_column(conn, "blocks", "image_path", "TEXT DEFAULT ''")
@@ -315,6 +319,11 @@ class Database:
         d.setdefault("country", "")
         d.setdefault("notes", "")
         d.setdefault("translation_status", "none")
+        d.setdefault("translated_pages", 0)
+        d.setdefault("translation_progress", 0.0)
+        if d.get("translation_status") == "completed" and not d["translation_progress"]:
+            d["translation_progress"] = 100.0
+            d["translated_pages"] = d.get("page_count", 0)
         d["has_figures"] = d["id"] in fig_doc_ids if fig_doc_ids is not None else False
         d["thumbnail_url"] = (
             f"{settings.api_prefix}/documents/{d['id']}/thumbnail"

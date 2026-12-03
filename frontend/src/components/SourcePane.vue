@@ -20,7 +20,7 @@
       </div>
     </div>
 
-    <div class="canvas-area">
+    <div ref="canvasRef" class="canvas-area" @scroll="onCanvasScroll">
       <div v-if="!page" class="empty">
         <template v-if="doc && (doc.status === 'processing' || doc.status === 'queued')">
           <div class="progress-card">
@@ -35,18 +35,19 @@
       <div
         v-else
         class="page-stage"
-        :style="{ width: `${Math.round(zoom * 100)}%` }"
+        :style="{ width: `${Math.round(store.workspaceZoom * 100)}%` }"
       >
         <img :src="imageUrl" :alt="doc?.filename || '原图'" class="page-img" />
 
         <!--
           Hover-only correspondence:
-          Blocks remain invisible until the pointer hovers over a region or highlights a block in the result pane.
+          Blocks remain invisible until pointer hovers over a region or highlights a block in OCR/Translation panes.
         -->
         <div v-if="page.width > 0 && page.height > 0" class="overlay-layer">
           <div
             v-for="blk in page.blocks"
             :key="blk.id"
+            :id="`source-box-${blk.id}`"
             class="bbox-hit"
             :class="{ active: isBlockHighlighted(blk.id) }"
             :style="boxStyle(blk)"
@@ -69,34 +70,83 @@
         </div>
       </div>
 
-      <!-- Floating bottom control pill matching PaddleOCR -->
+      <!-- Clickable Page Picker Popover above bottom control pill -->
+      <div v-if="pagePickerOpen && doc && doc.pages.length" class="page-popover" @click.stop>
+        <div class="popover-head">
+          <span>选择页码（共 {{ doc.pages.length }} 页）</span>
+          <form class="jump-form" @submit.prevent="jumpInputPage">
+            <input
+              v-model.number="jumpNum"
+              type="number"
+              min="1"
+              :max="doc.pages.length"
+              class="input jump-input"
+              placeholder="页码"
+            />
+            <button type="submit" class="btn btn-primary jump-go">跳转</button>
+          </form>
+        </div>
+        <div class="page-grid">
+          <button
+            v-for="p in doc.pages"
+            :key="p.id"
+            type="button"
+            class="pg-cell"
+            :class="{ on: p.page_index === store.activePageIndex }"
+            @click="selectPage(p.page_index)"
+          >
+            {{ p.page_index + 1 }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Floating bottom control pill: Page Selector + Synchronized 3-Pane Zoom -->
       <div v-if="doc && doc.pages.length" class="float-controls">
         <button
           class="icon-btn"
           :disabled="store.activePageIndex <= 0"
-          @click="store.activePageIndex--"
+          title="上一页"
+          @click="goPage(store.activePageIndex - 1)"
         >
           <Icon name="chevronLeft" :size="18" />
         </button>
-        <span class="page-num">{{ store.activePageIndex + 1 }} / {{ doc.pages.length }}</span>
+
+        <button
+          type="button"
+          class="page-jump-btn"
+          title="点击选择或输入页码"
+          @click="togglePagePicker"
+        >
+          {{ store.activePageIndex + 1 }} / {{ doc.pages.length }}
+        </button>
+
         <button
           class="icon-btn"
           :disabled="store.activePageIndex >= doc.pages.length - 1"
-          @click="store.activePageIndex++"
+          title="下一页"
+          @click="goPage(store.activePageIndex + 1)"
         >
           <Icon name="chevronRight" :size="18" />
         </button>
 
         <i class="divider" />
 
-        <button class="icon-btn" title="缩小" @click="zoom = Math.max(0.5, +(zoom - 0.15).toFixed(2))">
+        <button
+          class="icon-btn"
+          title="三栏同步缩小"
+          @click="stepZoom(-0.15)"
+        >
           <Icon name="zoomOut" :size="18" />
         </button>
-        <span class="zoom-num">{{ Math.round(zoom * 100) }}%</span>
-        <button class="icon-btn" title="放大" @click="zoom = Math.min(2.4, +(zoom + 0.15).toFixed(2))">
+        <span class="zoom-num">{{ Math.round(store.workspaceZoom * 100) }}%</span>
+        <button
+          class="icon-btn"
+          title="三栏同步放大"
+          @click="stepZoom(0.15)"
+        >
           <Icon name="zoomIn" :size="18" />
         </button>
-        <button class="icon-btn" title="适应宽度" @click="zoom = 1">
+        <button class="icon-btn" title="恢复 100% 大小" @click="store.workspaceZoom = 1">
           <Icon name="fit" :size="18" />
         </button>
       </div>
@@ -105,14 +155,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { useOcrStore } from '@/stores/ocrStore'
 import { BLOCK_LABEL_ZH, type BlockItem } from '@/types/ocr'
 
 const store = useOcrStore()
-const zoom = ref(1)
+const canvasRef = ref<HTMLElement | null>(null)
 const copiedId = ref<string | null>(null)
+const pagePickerOpen = ref(false)
+const jumpNum = ref<number>(1)
+let suppressScroll = false
 
 const doc = computed(() => store.activeDocument)
 const page = computed(() => store.currentPage)
@@ -123,6 +176,38 @@ const imageUrl = computed(() => {
     ? page.value.original_image_url
     : page.value.preprocessed_image_url
 })
+
+watch(
+  () => store.activePageIndex,
+  (idx) => {
+    jumpNum.value = idx + 1
+  },
+  { immediate: true }
+)
+
+watch(
+  () => store.scrollSyncState.seq,
+  () => {
+    const st = store.scrollSyncState
+    if (!st.origin || st.origin === 'source' || !canvasRef.value) return
+    const el = canvasRef.value
+    const max = Math.max(1, el.scrollHeight - el.clientHeight)
+    suppressScroll = true
+    el.scrollTop = st.ratio * max
+    window.requestAnimationFrame(() => {
+      suppressScroll = false
+    })
+  }
+)
+
+function onCanvasScroll() {
+  if (suppressScroll || !canvasRef.value) return
+  const el = canvasRef.value
+  const max = el.scrollHeight - el.clientHeight
+  if (max > 10) {
+    store.emitScrollSync('source', el.scrollTop / max)
+  }
+}
 
 function isBlockHighlighted(id: string): boolean {
   return store.hoveredBlockId === id || store.focusedBlockId === id
@@ -144,13 +229,37 @@ function boxStyle(blk: BlockItem) {
 }
 
 function onSelectBlock(id: string) {
-  store.focusBlock(id)
-  const el = document.getElementById(`result-block-${id}`)
-  el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  store.focusBlock(id, 'source')
+}
+
+function togglePagePicker() {
+  pagePickerOpen.value = !pagePickerOpen.value
+  jumpNum.value = store.activePageIndex + 1
+}
+
+function goPage(idx: number) {
+  if (!doc.value) return
+  store.activePageIndex = Math.max(0, Math.min(doc.value.pages.length - 1, idx))
+  pagePickerOpen.value = false
+}
+
+function selectPage(idx: number) {
+  goPage(idx)
+}
+
+function jumpInputPage() {
+  if (!doc.value) return
+  const target = Math.max(1, Math.min(doc.value.pages.length, Number(jumpNum.value) || 1))
+  goPage(target - 1)
+}
+
+function stepZoom(delta: number) {
+  store.workspaceZoom = Math.max(0.65, Math.min(2.0, +(store.workspaceZoom + delta).toFixed(2)))
 }
 
 async function copyBlock(blk: BlockItem) {
   const txt = blk.edited_content ?? blk.content
+  if (!txt) return
   await navigator.clipboard.writeText(txt)
   copiedId.value = blk.id
   window.setTimeout(() => {
@@ -182,8 +291,7 @@ async function copyBlock(blk: BlockItem) {
   border-bottom: 1px solid var(--c-border);
 }
 
-.bar-left,
-.bar-right {
+.bar-left {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -202,7 +310,7 @@ async function copyBlock(blk: BlockItem) {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 16px 16px 72px;
+  padding: 16px 16px 76px;
 }
 
 .empty {
@@ -218,7 +326,7 @@ async function copyBlock(blk: BlockItem) {
   padding: 20px;
   background: var(--c-panel);
   border: 1px solid var(--c-border);
-  border-radius: 8px;
+  border-radius: 10px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -270,7 +378,7 @@ async function copyBlock(blk: BlockItem) {
   padding: 2px 8px;
   background: var(--c-accent);
   color: #fff;
-  border-radius: 3px;
+  border-radius: 4px;
   white-space: nowrap;
   line-height: 1.3;
   pointer-events: none;
@@ -285,7 +393,7 @@ async function copyBlock(blk: BlockItem) {
   gap: 4px;
   padding: 3px 10px;
   border: 1px solid var(--c-border-strong);
-  border-radius: 4px;
+  border-radius: 6px;
   background: var(--c-panel);
   color: var(--c-text);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
@@ -294,6 +402,65 @@ async function copyBlock(blk: BlockItem) {
 .bbox-copy:hover {
   border-color: var(--c-accent);
   color: var(--c-accent);
+}
+
+.page-popover {
+  position: sticky;
+  bottom: 64px;
+  margin: 0 auto 8px;
+  width: min(360px, calc(100% - 20px));
+  padding: 12px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border-strong);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.jump-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.jump-input {
+  width: 74px;
+  height: 32px;
+  padding: 0 8px;
+}
+.jump-go {
+  height: 32px;
+  padding: 0 10px;
+}
+.page-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(42px, 1fr));
+  gap: 6px;
+  max-height: 190px;
+  overflow-y: auto;
+}
+.pg-cell {
+  height: 32px;
+  border-radius: 6px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg);
+  cursor: pointer;
+}
+.pg-cell:hover {
+  border-color: var(--c-accent);
+}
+.pg-cell.on {
+  background: var(--c-accent);
+  border-color: var(--c-accent);
+  color: #fff;
+  font-weight: 700;
 }
 
 .float-controls {
@@ -312,7 +479,21 @@ async function copyBlock(blk: BlockItem) {
   z-index: 10;
 }
 
-.page-num,
+.page-jump-btn {
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  background: var(--c-hover);
+  color: var(--c-accent);
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.page-jump-btn:hover {
+  background: var(--c-accent-soft);
+}
+
 .zoom-num {
   padding: 0 6px;
   white-space: nowrap;
@@ -323,11 +504,5 @@ async function copyBlock(blk: BlockItem) {
   height: 18px;
   background: var(--c-border);
   margin: 0 4px;
-}
-
-@media (max-width: 1280px) {
-  .bar-right {
-    display: none;
-  }
 }
 </style>

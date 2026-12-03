@@ -1,34 +1,40 @@
 <template>
-  <!-- Floating Launcher Button -->
+  <!-- Draggable Floating Launcher Button -->
   <button
     v-if="!store.ragOpen"
     class="rag-fab"
-    title="打开全局 RAG 智能问答悬浮窗"
-    @click="store.ragOpen = true"
+    :style="fabPosStyle"
+    title="点击打开或拖拽移动全局 RAG 智能问答悬浮窗"
+    @mousedown="onFabMouseDown"
   >
     <Icon name="sparkles" :size="20" />
     <span>智能库问答</span>
   </button>
 
-  <!-- Freely Resizable Floating Global RAG Panel -->
+  <!-- Freely Draggable & Resizable Floating Global RAG Panel -->
   <section
     v-else
     class="rag-float"
-    :style="{ width: `${panelW}px`, height: `${panelH}px` }"
+    :style="{
+      left: `${posX}px`,
+      top: `${posY}px`,
+      width: `${panelW}px`,
+      height: `${panelH}px`,
+    }"
   >
-    <!-- Top-Left Corner Free Resize Handle -->
+    <!-- Bottom-Right Corner Free Resize Handle -->
     <div
-      class="resize-corner"
-      title="拖拽自由缩放窗口大小"
-      @mousedown.prevent="startResize"
+      class="resize-corner-br"
+      title="拖拽右下角自由缩放大小"
+      @mousedown.prevent="startResizeBR"
     />
 
-    <header class="rag-head">
+    <header class="rag-head" :class="{ dragging: isDragging }" @mousedown.prevent="startDragPanel">
       <div class="head-left">
         <Icon name="sparkles" :size="19" class="head-ico" />
         <h3>全局 RAG 图书馆问答</h3>
       </div>
-      <div class="head-actions">
+      <div class="head-actions" @mousedown.stop>
         <button class="icon-btn" :title="expanded ? '恢复标准大小' : '放大窗口'" @click="toggleExpand">
           <Icon :name="expanded ? 'shrink' : 'expand'" :size="17" />
         </button>
@@ -171,19 +177,45 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { useOcrStore } from '@/stores/ocrStore'
 
 const store = useOcrStore()
 const panelW = ref(470)
 const panelH = ref(600)
+const posX = ref(typeof window !== 'undefined' ? Math.max(16, window.innerWidth - 494) : 400)
+const posY = ref(typeof window !== 'undefined' ? Math.max(16, window.innerHeight - 624) : 100)
+const fabX = ref<number | null>(null)
+const fabY = ref<number | null>(null)
+const isDragging = ref(false)
 const pickerOpen = ref(false)
 const inputText = ref('')
 const msgListRef = ref<HTMLElement | null>(null)
 
 const activeProfileId = computed(() => store.systemStatus?.active_ai_profile_id || 'local')
 const expanded = computed(() => panelW.value >= 720)
+const fabPosStyle = computed(() => {
+  if (fabX.value !== null && fabY.value !== null) {
+    return { left: `${fabX.value}px`, top: `${fabY.value}px`, right: 'auto', bottom: 'auto' }
+  }
+  return {}
+})
+
+function clampPanelPos() {
+  const maxX = Math.max(12, window.innerWidth - Math.min(panelW.value, window.innerWidth - 24))
+  const maxY = Math.max(12, window.innerHeight - Math.min(panelH.value, window.innerHeight - 24))
+  posX.value = Math.max(12, Math.min(maxX, posX.value))
+  posY.value = Math.max(12, Math.min(maxY, posY.value))
+}
+
+onMounted(() => {
+  clampPanelPos()
+  window.addEventListener('resize', clampPanelPos)
+})
+onUnmounted(() => {
+  window.removeEventListener('resize', clampPanelPos)
+})
 
 watch(
   () => {
@@ -207,19 +239,72 @@ function toggleExpand() {
     panelW.value = Math.min(860, window.innerWidth - 40)
     panelH.value = Math.min(760, window.innerHeight - 80)
   }
+  clampPanelPos()
 }
 
-function startResize(ev: MouseEvent) {
+function onFabMouseDown(ev: MouseEvent) {
+  const el = ev.currentTarget as HTMLElement
+  const rect = el.getBoundingClientRect()
+  const startX = ev.clientX
+  const startY = ev.clientY
+  const origLeft = rect.left
+  const origTop = rect.top
+  let moved = false
+
+  const onMove = (me: MouseEvent) => {
+    const dx = me.clientX - startX
+    const dy = me.clientY - startY
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true
+    if (moved) {
+      fabX.value = Math.max(8, Math.min(window.innerWidth - rect.width - 8, origLeft + dx))
+      fabY.value = Math.max(8, Math.min(window.innerHeight - rect.height - 8, origTop + dy))
+    }
+  }
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+    if (!moved) {
+      store.ragOpen = true
+      clampPanelPos()
+    }
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+}
+
+function startDragPanel(ev: MouseEvent) {
+  const startX = ev.clientX
+  const startY = ev.clientY
+  const origX = posX.value
+  const origY = posY.value
+  isDragging.value = true
+
+  const onMove = (me: MouseEvent) => {
+    const dx = me.clientX - startX
+    const dy = me.clientY - startY
+    posX.value = Math.max(8, Math.min(window.innerWidth - 120, origX + dx))
+    posY.value = Math.max(8, Math.min(window.innerHeight - 60, origY + dy))
+  }
+  const onUp = () => {
+    isDragging.value = false
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+}
+
+function startResizeBR(ev: MouseEvent) {
   const startX = ev.clientX
   const startY = ev.clientY
   const origW = panelW.value
   const origH = panelH.value
 
   const onMove = (me: MouseEvent) => {
-    const dx = startX - me.clientX
-    const dy = startY - me.clientY
-    panelW.value = Math.max(360, Math.min(window.innerWidth - 32, origW + dx))
-    panelH.value = Math.max(420, Math.min(window.innerHeight - 40, origH + dy))
+    const dx = me.clientX - startX
+    const dy = me.clientY - startY
+    panelW.value = Math.max(360, Math.min(window.innerWidth - posX.value - 12, origW + dx))
+    panelH.value = Math.max(400, Math.min(window.innerHeight - posY.value - 12, origH + dy))
   }
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
@@ -301,8 +386,6 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
 
 .rag-float {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
   z-index: 85;
   background: var(--c-panel);
   border: 1px solid var(--c-border-strong);
@@ -313,26 +396,31 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
   overflow: hidden;
 }
 
-.resize-corner {
+.resize-corner-br {
   position: absolute;
-  top: 0;
-  left: 0;
+  right: 0;
+  bottom: 0;
   width: 18px;
   height: 18px;
   cursor: nwse-resize;
   z-index: 5;
-  background: linear-gradient(135deg, rgba(49, 81, 216, 0.35) 0 42%, transparent 45%);
-  border-top-left-radius: 16px;
+  background: linear-gradient(315deg, rgba(49, 81, 216, 0.35) 0 42%, transparent 45%);
+  border-bottom-right-radius: 16px;
 }
 
 .rag-head {
-  padding: 12px 14px 12px 20px;
+  padding: 12px 14px 12px 18px;
   background: #f8faff;
   border-bottom: 1px solid var(--c-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  cursor: grab;
+  user-select: none;
+}
+.rag-head.dragging {
+  cursor: grabbing;
 }
 .head-left {
   display: flex;

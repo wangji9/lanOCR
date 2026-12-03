@@ -358,15 +358,16 @@ async function batchDelete() {
   min-height: 0;
   overflow-y: auto;
   background: var(--c-bg);
-  padding: clamp(18px, 3vw, 30px);
+  padding: 18px 20px;
 }
 
 .lib-inner {
-  max-width: 1420px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 .lib-head {

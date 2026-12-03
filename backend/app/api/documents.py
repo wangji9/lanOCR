@@ -285,6 +285,8 @@ def reprocess_document(
         "progress": 0.0,
         "processed_pages": 0,
         "translation_status": "none",
+        "translated_pages": 0,
+        "translation_progress": 0.0,
         "error_message": "",
     }
     if preprocess_mode in {"auto", "photo", "scan", "electronic", "none"}:
@@ -296,12 +298,30 @@ def reprocess_document(
 
 
 @router.post("/{doc_id}/translate", response_model=DocumentSummary)
-def translate_document_endpoint(doc_id: str, force: bool = Query(False)) -> dict[str, Any]:
+def translate_document_endpoint(
+    doc_id: str,
+    force: bool = Query(False),
+    async_mode: bool = Query(False),
+) -> dict[str, Any]:
     doc = db.get_document(doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     try:
-        updated = ai_service.translate_document(doc_id, force=force)
+        if async_mode:
+            updated = db.update_document(
+                doc_id,
+                translation_status="translating",
+                translated_pages=0,
+                translation_progress=0.0,
+            )
+            assert updated is not None
+            task_manager.submit_translation(doc_id, force=force)
+            return updated
+        updated = ai_service.translate_document(
+            doc_id,
+            force=force,
+            progress_cb=lambda *_a: task_manager._emit_doc_update(doc_id, event_type="doc_page_translated"),
+        )
         task_manager._emit_doc_update(doc_id, event_type="doc_translated")
         return updated
     except Exception as exc:

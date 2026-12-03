@@ -35,9 +35,15 @@ export const useOcrStore = defineStore('ocr', () => {
   const activeDocument = ref<DocumentDetail | null>(null)
   const activePageIndex = ref(0)
 
-  // Hover / focus linkage across Source, OCR, and Translation panes
+  // Hover / focus linkage & synchronized zoom / scroll across Source, OCR, and Translation panes
   const hoveredBlockId = ref<string | null>(null)
   const focusedBlockId = ref<string | null>(null)
+  const workspaceZoom = ref(1)
+  const scrollSyncState = ref<{ origin: string; ratio: number; seq: number }>({
+    origin: '',
+    ratio: 0,
+    seq: 0,
+  })
 
   // Layout state
   const view = ref<'home' | 'library' | 'workspace' | 'settings'>('home')
@@ -103,6 +109,12 @@ export const useOcrStore = defineStore('ocr', () => {
 
   const exportOpen = ref(false)
   const exportTargetIds = ref<string[]>([])
+  const exportPresetSections = ref<Array<'ocr' | 'translation' | 'summary' | 'chat'>>([
+    'ocr',
+    'translation',
+    'summary',
+    'chat',
+  ])
 
   let eventSource: EventSource | null = null
   let healthTimer: number | null = null
@@ -513,14 +525,33 @@ export const useOcrStore = defineStore('ocr', () => {
       : [...selectedIds.value, docId]
   }
 
-  function openExport(ids: string[]) {
+  function openExport(
+    ids: string[],
+    sections: Array<'ocr' | 'translation' | 'summary' | 'chat'> = ['ocr', 'translation', 'summary', 'chat']
+  ) {
     if (!ids.length) return
     exportTargetIds.value = ids
+    exportPresetSections.value = sections
     exportOpen.value = true
   }
 
-  function focusBlock(id: string) {
+  function focusBlock(id: string, originPane: 'source' | 'result' | 'translate' | 'search' = 'search') {
     focusedBlockId.value = id
+    window.requestAnimationFrame(() => {
+      if (originPane !== 'source') {
+        document.getElementById(`source-box-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+      if (originPane !== 'result') {
+        document.getElementById(`result-block-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+      if (originPane !== 'translate') {
+        document.getElementById(`trans-block-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+    })
+  }
+
+  function emitScrollSync(origin: string, ratio: number) {
+    scrollSyncState.value = { origin, ratio, seq: scrollSyncState.value.seq + 1 }
   }
 
   function connectEvents() {
@@ -533,6 +564,10 @@ export const useOcrStore = defineStore('ocr', () => {
         if (ev.type === 'doc_completed' || ev.type === 'doc_failed' || ev.type === 'doc_translated') {
           reloadActive()
           loadDocumentExtras(active.id)
+        } else if (ev.type === 'doc_page_translated') {
+          Object.assign(active, ev.document)
+          // Refresh pages smoothly so active page shows new Chinese blocks immediately
+          reloadActive()
         } else if (ev.type === 'doc_summaries_ready') {
           loadDocumentExtras(active.id)
         } else {
@@ -749,6 +784,10 @@ export const useOcrStore = defineStore('ocr', () => {
     activeProcessing,
     hoveredBlockId,
     focusedBlockId,
+    workspaceZoom,
+    scrollSyncState,
+    emitScrollSync,
+    exportPresetSections,
     view,
     sidebarOpen,
     configDrawerOpen,

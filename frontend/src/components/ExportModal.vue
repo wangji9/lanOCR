@@ -89,7 +89,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { ocrApi } from '@/api/client'
 import { useOcrStore } from '@/stores/ocrStore'
@@ -99,6 +99,15 @@ const store = useOcrStore()
 const layout = ref<ExportLayout>('reading')
 const format = ref<ExportFormat>('docx')
 const sections = ref<ExportSection[]>(['ocr', 'translation', 'summary', 'chat'])
+
+watch(
+  () => store.exportOpen,
+  (open) => {
+    if (open) {
+      sections.value = [...store.exportPresetSections]
+    }
+  }
+)
 const includeLanguageTags = ref(true)
 const includeOriginalImages = ref(true)
 const downloading = ref(false)

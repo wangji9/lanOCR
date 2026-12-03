@@ -70,6 +70,8 @@ export interface DocumentSummary {
   primary_language: string
   languages: LanguageTag[]
   translation_status: 'none' | 'translating' | 'completed' | 'failed' | string
+  translated_pages: number
+  translation_progress: number
   metrics: {
     elapsed_seconds?: number
     pages_per_second?: number

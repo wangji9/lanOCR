@@ -60,7 +60,7 @@ const isThreeCol = computed(() => store.resultTab === 'translate')
 }
 
 .split.three-col {
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
 }
 
 @media (max-width: 1120px) {

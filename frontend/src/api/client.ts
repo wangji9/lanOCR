@@ -203,7 +203,7 @@ export const ocrApi = {
   },
 
   translateDocument(docId: string, force = false): Promise<DocumentSummary> {
-    return request<DocumentSummary>(`/documents/${docId}/translate?force=${force}`, {
+    return request<DocumentSummary>(`/documents/${docId}/translate?force=${force}&async_mode=true`, {
       method: 'POST',
     })
   },

@@ -20,25 +20,6 @@
       </div>
     </div>
 
-    <!-- Contextual Page & Outline Navigator when reading inside Workspace -->
-    <div v-if="store.view === 'workspace' && store.activeDocument && store.activeDocument.pages.length > 1" class="outline-box">
-      <div class="sub-head">
-        <h3>当前文档页码导航</h3>
-        <span class="sub-cnt">{{ store.activePageIndex + 1 }}/{{ store.activeDocument.pages.length }}</span>
-      </div>
-      <div class="page-pills">
-        <button
-          v-for="p in store.activeDocument.pages"
-          :key="p.id"
-          class="page-num-btn"
-          :class="{ on: p.page_index === store.activePageIndex }"
-          @click="store.activePageIndex = p.page_index"
-        >
-          {{ p.page_index + 1 }}
-        </button>
-      </div>
-    </div>
-
     <!-- Quick Collection Filters -->
     <div class="quick-filters">
       <button
@@ -182,48 +163,6 @@ function statusClass(doc: DocumentSummary): string {
   border-radius: 999px;
   background: var(--c-bg);
   color: var(--c-text-2);
-}
-
-.outline-box {
-  margin: 4px 12px 6px;
-  padding: 10px;
-  border-radius: 10px;
-  background: var(--c-bg);
-  border: 1px solid var(--c-border);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.sub-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.sub-cnt {
-  color: var(--c-accent);
-  font-weight: 700;
-}
-.page-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  max-height: 92px;
-  overflow-y: auto;
-}
-.page-num-btn {
-  min-width: 32px;
-  height: 28px;
-  padding: 0 6px;
-  border-radius: 6px;
-  border: 1px solid var(--c-border);
-  background: var(--c-panel);
-  cursor: pointer;
-}
-.page-num-btn.on {
-  background: var(--c-accent);
-  border-color: var(--c-accent);
-  color: #fff;
-  font-weight: 700;
 }
 
 .quick-filters {

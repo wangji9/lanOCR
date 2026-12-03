@@ -197,9 +197,18 @@ class OCRTaskManager:
 
     def _run_translation_only(self, doc_id: str, force: bool = False) -> None:
         try:
-            db.update_document(doc_id, translation_status="translating")
-            self._emit_doc_update(doc_id)
-            ai_service.translate_document(doc_id, force=force)
+            db.update_document(
+                doc_id,
+                translation_status="translating",
+                translated_pages=0,
+                translation_progress=0.0,
+            )
+            self._emit_doc_update(doc_id, event_type="doc_page_translated")
+
+            def _on_prog(_done: int, _total: int, _pct: float) -> None:
+                self._emit_doc_update(doc_id, event_type="doc_page_translated")
+
+            ai_service.translate_document(doc_id, force=force, progress_cb=_on_prog)
             self._emit_doc_update(doc_id, event_type="doc_translated")
         except Exception as exc:
             logger.warning("Async translation failed for %s: %s", doc_id, exc)
@@ -211,20 +220,37 @@ class OCRTaskManager:
         doc_id: str,
         page_trans_futures: list[concurrent.futures.Future],
         page_sum_futures: list[concurrent.futures.Future],
+        total_pages: int = 0,
     ) -> None:
         """Wait for pipelined page translations & page summaries, then compute doc/section summaries."""
         try:
             trans_failed = 0
+            total_tr = max(1, total_pages or len(page_trans_futures))
+            done_tr = 0
             for fut in concurrent.futures.as_completed(page_trans_futures):
                 try:
                     fut.result()
                 except Exception as exc:
                     trans_failed += 1
                     logger.warning("Pipelined page translation error for %s: %s", doc_id, exc)
+                done_tr += 1
+                pct = round((done_tr / total_tr) * 100.0, 1)
+                db.update_document(
+                    doc_id,
+                    translated_pages=done_tr,
+                    translation_progress=pct,
+                )
+                if done_tr % max(1, total_tr // 25) == 0 or done_tr == total_tr:
+                    self._emit_doc_update(doc_id, event_type="doc_page_translated")
 
             if settings.auto_translate_zh:
                 status = "completed" if trans_failed < max(1, len(page_trans_futures)) or not page_trans_futures else "failed"
-                db.update_document(doc_id, translation_status=status)
+                db.update_document(
+                    doc_id,
+                    translation_status=status,
+                    translated_pages=len(page_trans_futures),
+                    translation_progress=100.0 if status == "completed" else round((done_tr / total_tr) * 100.0, 1),
+                )
                 self._emit_doc_update(doc_id, event_type="doc_translated")
 
             for fut in concurrent.futures.as_completed(page_sum_futures):
@@ -361,7 +387,12 @@ class OCRTaskManager:
             page_trans_futures: list[concurrent.futures.Future] = []
             page_sum_futures: list[concurrent.futures.Future] = []
             if settings.auto_translate_zh:
-                db.update_document(doc_id, translation_status="translating")
+                db.update_document(
+                    doc_id,
+                    translation_status="translating",
+                    translated_pages=0,
+                    translation_progress=0.0,
+                )
 
             for fut in concurrent.futures.as_completed(batch_futures):
                 parsed_list = fut.result()
@@ -427,10 +458,14 @@ class OCRTaskManager:
                     processed_pages += 1
 
                 pct = 32.0 + (processed_pages / page_count) * 62.0  # 32% -> 94%
+                done_tr_now = sum(1 for f in page_trans_futures if f.done())
+                tr_pct = round((done_tr_now / max(1, page_count)) * 100.0, 1)
                 db.update_document(
                     doc_id,
                     processed_pages=processed_pages,
                     progress=round(pct, 2),
+                    translated_pages=done_tr_now,
+                    translation_progress=tr_pct,
                 )
                 self._emit_doc_update(doc_id)
 
@@ -464,6 +499,7 @@ class OCRTaskManager:
                 doc_id,
                 page_trans_futures,
                 page_sum_futures,
+                page_count,
             )
 
         except Exception as exc:

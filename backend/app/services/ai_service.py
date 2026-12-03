@@ -431,7 +431,12 @@ class PaddleAIService:
 
         return updates
 
-    def translate_document(self, doc_id: str, force: bool = False) -> dict[str, Any]:
+    def translate_document(
+        self,
+        doc_id: str,
+        force: bool = False,
+        progress_cb: Callable[[int, int, float], None] | None = None,
+    ) -> dict[str, Any]:
         doc = db.get_document(doc_id)
         if not doc:
             raise ValueError("文档不存在")
@@ -440,63 +445,33 @@ class PaddleAIService:
         if not pages:
             return doc
 
-        db.update_document(doc_id, translation_status="translating")
+        total_pages = len(pages)
+        db.update_document(
+            doc_id,
+            translation_status="translating",
+            translated_pages=0,
+            translation_progress=0.0,
+        )
+        if progress_cb:
+            progress_cb(0, total_pages, 0.0)
         try:
-            blocks_to_translate: list[dict[str, Any]] = []
-            for p in pages:
-                for b in p.get("blocks", []):
-                    src = (b.get("edited_content") or b.get("content") or "").strip()
-                    if not src:
-                        continue
-                    if not force and (b.get("translated_content") or "").strip():
-                        continue
-                    # Skip pure Chinese blocks unless forced
-                    if not force and b.get("language_code") == "zh":
-                        blocks_to_translate.append({"id": b["id"], "zh": src, "skip": True})
-                    else:
-                        blocks_to_translate.append(
-                            {
-                                "id": b["id"],
-                                "src": src,
-                                "lang": b.get("language_name", ""),
-                                "skip": False,
-                            }
-                        )
+            for idx, p in enumerate(pages, 1):
+                self.translate_blocks_subset(p["id"], p.get("blocks", []), force=force)
+                pct = round((idx / max(1, total_pages)) * 100.0, 1)
+                db.update_document(
+                    doc_id,
+                    translated_pages=idx,
+                    translation_progress=pct,
+                )
+                if progress_cb:
+                    progress_cb(idx, total_pages, pct)
 
-            updates: list[tuple[str, str]] = []
-            pending = [item for item in blocks_to_translate if not item["skip"]]
-            for item in blocks_to_translate:
-                if item["skip"]:
-                    updates.append((item["id"], item["zh"]))
-
-            if pending:
-                futures = {
-                    self._translate_pool.submit(self.translate_text_to_zh, item["src"], item["lang"]): item["id"]
-                    for item in pending
-                }
-                for fut in concurrent.futures.as_completed(futures):
-                    bid = futures[fut]
-                    try:
-                        zh = fut.result()
-                    except Exception as exc:
-                        logger.warning("Block %s translation failed: %s", bid, exc)
-                        zh = ""
-                    if zh:
-                        updates.append((bid, zh))
-
-            if updates:
-                db.update_block_translations(updates)
-
-            # Rebuild per-page translated markdown
-            refreshed_pages = db.get_document_pages_with_blocks(doc_id)
-            for p in refreshed_pages:
-                parts = [
-                    (b.get("translated_content") or b.get("edited_content") or b.get("content") or "").strip()
-                    for b in p.get("blocks", [])
-                ]
-                db.update_page_translated_markdown(p["id"], "\n\n".join(x for x in parts if x))
-
-            updated_doc = db.update_document(doc_id, translation_status="completed")
+            updated_doc = db.update_document(
+                doc_id,
+                translation_status="completed",
+                translated_pages=total_pages,
+                translation_progress=100.0,
+            )
             assert updated_doc is not None
             return updated_doc
         except Exception as exc:
