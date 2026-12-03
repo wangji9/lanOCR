@@ -1,0 +1,92 @@
+services:
+  paddleocr-vl-vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest}
+    container_name: lanocr-paddleocr-vl-18
+    restart: unless-stopped
+    gpus: all
+    ipc: host
+    environment:
+      - CUDA_VISIBLE_DEVICES=${GPU_DEVICE:-0}
+      - HF_ENDPOINT=https://hf-mirror.com
+    volumes:
+      - ${MODEL_DIR:-/mnt/disk_2T/wangji/lanocr/models/PaddleOCR-VL-1.8_infer}:/model:ro
+    command:
+      - /model
+      - --served-model-name
+      - PaddleOCR-VL-1.8-0.9B
+      - --trust-remote-code
+      - --max-num-batched-tokens
+      - "16384"
+      - --no-enable-prefix-caching
+      - --mm-processor-cache-gb
+      - "0"
+      - --gpu-memory-utilization
+      - "${VLLM_GPU_MEM_UTIL:-0.25}"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8118"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8118/v1/models || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 45s
+
+  lanocr-backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: lanocr-backend:latest
+    container_name: lanocr-backend
+    restart: unless-stopped
+    depends_on:
+      paddleocr-vl-vllm:
+        condition: service_healthy
+    environment:
+      - DATA_DIR=/data/lanocr
+      - UPLOAD_DIR=/data/lanocr/uploads
+      - WORK_DIR=/data/lanocr/work
+      - EXPORT_DIR=/data/lanocr/exports
+      - DB_PATH=/data/lanocr/lanocr.db
+      - PREPROCESS_PROCESSES=${PREPROCESS_PROCESSES:-4}
+      - OCR_WORKERS=${OCR_WORKERS:-4}
+      - VL_REC_MAX_CONCURRENCY=${VL_REC_MAX_CONCURRENCY:-16}
+      - PADDLE_PIPELINE_VERSION=v1.8
+      - VL_REC_BACKEND=vllm-server
+      - VL_REC_SERVER_URL=http://paddleocr-vl-vllm:8118/v1
+      - VL_REC_API_MODEL_NAME=PaddleOCR-VL-1.8-0.9B
+      - USE_LAYOUT_DEFORM=true
+      - USE_SEAL_RECOGNITION=true
+      - PADDLE_PDX_MODEL_SOURCE=bos
+      - PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
+      - HOME=/cache
+    volumes:
+      - ${DATA_ROOT:-/mnt/disk_2T/wangji/lanocr/data}:/data/lanocr
+      - ${PADDLE_CACHE_DIR:-/mnt/disk_2T/wangji/lanocr/paddleocr-cache}:/cache
+      - /usr/share/fonts/truetype/noto:/usr/local/share/fonts/noto-ttf:ro
+      - /usr/share/fonts/opentype/noto:/usr/local/share/fonts/noto-otf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/system/health || exit 1"]
+      interval: 15s
+      timeout: 8s
+      retries: 10
+
+  lanocr-frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: lanocr-frontend:latest
+    container_name: lanocr-frontend
+    restart: unless-stopped
+    depends_on:
+      - lanocr-backend
+    ports:
+      - "0.0.0.0:${WEB_PORT:-13002}:80"
+    volumes:
+      - /usr/share/fonts/truetype/noto:/usr/share/nginx/html/fonts:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5

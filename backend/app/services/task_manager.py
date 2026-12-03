@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import json
+import logging
+import threading
+import time
+import uuid
+from collections import Counter
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+from app.core.config import settings
+from app.core.database import db
+from app.services.document_loader import extract_document_pages
+from app.services.language_detector import merge_language_distributions
+from app.services.ocr_engine import ocr_engine
+from app.services.preprocessor import preprocess_page_worker
+
+logger = logging.getLogger("lanocr.tasks")
+
+
+class EventBus:
+    """Thread-safe pub/sub bridge from worker threads to FastAPI async SSE streams."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = []
+
+    def subscribe(self) -> tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]:
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
+        with self._lock:
+            self._subscribers.append((loop, queue))
+        return loop, queue
+
+    def unsubscribe(self, entry: tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]) -> None:
+        with self._lock:
+            if entry in self._subscribers:
+                self._subscribers.remove(entry)
+
+    def publish(self, event: dict[str, Any]) -> None:
+        with self._lock:
+            subs = list(self._subscribers)
+        for loop, queue in subs:
+            try:
+                loop.call_soon_threadsafe(self._safe_put, queue, event)
+            except RuntimeError:
+                pass
+
+    @staticmethod
+    def _safe_put(queue: asyncio.Queue[dict[str, Any]], event: dict[str, Any]) -> None:
+        if queue.full():
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            queue.put_nowait(event)
+        except asyncio.QueueFull:
+            pass
+
+    async def stream(self, batch_id: str | None = None, doc_id: str | None = None) -> AsyncIterator[str]:
+        sub = self.subscribe()
+        _, queue = sub
+        try:
+            yield f"data: {json.dumps({'type': 'connected'}, ensure_ascii=False)}\n\n"
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    if batch_id and event.get("batch_id") != batch_id:
+                        continue
+                    if doc_id and event.get("document_id") != doc_id:
+                        continue
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keep-alive\n\n"
+        finally:
+            self.unsubscribe(sub)
+
+
+class OCRTaskManager:
+    """
+    Hybrid multi-process + multi-thread document processing scheduler:
+    - ProcessPoolExecutor: parallel CPU-bound image preprocessing across pages & documents
+    - ThreadPoolExecutor: concurrent document orchestration and parallel GPU vLLM/PaddleOCR-VL calls
+    """
+
+    def __init__(self) -> None:
+        self.events = EventBus()
+        self._preprocess_pool: concurrent.futures.ProcessPoolExecutor | None = None
+        self._doc_pool: concurrent.futures.ThreadPoolExecutor | None = None
+        self._page_ocr_pool: concurrent.futures.ThreadPoolExecutor | None = None
+        self._active_lock = threading.Lock()
+        self._active_jobs: set[str] = set()
+
+    def start(self) -> None:
+        if self._preprocess_pool is None:
+            self._preprocess_pool = concurrent.futures.ProcessPoolExecutor(
+                max_workers=max(1, settings.preprocess_processes)
+            )
+        if self._doc_pool is None:
+            self._doc_pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=max(1, settings.ocr_workers),
+                thread_name_prefix="lanocr-doc",
+            )
+        if self._page_ocr_pool is None:
+            self._page_ocr_pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=max(2, settings.ocr_workers * 2),
+                thread_name_prefix="lanocr-page",
+            )
+        logger.info(
+            "TaskManager started: preprocess_processes=%d, ocr_workers=%d",
+            settings.preprocess_processes,
+            settings.ocr_workers,
+        )
+
+    def shutdown(self) -> None:
+        for pool in (self._doc_pool, self._page_ocr_pool, self._preprocess_pool):
+            if pool is not None:
+                pool.shutdown(wait=False, cancel_futures=True)
+        self._doc_pool = None
+        self._page_ocr_pool = None
+        self._preprocess_pool = None
+
+    @property
+    def active_job_count(self) -> int:
+        with self._active_lock:
+            return len(self._active_jobs)
+
+    def submit_document(self, doc_id: str) -> None:
+        self.start()
+        assert self._doc_pool is not None
+        with self._active_lock:
+            self._active_jobs.add(doc_id)
+        self._doc_pool.submit(self._run_document_pipeline, doc_id)
+
+    def _emit_doc_update(self, doc_id: str, event_type: str = "doc_progress") -> None:
+        doc = db.get_document(doc_id)
+        if not doc:
+            return
+        batch = db.get_batch(doc["batch_id"])
+        self.events.publish(
+            {
+                "type": event_type,
+                "document_id": doc_id,
+                "batch_id": doc["batch_id"],
+                "document": doc,
+                "batch": batch,
+            }
+        )
+
+    def _run_document_pipeline(self, doc_id: str) -> None:
+        t0 = time.perf_counter()
+        try:
+            doc = db.get_document(doc_id)
+            if not doc:
+                return
+
+            work_dir = settings.work_dir / doc_id
+            work_dir.mkdir(parents=True, exist_ok=True)
+            db.clear_document_results(doc_id)
+
+            # Stage 1: Format conversion & page rasterization
+            db.update_document(
+                doc_id,
+                status="processing",
+                stage="文档解析与分页",
+                progress=8.0,
+                error_message="",
+            )
+            self._emit_doc_update(doc_id)
+
+            extracted_pages = extract_document_pages(doc["source_path"], str(work_dir))
+            if not extracted_pages:
+                raise RuntimeError("未能从文档中提取有效页面")
+
+            page_count = len(extracted_pages)
+            db.update_document(
+                doc_id,
+                page_count=page_count,
+                processed_pages=0,
+                stage="多进程图像质量检测与预处理",
+                progress=18.0,
+            )
+            self._emit_doc_update(doc_id)
+
+            # Stage 2: Multi-process image preprocessing across all pages
+            pre_tasks = []
+            for p in extracted_pages:
+                pre_path = work_dir / "pages" / f"page_{p.page_index:04d}_prep.png"
+                pre_tasks.append(
+                    {
+                        "page_index": p.page_index,
+                        "original_image_path": p.original_image_path,
+                        "preprocessed_image_path": str(pre_path),
+                        "preprocess_mode": doc["preprocess_mode"],
+                        "hint_quality": p.hint_quality,
+                    }
+                )
+
+            assert self._preprocess_pool is not None
+            pre_results: list[dict[str, Any]] = []
+            futures = [self._preprocess_pool.submit(preprocess_page_worker, t) for t in pre_tasks]
+            completed_pre = 0
+            for fut in concurrent.futures.as_completed(futures):
+                pre_results.append(fut.result())
+                completed_pre += 1
+                pct = 18.0 + (completed_pre / page_count) * 18.0  # 18% -> 36%
+                db.update_document(doc_id, progress=round(pct, 2))
+                self._emit_doc_update(doc_id)
+
+            pre_results.sort(key=lambda r: r["page_index"])
+            quality_counts = Counter(r["detected_quality"] for r in pre_results)
+            dominant_quality = quality_counts.most_common(1)[0][0] if quality_counts else "unknown"
+
+            db.update_document(
+                doc_id,
+                detected_quality=dominant_quality,
+                stage="PaddleOCR-VL-1.8 识别与版面分析",
+                progress=38.0,
+            )
+            self._emit_doc_update(doc_id)
+
+            # Stage 3: Multi-threaded concurrent OCR via PaddleOCR-VL-1.8
+            assert self._page_ocr_pool is not None
+            ocr_futures = {
+                self._page_ocr_pool.submit(
+                    ocr_engine.parse_page,
+                    pr["preprocessed_image_path"],
+                    pr["page_index"],
+                ): pr
+                for pr in pre_results
+            }
+
+            doc_lang_dists: list[list[dict[str, Any]]] = []
+            processed_pages = 0
+            total_blocks = 0
+
+            for fut in concurrent.futures.as_completed(ocr_futures):
+                pr = ocr_futures[fut]
+                parsed = fut.result()
+                page_id = str(uuid.uuid4())
+
+                db.upsert_page(
+                    page_id=page_id,
+                    document_id=doc_id,
+                    page_index=parsed.page_index,
+                    width=parsed.width,
+                    height=parsed.height,
+                    original_image_path=pr["original_image_path"],
+                    preprocessed_image_path=pr["preprocessed_image_path"],
+                    detected_quality=pr["detected_quality"],
+                    preprocess_ops=pr["preprocess_ops"],
+                    primary_language=parsed.primary_language,
+                    languages=parsed.languages,
+                    markdown_content=parsed.markdown_content,
+                    status="completed",
+                )
+
+                block_records = [
+                    {
+                        "id": b.id,
+                        "page_id": page_id,
+                        "document_id": doc_id,
+                        "page_index": parsed.page_index,
+                        "block_order": b.block_order,
+                        "block_label": b.block_label,
+                        "bbox": b.bbox,
+                        "polygon": b.polygon,
+                        "content": b.content,
+                        "edited_content": None,
+                        "language_code": b.language_code,
+                        "language_name": b.language_name,
+                        "language_native": b.language_native,
+                        "confidence": b.confidence,
+                    }
+                    for b in parsed.blocks
+                ]
+                db.insert_blocks(block_records)
+                total_blocks += len(block_records)
+                if parsed.languages:
+                    doc_lang_dists.append(parsed.languages)
+
+                processed_pages += 1
+                pct = 38.0 + (processed_pages / page_count) * 56.0  # 38% -> 94%
+                db.update_document(
+                    doc_id,
+                    processed_pages=processed_pages,
+                    progress=round(pct, 2),
+                )
+                self._emit_doc_update(doc_id)
+
+            # Stage 4: Language aggregation & finalization
+            db.update_document(doc_id, stage="语种标注与结构汇总", progress=96.0)
+            self._emit_doc_update(doc_id)
+
+            merged_langs = merge_language_distributions(doc_lang_dists)
+            primary_lang = merged_langs[0]["code"] if merged_langs else ""
+            elapsed = round(time.perf_counter() - t0, 2)
+            pages_per_sec = round(page_count / max(elapsed, 0.01), 2)
+
+            db.update_document(
+                doc_id,
+                status="completed",
+                stage="识别完成",
+                progress=100.0,
+                primary_language=primary_lang,
+                languages=merged_langs,
+                metrics={
+                    "elapsed_seconds": elapsed,
+                    "pages_per_second": pages_per_sec,
+                    "total_blocks": total_blocks,
+                },
+            )
+            self._emit_doc_update(doc_id, event_type="doc_completed")
+
+        except Exception as exc:
+            logger.exception("Document pipeline failed for %s: %s", doc_id, exc)
+            db.update_document(
+                doc_id,
+                status="failed",
+                stage="识别失败",
+                error_message=str(exc),
+            )
+            self._emit_doc_update(doc_id, event_type="doc_failed")
+        finally:
+            with self._active_lock:
+                self._active_jobs.discard(doc_id)
+
+
+task_manager = OCRTaskManager()

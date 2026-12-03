@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+import shutil
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+
+from app.core.config import settings
+from app.core.database import db
+from app.models.schemas import (
+    BatchOut,
+    BlockOut,
+    DocumentDetail,
+    DocumentSummary,
+    UpdateBlockRequest,
+    UpdateDocumentMetaRequest,
+)
+from app.services.document_loader import SUPPORTED_EXTS
+from app.services.task_manager import task_manager
+
+router = APIRouter(prefix="/documents", tags=["documents"])
+
+
+def _safe_filename(name: str) -> str:
+    clean = Path(name or "document").name
+    return clean.replace("/", "_").replace("\\", "_")
+
+
+@router.post("/upload", response_model=BatchOut)
+async def upload_documents(
+    files: list[UploadFile] = File(...),
+    preprocess_mode: str = Form("auto"),
+    category: str = Form("默认文档集"),
+    batch_name: str = Form(""),
+) -> dict[str, Any]:
+    if not files:
+        raise HTTPException(status_code=400, detail="请至少选择一个文档文件")
+
+    if preprocess_mode not in {"auto", "photo", "scan", "electronic", "none"}:
+        preprocess_mode = "auto"
+
+    settings.ensure_dirs()
+    batch_id = str(uuid.uuid4())
+    effective_batch_name = batch_name.strip() or f"{category} · {len(files)} 份文档"
+
+    created_docs: list[dict[str, Any]] = []
+    max_bytes = settings.max_upload_mb * 1024 * 1024
+
+    db.create_batch(batch_id, effective_batch_name, preprocess_mode, len(files))
+
+    for up in files:
+        orig_name = _safe_filename(up.filename or "untitled")
+        ext = Path(orig_name).suffix.lower()
+        if ext not in SUPPORTED_EXTS:
+            raise HTTPException(status_code=400, detail=f"不支持的文件格式: {orig_name}")
+
+        doc_id = str(uuid.uuid4())
+        doc_upload_dir = settings.upload_dir / doc_id
+        doc_upload_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = doc_upload_dir / orig_name
+
+        size = 0
+        with dest_path.open("wb") as f:
+            while True:
+                chunk = await up.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_bytes:
+                    dest_path.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413, detail=f"文件超过大小上限 ({settings.max_upload_mb}MB): {orig_name}")
+                f.write(chunk)
+
+        doc = db.create_document(
+            doc_id=doc_id,
+            batch_id=batch_id,
+            filename=orig_name,
+            file_ext=ext,
+            file_size=size,
+            source_path=str(dest_path),
+            category=category.strip() or "默认文档集",
+            preprocess_mode=preprocess_mode,
+        )
+        created_docs.append(doc)
+
+    # Dispatch all uploaded documents concurrently via multi-process + multi-thread scheduler
+    for doc in created_docs:
+        task_manager.submit_document(doc["id"])
+
+    batch = db.get_batch(batch_id)
+    assert batch is not None
+    batch["documents"] = created_docs
+    return batch
+
+
+@router.get("", response_model=list[DocumentSummary])
+def list_documents(
+    batch_id: str | None = Query(None),
+    status: str | None = Query(None),
+    language: str | None = Query(None),
+    category: str | None = Query(None),
+    query: str | None = Query(None),
+) -> list[dict[str, Any]]:
+    return db.list_documents(
+        batch_id=batch_id,
+        status=status,
+        language=language,
+        category=category,
+        query=query,
+    )
+
+
+@router.get("/events")
+async def stream_all_events(batch_id: str | None = Query(None)) -> StreamingResponse:
+    return StreamingResponse(
+        task_manager.events.stream(batch_id=batch_id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/{doc_id}", response_model=DocumentDetail)
+def get_document_detail(doc_id: str) -> dict[str, Any]:
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    pages = db.get_document_pages_with_blocks(doc_id)
+    for p in pages:
+        idx = p["page_index"]
+        p["original_image_url"] = f"{settings.api_prefix}/documents/{doc_id}/pages/{idx}/image?kind=original"
+        p["preprocessed_image_url"] = f"{settings.api_prefix}/documents/{doc_id}/pages/{idx}/image?kind=preprocessed"
+    doc["pages"] = pages
+    return doc
+
+
+@router.get("/{doc_id}/pages/{page_index}/image")
+def get_page_image(
+    doc_id: str,
+    page_index: int,
+    kind: str = Query("original", pattern="^(original|preprocessed)$"),
+) -> FileResponse:
+    page = db.get_page(doc_id, page_index)
+    if not page:
+        raise HTTPException(status_code=404, detail="页面不存在")
+    path_str = page["original_image_path"] if kind == "original" else page["preprocessed_image_path"]
+    path = Path(path_str)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="页面图像文件缺失")
+    return FileResponse(str(path), media_type="image/png")
+
+
+@router.patch("/{doc_id}/blocks/{block_id}", response_model=BlockOut)
+def update_block(doc_id: str, block_id: str, body: UpdateBlockRequest) -> dict[str, Any]:
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    updated = db.update_block_content(block_id, body.edited_content)
+    if not updated:
+        raise HTTPException(status_code=404, detail="文本块不存在")
+    return updated
+
+
+@router.patch("/{doc_id}/meta", response_model=DocumentSummary)
+def update_document_meta(doc_id: str, body: UpdateDocumentMetaRequest) -> dict[str, Any]:
+    updates: dict[str, Any] = {}
+    if body.category is not None:
+        updates["category"] = body.category.strip() or "默认文档集"
+    if body.preprocess_mode is not None:
+        updates["preprocess_mode"] = body.preprocess_mode
+    doc = db.update_document(doc_id, **updates)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return doc
+
+
+@router.post("/{doc_id}/reprocess", response_model=DocumentSummary)
+def reprocess_document(
+    doc_id: str,
+    preprocess_mode: str | None = Query(None),
+) -> dict[str, Any]:
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    updates: dict[str, Any] = {
+        "status": "queued",
+        "stage": "重新排队中",
+        "progress": 0.0,
+        "processed_pages": 0,
+        "error_message": "",
+    }
+    if preprocess_mode in {"auto", "photo", "scan", "electronic", "none"}:
+        updates["preprocess_mode"] = preprocess_mode
+    doc = db.update_document(doc_id, **updates)
+    assert doc is not None
+    task_manager.submit_document(doc_id)
+    return doc
+
+
+@router.delete("/{doc_id}")
+def delete_document(doc_id: str) -> dict[str, str]:
+    doc = db.delete_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    shutil.rmtree(settings.upload_dir / doc_id, ignore_errors=True)
+    shutil.rmtree(settings.work_dir / doc_id, ignore_errors=True)
+    return {"deleted": doc_id}

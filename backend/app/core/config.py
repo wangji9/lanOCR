@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "多语种文档识别平台"
+    api_prefix: str = "/api"
+    debug: bool = False
+
+    # Storage paths
+    data_dir: Path = Path("/data/lanocr")
+    upload_dir: Path = Path("/data/lanocr/uploads")
+    work_dir: Path = Path("/data/lanocr/work")
+    export_dir: Path = Path("/data/lanocr/exports")
+    db_path: Path = Path("/data/lanocr/lanocr.db")
+
+    # Concurrency settings (multi-process preprocessing + multi-thread OCR dispatch)
+    preprocess_processes: int = 4
+    ocr_workers: int = 4
+    vl_rec_max_concurrency: int = 16
+
+    # PaddleOCR-VL-1.8 settings
+    ocr_engine_mode: str = "paddleocr_vl_1_8"  # paddleocr_vl_1_8 | vllm_direct
+    paddle_pipeline_version: str = "v1.8"
+    vl_rec_backend: str = "vllm-server"
+    vl_rec_server_url: str = "http://paddleocr-vl-vllm:8118/v1"
+    vl_rec_api_model_name: str = "PaddleOCR-VL-1.8-0.9B"
+    vl_rec_api_key: str = "EMPTY"
+    use_layout_deform: bool = True
+    use_chart_recognition: bool = False
+    use_seal_recognition: bool = True
+    use_doc_orientation_classify: bool = False
+    use_doc_unwarping: bool = False
+
+    # Rendering settings
+    pdf_render_dpi: int = 200
+    max_pages_per_doc: int = 200
+    max_upload_mb: int = 150
+
+    def ensure_dirs(self) -> None:
+        for path in (self.data_dir, self.upload_dir, self.work_dir, self.export_dir):
+            path.mkdir(parents=True, exist_ok=True)
+
+
+settings = Settings()

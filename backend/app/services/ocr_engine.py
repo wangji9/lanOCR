@@ -1,0 +1,374 @@
+from __future__ import annotations
+
+import base64
+import logging
+import threading
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+from PIL import Image
+
+from app.core.config import settings
+from app.services.language_detector import (
+    detect_languages_in_text,
+    detect_primary_language,
+    merge_language_distributions,
+)
+
+logger = logging.getLogger("lanocr.engine")
+
+
+@dataclass
+class ParsedBlock:
+    id: str
+    block_order: int
+    block_label: str
+    bbox: list[float]  # [x1, y1, x2, y2] in pixel coordinates
+    polygon: list[list[float]]
+    content: str
+    language_code: str = ""
+    language_name: str = ""
+    language_native: str = ""
+    confidence: float = 1.0
+
+
+@dataclass
+class ParsedPage:
+    page_index: int
+    width: int
+    height: int
+    markdown_content: str
+    blocks: list[ParsedBlock] = field(default_factory=list)
+    primary_language: str = ""
+    languages: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _normalize_label(raw_label: str) -> str:
+    label = (raw_label or "text").strip().lower()
+    mapping = {
+        "doc_title": "doc_title",
+        "title": "doc_title",
+        "paragraph_title": "section_title",
+        "sub_title": "section_title",
+        "section_title": "section_title",
+        "text": "text",
+        "content": "text",
+        "table": "table",
+        "display_formula": "formula",
+        "inline_formula": "formula",
+        "formula": "formula",
+        "equation": "formula",
+        "figure": "figure",
+        "image": "figure",
+        "chart": "chart",
+        "seal": "seal",
+        "header": "header",
+        "footer": "footer",
+        "footnote": "footnote",
+        "reference": "text",
+        "caption": "caption",
+        "figure_title": "caption",
+        "table_title": "caption",
+        "abstract": "text",
+    }
+    return mapping.get(label, label)
+
+
+def _to_float_list(val: Any) -> list[float]:
+    if val is None:
+        return [0.0, 0.0, 0.0, 0.0]
+    if hasattr(val, "tolist"):
+        val = val.tolist()
+    if isinstance(val, (list, tuple)) and len(val) >= 4:
+        return [round(float(x), 2) for x in val[:4]]
+    return [0.0, 0.0, 0.0, 0.0]
+
+
+def _to_polygon(val: Any, bbox: list[float]) -> list[list[float]]:
+    if val is not None:
+        if hasattr(val, "tolist"):
+            val = val.tolist()
+        if isinstance(val, (list, tuple)) and len(val) >= 4:
+            pts: list[list[float]] = []
+            for p in val:
+                if hasattr(p, "tolist"):
+                    p = p.tolist()
+                if isinstance(p, (list, tuple)) and len(p) >= 2:
+                    pts.append([round(float(p[0]), 2), round(float(p[1]), 2)])
+            if len(pts) >= 4:
+                return pts
+    x1, y1, x2, y2 = bbox
+    return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+
+
+def _extract_res_dict(res: Any) -> dict[str, Any]:
+    if isinstance(res, dict):
+        return res
+    for attr in ("json", "res", "_res"):
+        val = getattr(res, attr, None)
+        if isinstance(val, dict):
+            if "res" in val and isinstance(val["res"], dict):
+                return val["res"]
+            return val
+    if hasattr(res, "to_dict"):
+        d = res.to_dict()
+        if isinstance(d, dict):
+            return d.get("res", d)
+    return {}
+
+
+class PaddleOCRVLEngine:
+    """
+    Thread-safe wrapper around PaddleOCR-VL-1.8 (PP-DocLayoutV4 + vLLM-served PaddleOCR-VL-1.8-0.9B).
+    Includes automatic fallback to direct vLLM multimodal OCR if the full PaddleX layout pipeline
+    encounters an edge case.
+    """
+
+    def __init__(self) -> None:
+        self._init_lock = threading.Lock()
+        self._pipeline: Any = None
+        self._pipeline_error: str | None = None
+        self._thread_local = threading.local()
+
+    def check_vllm_health(self) -> tuple[bool, list[str]]:
+        url = settings.vl_rec_server_url.rstrip("/") + "/models"
+        try:
+            with httpx.Client(timeout=4.0) as client:
+                resp = client.get(url)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    models = [m.get("id", "") for m in data.get("data", []) if m.get("id")]
+                    return True, models
+        except Exception as exc:
+            logger.debug("vLLM health check failed: %s", exc)
+        return False, []
+
+    def _get_pipeline(self) -> Any:
+        if settings.ocr_engine_mode == "vllm_direct":
+            return None
+        if self._pipeline is not None:
+            return self._pipeline
+        with self._init_lock:
+            if self._pipeline is not None:
+                return self._pipeline
+            try:
+                from paddleocr import PaddleOCRVL
+
+                logger.info(
+                    "Initializing PaddleOCRVL(pipeline_version=%s, vl_rec_backend=%s, url=%s)",
+                    settings.paddle_pipeline_version,
+                    settings.vl_rec_backend,
+                    settings.vl_rec_server_url,
+                )
+                kwargs: dict[str, Any] = {
+                    "pipeline_version": settings.paddle_pipeline_version,
+                    "vl_rec_backend": settings.vl_rec_backend,
+                    "vl_rec_server_url": settings.vl_rec_server_url,
+                    "vl_rec_api_model_name": settings.vl_rec_api_model_name,
+                    "vl_rec_max_concurrency": settings.vl_rec_max_concurrency,
+                    "use_doc_orientation_classify": settings.use_doc_orientation_classify,
+                    "use_doc_unwarping": settings.use_doc_unwarping,
+                    "use_chart_recognition": settings.use_chart_recognition,
+                    "use_seal_recognition": settings.use_seal_recognition,
+                }
+                if settings.use_layout_deform:
+                    kwargs["use_layout_deform"] = True
+                try:
+                    self._pipeline = PaddleOCRVL(**kwargs)
+                except TypeError:
+                    kwargs.pop("use_layout_deform", None)
+                    self._pipeline = PaddleOCRVL(**kwargs)
+                self._pipeline_error = None
+                logger.info("PaddleOCRVL-1.8 pipeline ready.")
+            except Exception as exc:
+                self._pipeline_error = str(exc)
+                logger.warning("PaddleOCRVL init failed, will use direct vLLM OCR fallback: %s", exc)
+                return None
+            return self._pipeline
+
+    def parse_page(self, image_path: str, page_index: int) -> ParsedPage:
+        with Image.open(image_path) as im:
+            width, height = im.size
+
+        pipeline = self._get_pipeline()
+        if pipeline is not None:
+            try:
+                return self._parse_with_paddle_pipeline(pipeline, image_path, page_index, width, height)
+            except Exception as exc:
+                logger.warning("PaddleOCRVL predict error on page %d, falling back to direct vLLM: %s", page_index, exc)
+
+        return self._parse_with_vllm_direct(image_path, page_index, width, height)
+
+    def _parse_with_paddle_pipeline(
+        self, pipeline: Any, image_path: str, page_index: int, width: int, height: int
+    ) -> ParsedPage:
+        outputs = list(pipeline.predict(image_path))
+        if not outputs:
+            return ParsedPage(page_index=page_index, width=width, height=height, markdown_content="")
+
+        res = outputs[0]
+        data = _extract_res_dict(res)
+        raw_blocks = data.get("parsing_res_list") or []
+
+        # Attempt to get markdown directly from result object if available
+        md_text = ""
+        if hasattr(res, "markdown"):
+            md_obj = res.markdown
+            if isinstance(md_obj, dict):
+                md_text = str(md_obj.get("markdown_texts", "") or "")
+            elif isinstance(md_obj, str):
+                md_text = md_obj
+
+        blocks: list[ParsedBlock] = []
+        page_lang_dists: list[list[dict[str, Any]]] = []
+
+        for idx, rb in enumerate(raw_blocks):
+            if hasattr(rb, "to_dict"):
+                rb = rb.to_dict()
+            elif not isinstance(rb, dict):
+                rb = {
+                    "block_order": getattr(rb, "order", idx),
+                    "block_label": getattr(rb, "label", "text"),
+                    "block_bbox": getattr(rb, "bbox", [0, 0, width, height]),
+                    "block_polygon_points": getattr(rb, "polygon_points", None),
+                    "block_content": getattr(rb, "content", ""),
+                }
+
+            label = _normalize_label(str(rb.get("block_label") or rb.get("label") or "text"))
+            bbox = _to_float_list(rb.get("block_bbox") or rb.get("bbox"))
+            polygon = _to_polygon(rb.get("block_polygon_points") or rb.get("polygon_points"), bbox)
+            content = str(rb.get("block_content") or rb.get("content") or "").strip()
+            order = int(rb.get("block_order") if rb.get("block_order") is not None else idx)
+
+            if not content and label not in ("figure", "chart", "seal"):
+                continue
+
+            lang_dist = detect_languages_in_text(content)
+            if lang_dist:
+                page_lang_dists.append(lang_dist)
+            lang_code, lang_name, lang_native = detect_primary_language(content)
+
+            blocks.append(
+                ParsedBlock(
+                    id=str(uuid.uuid4()),
+                    block_order=order,
+                    block_label=label,
+                    bbox=bbox,
+                    polygon=polygon,
+                    content=content,
+                    language_code=lang_code,
+                    language_name=lang_name,
+                    language_native=lang_native,
+                    confidence=float(rb.get("score", 1.0) or 1.0),
+                )
+            )
+
+        blocks.sort(key=lambda b: b.block_order)
+        if not md_text:
+            md_text = self._assemble_markdown(blocks)
+
+        merged_langs = merge_language_distributions(page_lang_dists)
+        primary_lang = merged_langs[0]["code"] if merged_langs else ""
+
+        return ParsedPage(
+            page_index=page_index,
+            width=width,
+            height=height,
+            markdown_content=md_text,
+            blocks=blocks,
+            primary_language=primary_lang,
+            languages=merged_langs,
+        )
+
+    def _parse_with_vllm_direct(self, image_path: str, page_index: int, width: int, height: int) -> ParsedPage:
+        raw_bytes = Path(image_path).read_bytes()
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        payload = {
+            "model": settings.vl_rec_api_model_name,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                        {"type": "text", "text": "OCR:"},
+                    ],
+                }
+            ],
+            "temperature": 0.0,
+            "max_tokens": 4096,
+        }
+        url = settings.vl_rec_server_url.rstrip("/") + "/chat/completions"
+        with httpx.Client(timeout=180.0) as client:
+            resp = client.post(url, json=payload)
+            resp.raise_for_status()
+            text = resp.json()["choices"][0]["message"]["content"].strip()
+
+        paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+        if not paragraphs and text:
+            paragraphs = [text]
+
+        blocks: list[ParsedBlock] = []
+        page_lang_dists: list[list[dict[str, Any]]] = []
+        n = max(len(paragraphs), 1)
+        band_h = height / n
+
+        for idx, para in enumerate(paragraphs):
+            y1 = round(idx * band_h, 2)
+            y2 = round((idx + 1) * band_h, 2)
+            bbox = [round(width * 0.05, 2), y1, round(width * 0.95, 2), y2]
+            label = "doc_title" if (idx == 0 and len(para) <= 80 and "\n" not in para) else "text"
+            lang_dist = detect_languages_in_text(para)
+            if lang_dist:
+                page_lang_dists.append(lang_dist)
+            lang_code, lang_name, lang_native = detect_primary_language(para)
+            blocks.append(
+                ParsedBlock(
+                    id=str(uuid.uuid4()),
+                    block_order=idx,
+                    block_label=label,
+                    bbox=bbox,
+                    polygon=_to_polygon(None, bbox),
+                    content=para,
+                    language_code=lang_code,
+                    language_name=lang_name,
+                    language_native=lang_native,
+                    confidence=0.98,
+                )
+            )
+
+        merged_langs = merge_language_distributions(page_lang_dists)
+        primary_lang = merged_langs[0]["code"] if merged_langs else ""
+
+        return ParsedPage(
+            page_index=page_index,
+            width=width,
+            height=height,
+            markdown_content=self._assemble_markdown(blocks),
+            blocks=blocks,
+            primary_language=primary_lang,
+            languages=merged_langs,
+        )
+
+    @staticmethod
+    def _assemble_markdown(blocks: list[ParsedBlock]) -> str:
+        parts: list[str] = []
+        for b in blocks:
+            if b.block_label == "doc_title":
+                parts.append(f"# {b.content}")
+            elif b.block_label == "section_title":
+                parts.append(f"## {b.content}")
+            elif b.block_label == "formula":
+                txt = b.content.strip()
+                if not txt.startswith("$$"):
+                    parts.append(f"$$\n{txt}\n$$")
+                else:
+                    parts.append(txt)
+            else:
+                parts.append(b.content)
+        return "\n\n".join(parts)
+
+
+ocr_engine = PaddleOCRVLEngine()
