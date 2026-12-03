@@ -21,9 +21,9 @@ def download_document_export(
     doc_id: str,
     format: ExportFormat = Query("docx"),
     layout: ExportLayout = Query("reading"),
-    sections: str = Query("ocr,translation,summary,chat"),
-    include_language_tags: bool = Query(True),
-    include_original_images: bool = Query(True),
+    sections: str = Query("ocr"),
+    include_language_tags: bool = Query(False),
+    include_original_images: bool = Query(False),
 ) -> Response:
     sec_list = [s.strip() for s in sections.split(",") if s.strip()] or ["ocr"]
     try:

@@ -127,47 +127,55 @@ def _block_zh(block: dict[str, Any]) -> str:
     return (block.get("translated_content") or "").strip()
 
 
-def _normalize_sections(sections: list[str] | None) -> set[str]:
+SECTION_ORDER = ("ocr", "translation", "summary", "chat")
+SECTION_FILE_LABELS = {
+    "ocr": "OCR原文",
+    "translation": "中文译文",
+    "summary": "AI总结",
+    "chat": "智能问答",
+}
+
+
+def _ordered_sections(sections: list[str] | None) -> list[str]:
     if not sections:
-        return {"ocr", "translation", "summary", "chat"}
-    valid = {"ocr", "translation", "summary", "chat"}
-    out = {s for s in sections if s in valid}
-    return out or {"ocr"}
+        return ["ocr"]
+    valid = [s for s in SECTION_ORDER if s in set(sections)]
+    return valid or ["ocr"]
+
+
+def _normalize_sections(sections: list[str] | None) -> set[str]:
+    return set(_ordered_sections(sections))
+
+
+def _section_block_text(block: dict[str, Any], sec: str) -> str:
+    orig = _block_text(block)
+    zh = _block_zh(block)
+    if sec == "translation":
+        return zh or (orig if block.get("language_code") == "zh" else "")
+    return orig
 
 
 def _render_block_html(
     block: dict[str, Any], include_lang_tags: bool, layout: str, sec_set: set[str] | None = None
 ) -> str:
-    secs = sec_set or {"ocr", "translation"}
+    secs = sec_set or {"ocr"}
+    sec = "translation" if "translation" in secs and "ocr" not in secs else "ocr"
     label = block.get("block_label", "text")
-    orig = _block_text(block)
-    zh = _block_zh(block)
-    show_ocr = "ocr" in secs
-    show_zh = "translation" in secs
-    text = orig if show_ocr else (zh or orig)
-
-    lang_badge = ""
-    if include_lang_tags and block.get("language_name"):
-        native = block.get("language_native") or ""
-        lname = block["language_name"]
-        tag = f"{lname} · {native}" if native and native != lname else lname
-        lang_badge = f'<span class="lang-pill">{html.escape(tag)}</span>'
-
-    zh_html = ""
-    if show_ocr and show_zh and zh and zh != orig:
-        zh_esc = html.escape(zh).replace("\n", "<br/>")
-        zh_html = f'<div class="zh-sub"><strong>中文译文：</strong>{zh_esc}</div>'
+    text = _section_block_text(block, sec)
 
     img_path_str = block.get("image_path") or ""
     if img_path_str and Path(img_path_str).exists():
         b64 = base64.b64encode(Path(img_path_str).read_bytes()).decode("ascii")
         cap_html = f'<figcaption class="block-meta">{html.escape(text)}</figcaption>' if text else ""
         return (
-            f'<figure class="block block-figure">{lang_badge}'
+            f'<figure class="block block-figure">'
             f'<img src="data:image/png;base64,{b64}" alt="{html.escape(LABEL_ZH_MAP.get(label, "图像"))}" '
             f'style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e5e7eb;display:block;margin:8px 0;"/>'
-            f'{cap_html}{zh_html}</figure>'
+            f"{cap_html}</figure>"
         )
+
+    if not text:
+        return ""
 
     if label == "table" and ("<table" in text.lower() or "|" in text):
         if "<table" in text.lower():
@@ -183,22 +191,22 @@ def _render_block_html(
                 body = f'<div class="table-wrap"><table>{"".join(trs)}</table></div>'
             else:
                 body = f"<p>{html.escape(text)}</p>"
-        return f'<div class="block block-table">{lang_badge}{body}{zh_html}</div>'
+        return f'<div class="block block-table">{body}</div>'
 
     escaped = html.escape(text).replace("\n", "<br/>")
     if label == "doc_title":
-        return f'<h1 class="doc-h1">{escaped}{lang_badge}</h1>{zh_html}'
+        return f'<h1 class="doc-h1">{escaped}</h1>'
     if label == "section_title":
-        return f'<h2 class="doc-h2">{escaped}{lang_badge}</h2>{zh_html}'
+        return f'<h2 class="doc-h2">{escaped}</h2>'
     if label == "formula":
-        return f'<div class="block block-formula">{lang_badge}<div class="formula-box">{escaped}</div>{zh_html}</div>'
+        return f'<div class="block block-formula"><div class="formula-box">{escaped}</div></div>'
     if label == "seal":
-        return f'<div class="block block-seal">{lang_badge}<span class="seal-stamp">{escaped}</span>{zh_html}</div>'
+        return f'<div class="block block-seal"><span class="seal-stamp">{escaped}</span></div>'
     if label in ("header", "footer", "footnote", "caption"):
-        return f'<div class="block block-meta">{lang_badge}<span>{escaped}</span>{zh_html}</div>'
+        return f'<div class="block block-meta"><span>{escaped}</span></div>'
 
     cls = "block block-text-original" if layout == "original" else "block block-text-reading"
-    return f'<div class="{cls}">{lang_badge}<p>{escaped}</p>{zh_html}</div>'
+    return f'<div class="{cls}"><p>{escaped}</p></div>'
 
 
 def build_html_export(
@@ -213,13 +221,13 @@ def build_html_export(
     chats: list[dict[str, Any]] | None = None,
 ) -> str:
     sec_set = _normalize_sections(sections_filter)
+    sec_key = next(iter(sec_set))
+    sec_title = SECTION_FILE_LABELS.get(sec_key, "导出内容")
     title = html.escape(doc["filename"])
-    lang_summary = html.escape(_format_lang_summary(doc))
-    layout_title = "对照原稿排版" if layout == "original" else "阅读习惯排版"
 
     css = f"""
     @page {{
-      size: {"A4 landscape" if (layout == "original" and include_original_images) else "A4 portrait"};
+      size: A4 portrait;
       margin: 18mm 16mm;
     }}
     * {{ box-sizing: border-box; }}
@@ -378,71 +386,57 @@ def build_html_export(
                 page_num = page["page_index"] + 1
                 blocks_html = []
                 for blk in page.get("blocks", []):
-                    lbl = LABEL_ZH_MAP.get(blk.get("block_label", "text"), blk.get("block_label", "正文"))
-                    inner = _render_block_html(blk, include_language_tags, layout="original", sec_set=sec_set)
-                    blocks_html.append(
-                        f'<div class="spatial-block"><div style="color:#1e3a5f;font-weight:700;margin-bottom:4px;">'
-                        f'[{blk["block_order"] + 1}] {html.escape(lbl)}</div>{inner}</div>'
+                    inner = _render_block_html(blk, False, layout="original", sec_set=sec_set)
+                    if inner:
+                        blocks_html.append(inner)
+                if blocks_html:
+                    sections.append(
+                        f'<section class="page-sheet">'
+                        f'<h2 class="page-title">第 {page_num} 页</h2>'
+                        f'{"".join(blocks_html)}'
+                        f"</section>"
                     )
-                img_col = ""
-                if include_original_images and Path(page["original_image_path"]).exists():
-                    b64 = base64.b64encode(Path(page["original_image_path"]).read_bytes()).decode("ascii")
-                    img_col = (
-                        f'<div class="orig-img-col">'
-                        f'<img src="data:image/png;base64,{b64}" alt="第 {page_num} 页原图"/>'
-                        f"</div>"
-                    )
-                sections.append(
-                    f'<section class="page-sheet">'
-                    f'<h2 class="page-title">第 {page_num} 页 · 对照原稿</h2>'
-                    f'<div class="orig-grid">{img_col}'
-                    f'<div class="orig-text-col">{"".join(blocks_html)}</div>'
-                    f"</div></section>"
-                )
         else:
             body_parts: list[str] = []
             for page in pages:
                 for blk in page.get("blocks", []):
                     if blk.get("block_label") in ("header", "footer"):
                         continue
-                    body_parts.append(_render_block_html(blk, include_language_tags, layout="reading", sec_set=sec_set))
+                    inner = _render_block_html(blk, False, layout="reading", sec_set=sec_set)
+                    if inner:
+                        body_parts.append(inner)
             sections.append(f'<article class="reading-article">{"".join(body_parts)}</article>')
 
-    if "summary" in sec_set and summaries:
-        sum_cards = "".join(
-            f'<div class="extra-card"><h3>{html.escape(s["title"])}</h3>'
-            f'<p>{html.escape(s["content"]).replace(chr(10), "<br/>")}</p></div>'
-            for s in summaries
-        )
+    if "summary" in sec_set:
+        if summaries:
+            sum_cards = "".join(
+                f'<div class="extra-card"><h3>{html.escape(s["title"])}</h3>'
+                f'<p>{html.escape(s["content"]).replace(chr(10), "<br/>")}</p></div>'
+                for s in summaries
+            )
+        else:
+            sum_cards = '<p>暂无 AI 总结内容。</p>'
         sections.append(f'<section class="extra-section"><h2 class="page-title">AI 总结摘要</h2>{sum_cards}</section>')
 
-    if "chat" in sec_set and chats:
-        chat_cards = []
-        for m in chats:
-            role_lbl = "提问" if m.get("role") == "user" else "智能回答"
-            cites = m.get("citations") or []
-            cite_str = (
-                " · 引用：" + "，".join(f"第 {c.get('page_number', 1)} 页" for c in cites)
-                if cites
-                else ""
-            )
-            chat_cards.append(
-                f'<div class="extra-card"><strong>{role_lbl}{html.escape(cite_str)}</strong>'
-                f'<p>{html.escape(m.get("content", "")).replace(chr(10), "<br/>")}</p></div>'
-            )
-        sections.append(f'<section class="extra-section"><h2 class="page-title">智能问答记录</h2>{"".join(chat_cards)}</section>')
-
-    lang_banner = (
-        f'<div class="lang-summary-badge">识别语种：{lang_summary}</div>'
-        if include_language_tags
-        else ""
-    )
+    if "chat" in sec_set:
+        if chats:
+            chat_cards = []
+            for m in chats:
+                role_lbl = "提问" if m.get("role") == "user" else "智能回答"
+                chat_cards.append(
+                    f'<div class="extra-card"><strong>{role_lbl}</strong>'
+                    f'<p>{html.escape(m.get("content", "")).replace(chr(10), "<br/>")}</p></div>'
+                )
+            chat_html = "".join(chat_cards)
+        else:
+            chat_html = '<p>暂无智能问答记录。</p>'
+        sections.append(f'<section class="extra-section"><h2 class="page-title">智能问答记录</h2>{chat_html}</section>')
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"/>
-  <title>{title} - {layout_title}</title>
+  <title>{title} - {sec_title}</title>
   <style>{css}</style>
 </head>
 <body>
@@ -450,9 +444,8 @@ def build_html_export(
     <header class="doc-banner">
       <h1>{title}</h1>
       <div class="doc-meta-row">
-        <span>排版模式：{layout_title}</span>
-        <span>总页数：{len(pages)} 页</span>
-        {lang_banner}
+        <span>{sec_title}</span>
+        <span>共 {len(pages)} 页</span>
       </div>
     </header>
     {"".join(sections)}
@@ -472,23 +465,21 @@ def build_docx_export(
     chats: list[dict[str, Any]] | None = None,
 ) -> bytes:
     sec_set = _normalize_sections(sections_filter)
+    sec_key = next(iter(sec_set))
+    sec_title = SECTION_FILE_LABELS.get(sec_key, "导出内容")
     docx = DocxDocument()
     normal_style = docx.styles["Normal"]
     normal_style.font.name = "Noto Serif"
     normal_style.font.size = Pt(14)
 
-    # Document Header Title
+    # Plain Document Header Title
     h = docx.add_paragraph()
     h.alignment = WD_ALIGN_PARAGRAPH.LEFT
     r = h.add_run(doc["filename"])
     _set_docx_run_serif(r, size_pt=20, bold=True, color=RGBColor(0x1E, 0x3A, 0x5F))
 
     meta_p = docx.add_paragraph()
-    layout_label = "对照原稿排版" if layout == "original" else "阅读习惯排版"
-    meta_text = f"排版模式：{layout_label}    总页数：{len(pages)} 页"
-    if include_language_tags:
-        meta_text += f"\n识别语种：{_format_lang_summary(doc)}"
-    r_meta = meta_p.add_run(meta_text)
+    r_meta = meta_p.add_run(f"{sec_title}    共 {len(pages)} 页")
     _set_docx_run_serif(r_meta, size_pt=14, color=RGBColor(0x44, 0x40, 0x3C))
 
     if "ocr" in sec_set or "translation" in sec_set:
@@ -497,72 +488,42 @@ def build_docx_export(
                 if p_idx > 0:
                     docx.add_page_break()
                 p_head = docx.add_paragraph()
-                r_ph = p_head.add_run(f"第 {page['page_index'] + 1} 页 · 原稿对照")
+                r_ph = p_head.add_run(f"第 {page['page_index'] + 1} 页")
                 _set_docx_run_serif(r_ph, size_pt=16, bold=True, color=RGBColor(0x1E, 0x3A, 0x5F))
-
-                if include_original_images and Path(page["original_image_path"]).exists():
-                    tbl = docx.add_table(rows=1, cols=2)
-                    tbl.style = "Table Grid"
-                    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-                    left_cell = tbl.cell(0, 0)
-                    right_cell = tbl.cell(0, 1)
-                    lp = left_cell.paragraphs[0]
-                    lp.add_run().add_picture(page["original_image_path"], width=Inches(2.8))
-
-                    first = True
-                    for blk in page.get("blocks", []):
-                        rp = right_cell.paragraphs[0] if first else right_cell.add_paragraph()
-                        first = False
-                        lbl = LABEL_ZH_MAP.get(blk.get("block_label", "text"), "正文")
-                        prefix = f"[{blk['block_order'] + 1}·{lbl}]"
-                        if include_language_tags and blk.get("language_name"):
-                            prefix += f" ({blk['language_name']})"
-                        r_lbl = rp.add_run(prefix + " ")
-                        _set_docx_run_serif(r_lbl, size_pt=14, bold=True, color=RGBColor(0x9A, 0x34, 0x12))
-                        img_p = blk.get("image_path") or ""
-                        if img_p and Path(img_p).exists():
-                            right_cell.add_paragraph().add_run().add_picture(img_p, width=Inches(2.4))
-                        orig = _block_text(blk)
-                        zh = _block_zh(blk)
-                        main_txt = orig if "ocr" in sec_set else (zh or orig)
-                        if main_txt:
-                            r_txt = rp.add_run(main_txt)
-                            _set_docx_run_serif(r_txt, size_pt=14)
-                        if "ocr" in sec_set and "translation" in sec_set and zh and zh != orig:
-                            zp = right_cell.add_paragraph()
-                            rz = zp.add_run(f"【译】{zh}")
-                            _set_docx_run_serif(rz, size_pt=14, color=RGBColor(0x31, 0x51, 0xD8))
-                else:
-                    for blk in page.get("blocks", []):
-                        _append_docx_block(docx, blk, include_language_tags, reading_mode=False, sec_set=sec_set)
+                for blk in page.get("blocks", []):
+                    _append_docx_block(docx, blk, False, reading_mode=False, sec_set=sec_set)
         else:
             for page in pages:
                 for blk in page.get("blocks", []):
                     if blk.get("block_label") in ("header", "footer"):
                         continue
-                    _append_docx_block(docx, blk, include_language_tags, reading_mode=True, sec_set=sec_set)
+                    _append_docx_block(docx, blk, False, reading_mode=True, sec_set=sec_set)
 
-    if "summary" in sec_set and summaries:
-        docx.add_page_break()
+    if "summary" in sec_set:
         sh = docx.add_paragraph()
         _set_docx_run_serif(sh.add_run("AI 总结摘要"), size_pt=18, bold=True, color=RGBColor(0x1E, 0x3A, 0x5F))
-        for s in summaries:
-            sp_t = docx.add_paragraph()
-            _set_docx_run_serif(sp_t.add_run(s["title"]), size_pt=15, bold=True)
-            sp_c = docx.add_paragraph()
-            _set_docx_run_serif(sp_c.add_run(s["content"]), size_pt=14)
+        if summaries:
+            for s in summaries:
+                sp_t = docx.add_paragraph()
+                _set_docx_run_serif(sp_t.add_run(s["title"]), size_pt=15, bold=True)
+                sp_c = docx.add_paragraph()
+                _set_docx_run_serif(sp_c.add_run(s["content"]), size_pt=14)
+        else:
+            sp_e = docx.add_paragraph()
+            _set_docx_run_serif(sp_e.add_run("暂无 AI 总结内容。"), size_pt=14)
 
-    if "chat" in sec_set and chats:
-        docx.add_page_break()
+    if "chat" in sec_set:
         ch = docx.add_paragraph()
         _set_docx_run_serif(ch.add_run("智能问答记录"), size_pt=18, bold=True, color=RGBColor(0x1E, 0x3A, 0x5F))
-        for m in chats:
-            role_lbl = "【提问】" if m.get("role") == "user" else "【回答】"
-            cites = m.get("citations") or []
-            cite_str = "（依据：" + "、".join(f"第{c.get('page_number', 1)}页" for c in cites) + "）" if cites else ""
-            cp = docx.add_paragraph()
-            _set_docx_run_serif(cp.add_run(f"{role_lbl}{cite_str} "), size_pt=14, bold=True, color=RGBColor(0x31, 0x51, 0xD8))
-            _set_docx_run_serif(cp.add_run(m.get("content", "")), size_pt=14)
+        if chats:
+            for m in chats:
+                role_lbl = "【提问】" if m.get("role") == "user" else "【回答】"
+                cp = docx.add_paragraph()
+                _set_docx_run_serif(cp.add_run(f"{role_lbl} "), size_pt=14, bold=True, color=RGBColor(0x31, 0x51, 0xD8))
+                _set_docx_run_serif(cp.add_run(m.get("content", "")), size_pt=14)
+        else:
+            ce = docx.add_paragraph()
+            _set_docx_run_serif(ce.add_run("暂无智能问答记录。"), size_pt=14)
 
     buf = io.BytesIO()
     docx.save(buf)
@@ -576,11 +537,10 @@ def _append_docx_block(
     reading_mode: bool,
     sec_set: set[str] | None = None,
 ) -> None:
-    secs = sec_set or {"ocr", "translation"}
+    secs = sec_set or {"ocr"}
+    sec = "translation" if "translation" in secs and "ocr" not in secs else "ocr"
     label = blk.get("block_label", "text")
-    orig = _block_text(blk)
-    zh = _block_zh(blk)
-    text = orig if "ocr" in secs else (zh or orig)
+    text = _section_block_text(blk, sec)
     img_path_str = blk.get("image_path") or ""
     has_img = bool(img_path_str and Path(img_path_str).exists())
     if not text and not has_img:
@@ -591,27 +551,17 @@ def _append_docx_block(
         img_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         img_p.add_run().add_picture(img_path_str, width=Inches(4.2))
         if not text:
-            if "ocr" in secs and "translation" in secs and zh and zh != orig:
-                zp = docx.add_paragraph()
-                _set_docx_run_serif(zp.add_run(f"【中文译文】{zh}"), size_pt=14, color=RGBColor(0x31, 0x51, 0xD8))
             return
 
     if label == "table":
         rows = _strip_html_table_to_rows(text) if "<table" in text.lower() else _parse_markdown_table_to_rows(text)
         if rows:
             _add_docx_table_from_rows(docx, rows)
-            if "ocr" in secs and "translation" in secs and zh and zh != orig:
-                zp = docx.add_paragraph()
-                _set_docx_run_serif(zp.add_run(f"【中文译文】{zh}"), size_pt=14, color=RGBColor(0x31, 0x51, 0xD8))
             return
 
     p = docx.add_paragraph()
     p.paragraph_format.line_spacing = 1.65 if reading_mode else 1.4
     p.paragraph_format.space_after = Pt(8 if reading_mode else 4)
-
-    if include_language_tags and blk.get("language_name"):
-        tag_run = p.add_run(f"[{blk['language_name']}] ")
-        _set_docx_run_serif(tag_run, size_pt=14, bold=True, color=RGBColor(0x9A, 0x34, 0x12))
 
     if label == "doc_title":
         run = p.add_run(text)
@@ -625,11 +575,6 @@ def _append_docx_block(
     else:
         run = p.add_run(text)
         _set_docx_run_serif(run, size_pt=14)
-
-    if "ocr" in secs and "translation" in secs and zh and zh != orig:
-        zp = docx.add_paragraph()
-        zp.paragraph_format.space_after = Pt(6)
-        _set_docx_run_serif(zp.add_run(f"中文译文：{zh}"), size_pt=14, color=RGBColor(0x31, 0x51, 0xD8))
 
 
 def build_pdf_export(
@@ -662,73 +607,71 @@ def build_markdown_export(
     doc: dict[str, Any],
     pages: list[dict[str, Any]],
     layout: str = "reading",
-    include_language_tags: bool = True,
+    include_language_tags: bool = False,
     sections_filter: list[str] | None = None,
     summaries: list[dict[str, Any]] | None = None,
     chats: list[dict[str, Any]] | None = None,
 ) -> bytes:
     sec_set = _normalize_sections(sections_filter)
-    lines: list[str] = [f"# {doc['filename']}", ""]
-    lines.append(f"- 排版模式：{'对照原稿排版' if layout == 'original' else '阅读习惯排版'}")
-    lines.append(f"- 总页数：{len(pages)}")
-    if include_language_tags:
-        lines.append(f"- 识别语种：{_format_lang_summary(doc)}")
-    lines.append("")
+    sec_key = next(iter(sec_set))
+    sec_title = SECTION_FILE_LABELS.get(sec_key, "导出内容")
+    lines: list[str] = [f"# {doc['filename']} · {sec_title}", ""]
 
     if "ocr" in sec_set or "translation" in sec_set:
         if layout == "original":
             for page in pages:
-                lines.append("---")
-                lines.append(f"## 第 {page['page_index'] + 1} 页")
-                lines.append("")
+                page_lines: list[str] = []
                 for blk in page.get("blocks", []):
-                    lbl = LABEL_ZH_MAP.get(blk.get("block_label", "text"), "正文")
-                    lang_str = f" · {blk['language_name']}" if (include_language_tags and blk.get("language_name")) else ""
-                    lines.append(f"**[{blk['block_order'] + 1}] {lbl}{lang_str}** `bbox={blk['bbox']}`")
-                    lines.append("")
-                    orig = _block_text(blk)
-                    zh = _block_zh(blk)
-                    txt = orig if "ocr" in sec_set else (zh or orig)
-                    lines.append(txt)
-                    if "ocr" in sec_set and "translation" in sec_set and zh and zh != orig:
-                        lines.append(f"> **中文译文**：{zh}")
-                    lines.append("")
+                    label = blk.get("block_label", "text")
+                    txt = _section_block_text(blk, sec_key)
+                    if not txt:
+                        continue
+                    if label == "doc_title":
+                        page_lines.append(f"### {txt}")
+                    elif label == "section_title":
+                        page_lines.append(f"#### {txt}")
+                    elif label == "formula":
+                        page_lines.append(f"$$\n{txt}\n$$")
+                    else:
+                        page_lines.append(txt)
+                    page_lines.append("")
+                if page_lines:
+                    lines.extend([f"## 第 {page['page_index'] + 1} 页", ""] + page_lines)
         else:
             for page in pages:
                 for blk in page.get("blocks", []):
                     label = blk.get("block_label", "text")
                     if label in ("header", "footer"):
                         continue
-                    orig = _block_text(blk)
-                    zh = _block_zh(blk)
-                    txt = orig if "ocr" in sec_set else (zh or orig)
+                    txt = _section_block_text(blk, sec_key)
                     if not txt:
                         continue
-                    lang_prefix = f"[{blk['language_name']}] " if (include_language_tags and blk.get("language_name")) else ""
                     if label == "doc_title":
-                        lines.append(f"# {lang_prefix}{txt}")
+                        lines.append(f"# {txt}")
                     elif label == "section_title":
-                        lines.append(f"## {lang_prefix}{txt}")
+                        lines.append(f"## {txt}")
                     elif label == "formula":
                         lines.append(f"$$\n{txt}\n$$")
                     else:
-                        lines.append(f"{lang_prefix}{txt}")
-                    if "ocr" in sec_set and "translation" in sec_set and zh and zh != orig:
-                        lines.append(f"> **中文译文**：{zh}")
+                        lines.append(txt)
                     lines.append("")
 
-    if "summary" in sec_set and summaries:
-        lines.extend(["---", "## AI 总结摘要", ""])
-        for s in summaries:
-            lines.extend([f"### {s['title']}", "", s["content"], ""])
+    if "summary" in sec_set:
+        lines.extend(["## AI 总结摘要", ""])
+        if summaries:
+            for s in summaries:
+                lines.extend([f"### {s['title']}", "", s["content"], ""])
+        else:
+            lines.extend(["暂无 AI 总结内容。", ""])
 
-    if "chat" in sec_set and chats:
-        lines.extend(["---", "## 智能问答记录", ""])
-        for m in chats:
-            role_lbl = "提问" if m.get("role") == "user" else "智能回答"
-            cites = m.get("citations") or []
-            cite_str = "（" + "、".join(f"第{c.get('page_number', 1)}页" for c in cites) + "）" if cites else ""
-            lines.extend([f"**{role_lbl}{cite_str}**：{m.get('content', '')}", ""])
+    if "chat" in sec_set:
+        lines.extend(["## 智能问答记录", ""])
+        if chats:
+            for m in chats:
+                role_lbl = "提问" if m.get("role") == "user" else "智能回答"
+                lines.extend([f"**{role_lbl}**：{m.get('content', '')}", ""])
+        else:
+            lines.extend(["暂无智能问答记录。", ""])
 
     return "\n".join(lines).encode("utf-8")
 
@@ -737,48 +680,46 @@ def build_txt_export(
     doc: dict[str, Any],
     pages: list[dict[str, Any]],
     layout: str = "reading",
-    include_language_tags: bool = True,
+    include_language_tags: bool = False,
     sections_filter: list[str] | None = None,
     summaries: list[dict[str, Any]] | None = None,
     chats: list[dict[str, Any]] | None = None,
 ) -> bytes:
     sec_set = _normalize_sections(sections_filter)
-    lines: list[str] = [doc["filename"]]
-    if include_language_tags:
-        lines.append(f"识别语种：{_format_lang_summary(doc)}")
-    lines.append("=" * 60)
-    lines.append("")
+    sec_key = next(iter(sec_set))
+    sec_title = SECTION_FILE_LABELS.get(sec_key, "导出内容")
+    lines: list[str] = [f"{doc['filename']} - {sec_title}", "=" * 60, ""]
 
     if "ocr" in sec_set or "translation" in sec_set:
         for page in pages:
-            if layout == "original":
-                lines.append(f"【第 {page['page_index'] + 1} 页】")
+            page_lines: list[str] = []
             for blk in page.get("blocks", []):
                 if layout == "reading" and blk.get("block_label") in ("header", "footer"):
                     continue
-                orig = re.sub(r"<[^>]+>", " ", _block_text(blk)).strip()
-                zh = re.sub(r"<[^>]+>", " ", _block_zh(blk)).strip()
-                txt = orig if "ocr" in sec_set else (zh or orig)
-                if not txt:
-                    continue
-                if include_language_tags and blk.get("language_name"):
-                    lines.append(f"[{blk['language_name']}] {txt}")
-                else:
-                    lines.append(txt)
-                if "ocr" in sec_set and "translation" in sec_set and zh and zh != orig:
-                    lines.append(f"中文译文：{zh}")
-                lines.append("")
+                txt = re.sub(r"<[^>]+>", " ", _section_block_text(blk, sec_key)).strip()
+                if txt:
+                    page_lines.extend([txt, ""])
+            if page_lines:
+                if layout == "original":
+                    lines.append(f"【第 {page['page_index'] + 1} 页】")
+                lines.extend(page_lines)
 
-    if "summary" in sec_set and summaries:
-        lines.extend(["=" * 60, "AI 总结摘要", ""])
-        for s in summaries:
-            lines.extend([f"【{s['title']}】", s["content"], ""])
+    if "summary" in sec_set:
+        lines.extend(["AI 总结摘要", ""])
+        if summaries:
+            for s in summaries:
+                lines.extend([f"【{s['title']}】", s["content"], ""])
+        else:
+            lines.extend(["暂无 AI 总结内容。", ""])
 
-    if "chat" in sec_set and chats:
-        lines.extend(["=" * 60, "智能问答记录", ""])
-        for m in chats:
-            role_lbl = "问" if m.get("role") == "user" else "答"
-            lines.extend([f"{role_lbl}：{m.get('content', '')}", ""])
+    if "chat" in sec_set:
+        lines.extend(["智能问答记录", ""])
+        if chats:
+            for m in chats:
+                role_lbl = "问" if m.get("role") == "user" else "答"
+                lines.extend([f"{role_lbl}：{m.get('content', '')}", ""])
+        else:
+            lines.extend(["暂无智能问答记录。", ""])
 
     return "\n".join(lines).encode("utf-8")
 
@@ -786,58 +727,48 @@ def build_txt_export(
 def build_json_export(
     doc: dict[str, Any],
     pages: list[dict[str, Any]],
-    layout: str = "original",
+    layout: str = "reading",
     sections_filter: list[str] | None = None,
     summaries: list[dict[str, Any]] | None = None,
     chats: list[dict[str, Any]] | None = None,
 ) -> bytes:
     sec_set = _normalize_sections(sections_filter)
+    sec_key = next(iter(sec_set))
     payload: dict[str, Any] = {
         "document": {
             "id": doc["id"],
             "filename": doc["filename"],
-            "layout_mode": layout,
-            "detected_quality": doc["detected_quality"],
-            "primary_language": doc["primary_language"],
-            "country": doc.get("country", ""),
-            "languages": doc["languages"],
             "page_count": doc["page_count"],
-            "metrics": doc["metrics"],
         },
-        "sections": sorted(sec_set),
+        "section": sec_key,
     }
-    if "ocr" in sec_set or "translation" in sec_set:
+    if sec_key in ("ocr", "translation"):
+        field_name = "content" if sec_key == "ocr" else "translated_content"
         payload["pages"] = [
             {
                 "page_index": p["page_index"],
-                "width": p["width"],
-                "height": p["height"],
-                "detected_quality": p["detected_quality"],
-                "preprocess_ops": p["preprocess_ops"],
-                "primary_language": p["primary_language"],
-                "languages": p["languages"],
                 "blocks": [
                     {
                         "block_order": b["block_order"],
                         "block_label": b["block_label"],
-                        "bbox": b["bbox"],
-                        "polygon": b["polygon"],
-                        **({"content": _block_text(b)} if "ocr" in sec_set else {}),
-                        **({"translated_content": _block_zh(b)} if "translation" in sec_set else {}),
-                        "language_code": b["language_code"],
-                        "language_name": b["language_name"],
-                        "language_native": b["language_native"],
-                        "confidence": b["confidence"],
+                        field_name: _section_block_text(b, sec_key),
                     }
                     for b in p.get("blocks", [])
+                    if _section_block_text(b, sec_key)
                 ],
             }
             for p in pages
         ]
-    if "summary" in sec_set:
-        payload["summaries"] = summaries or []
-    if "chat" in sec_set:
-        payload["chat_history"] = chats or []
+    elif sec_key == "summary":
+        payload["summaries"] = [
+            {"scope": s.get("scope"), "title": s.get("title"), "content": s.get("content")}
+            for s in (summaries or [])
+        ]
+    elif sec_key == "chat":
+        payload["chat_history"] = [
+            {"role": m.get("role"), "content": m.get("content"), "created_at": m.get("created_at")}
+            for m in (chats or [])
+        ]
     return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
 
 
@@ -851,55 +782,49 @@ MIME_MAP = {
 }
 
 
-def export_document(
-    doc_id: str,
-    fmt: str = "docx",
-    layout: str = "reading",
-    sections: list[str] | None = None,
-    include_language_tags: bool = True,
-    include_original_images: bool = True,
+def _render_single_section(
+    doc: dict[str, Any],
+    pages: list[dict[str, Any]],
+    summaries: list[dict[str, Any]],
+    chats: list[dict[str, Any]],
+    section: str,
+    fmt: str,
+    layout: str,
 ) -> tuple[bytes, str, str]:
-    doc = db.get_document(doc_id)
-    if not doc:
-        raise ValueError("文档不存在")
-    sec_set = _normalize_sections(sections)
-    pages = db.get_document_pages_with_blocks(doc_id)
-    summaries = db.list_summaries(doc_id) if "summary" in sec_set else []
-    chats = db.list_chat_messages(doc_id) if "chat" in sec_set else []
-
     stem = Path(doc["filename"]).stem
-    layout_suffix = "对照原稿" if layout == "original" else "阅读排版"
-    out_filename = f"{stem}_{layout_suffix}.{fmt}"
+    sec_label = SECTION_FILE_LABELS[section]
+    out_filename = f"{stem}_{sec_label}.{fmt}"
+    sec_list = [section]
 
     if fmt == "docx":
         data = build_docx_export(
-            doc, pages, layout, include_language_tags, include_original_images,
-            sections_filter=list(sec_set), summaries=summaries, chats=chats,
+            doc, pages, layout, False, False,
+            sections_filter=sec_list, summaries=summaries, chats=chats,
         )
     elif fmt == "pdf":
         data = build_pdf_export(
-            doc, pages, layout, include_language_tags, include_original_images,
-            sections_filter=list(sec_set), summaries=summaries, chats=chats,
+            doc, pages, layout, False, False,
+            sections_filter=sec_list, summaries=summaries, chats=chats,
         )
     elif fmt == "html":
         data = build_html_export(
-            doc, pages, layout, include_language_tags, include_original_images,
-            for_pdf=False, sections_filter=list(sec_set), summaries=summaries, chats=chats,
+            doc, pages, layout, False, False,
+            for_pdf=False, sections_filter=sec_list, summaries=summaries, chats=chats,
         ).encode("utf-8")
     elif fmt == "md":
         data = build_markdown_export(
-            doc, pages, layout, include_language_tags,
-            sections_filter=list(sec_set), summaries=summaries, chats=chats,
+            doc, pages, layout, False,
+            sections_filter=sec_list, summaries=summaries, chats=chats,
         )
     elif fmt == "txt":
         data = build_txt_export(
-            doc, pages, layout, include_language_tags,
-            sections_filter=list(sec_set), summaries=summaries, chats=chats,
+            doc, pages, layout, False,
+            sections_filter=sec_list, summaries=summaries, chats=chats,
         )
     elif fmt == "json":
         data = build_json_export(
             doc, pages, layout,
-            sections_filter=list(sec_set), summaries=summaries, chats=chats,
+            sections_filter=sec_list, summaries=summaries, chats=chats,
         )
     else:
         raise ValueError(f"不支持的导出格式: {fmt}")
@@ -907,36 +832,88 @@ def export_document(
     return data, out_filename, MIME_MAP[fmt]
 
 
+def export_document_files(
+    doc_id: str,
+    fmt: str = "docx",
+    layout: str = "reading",
+    sections: list[str] | None = None,
+) -> tuple[dict[str, Any], list[tuple[str, bytes, str]]]:
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise ValueError("文档不存在")
+    ordered = _ordered_sections(sections)
+    pages = db.get_document_pages_with_blocks(doc_id)
+    summaries = db.list_summaries(doc_id) if "summary" in ordered else []
+    chats = db.list_chat_messages(doc_id) if "chat" in ordered else []
+
+    files: list[tuple[str, bytes, str]] = []
+    for sec in ordered:
+        data, out_filename, mime = _render_single_section(doc, pages, summaries, chats, sec, fmt, layout)
+        files.append((out_filename, data, mime))
+    return doc, files
+
+
+def export_document(
+    doc_id: str,
+    fmt: str = "docx",
+    layout: str = "reading",
+    sections: list[str] | None = None,
+    include_language_tags: bool = False,
+    include_original_images: bool = False,
+) -> tuple[bytes, str, str]:
+    doc, files = export_document_files(doc_id=doc_id, fmt=fmt, layout=layout, sections=sections)
+    if len(files) == 1:
+        filename, data, mime = files[0]
+        return data, filename, mime
+
+    stem = Path(doc["filename"]).stem
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for filename, data, _ in files:
+            zf.writestr(filename, data)
+    return buf.getvalue(), f"{stem}_分项导出_{fmt}.zip", "application/zip"
+
+
 def export_batch_zip(
     document_ids: list[str],
     fmt: str = "docx",
     layout: str = "reading",
     sections: list[str] | None = None,
-    include_language_tags: bool = True,
-    include_original_images: bool = True,
+    include_language_tags: bool = False,
+    include_original_images: bool = False,
 ) -> tuple[bytes, str]:
     buf = io.BytesIO()
+    used_dirs: set[str] = set()
     used_names: set[str] = set()
+    multi_doc = len(document_ids) > 1
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for doc_id in document_ids:
             try:
-                data, filename, _ = export_document(
+                doc, files = export_document_files(
                     doc_id=doc_id,
                     fmt=fmt,
                     layout=layout,
                     sections=sections,
-                    include_language_tags=include_language_tags,
-                    include_original_images=include_original_images,
                 )
             except Exception:
                 continue
-            final_name = filename
-            idx = 1
-            while final_name in used_names:
-                p = Path(filename)
-                final_name = f"{p.stem}_{idx}{p.suffix}"
-                idx += 1
-            used_names.add(final_name)
-            zf.writestr(final_name, data)
-    layout_suffix = "对照原稿" if layout == "original" else "阅读排版"
-    return buf.getvalue(), f"批量导出_{layout_suffix}_{fmt}.zip"
+            folder = ""
+            if multi_doc:
+                base_dir = Path(doc["filename"]).stem or doc_id[:8]
+                folder = base_dir
+                idx = 1
+                while folder in used_dirs:
+                    folder = f"{base_dir}_{idx}"
+                    idx += 1
+                used_dirs.add(folder)
+            for filename, data, _ in files:
+                arc_name = f"{folder}/{filename}" if folder else filename
+                idx = 1
+                while arc_name in used_names:
+                    p = Path(filename)
+                    candidate = f"{p.stem}_{idx}{p.suffix}"
+                    arc_name = f"{folder}/{candidate}" if folder else candidate
+                    idx += 1
+                used_names.add(arc_name)
+                zf.writestr(arc_name, data)
+    return buf.getvalue(), f"批量导出_{fmt}.zip"

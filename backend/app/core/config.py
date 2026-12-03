@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     llm_keep_alive: str = "2m"
     vram_idle_release_seconds: int = 180
     auto_translate_zh: bool = True
-    translate_workers: int = 6
+    translate_workers: int = 12
 
     # Rendering settings
     pdf_render_dpi: int = 200

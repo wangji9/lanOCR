@@ -37,7 +37,7 @@ class PaddleAIService:
         self._local_models_cache: tuple[float, list[str]] = (0.0, [])
         self._last_used = time.monotonic()
         self._translate_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=max(6, settings.translate_workers),
+            max_workers=max(16, settings.translate_workers * 2),
             thread_name_prefix="lanocr-trans",
         )
         # Dedicated executor for parallel page/section summaries alongside OCR & translation
@@ -47,12 +47,12 @@ class PaddleAIService:
         )
         # Dedicated coordinator pool for parallel per-page translation tasks
         self._page_trans_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=max(6, settings.translate_workers),
+            max_workers=max(12, settings.translate_workers),
             thread_name_prefix="lanocr-pagetrans",
         )
         self._http_client = httpx.Client(
             timeout=120.0,
-            limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=32),
         )
 
     def touch(self) -> None:
@@ -561,7 +561,7 @@ class PaddleAIService:
         try:
             if pending_pages:
                 runtime = self.resolve_runtime_llm("translate")
-                max_workers = 10 if not runtime["is_local"] else max(6, settings.translate_workers)
+                max_workers = 16 if not runtime["is_local"] else max(12, settings.translate_workers)
                 workers = max(1, min(len(pending_pages), max_workers))
                 prog_lock = threading.Lock()
                 failed_pages = 0

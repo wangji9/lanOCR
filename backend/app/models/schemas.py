@@ -121,8 +121,8 @@ class BatchExportRequest(BaseModel):
     format: ExportFormat = "docx"
     layout: ExportLayout = "reading"
     sections: list[ExportSection] = Field(default_factory=lambda: ["ocr", "translation", "summary", "chat"])
-    include_language_tags: bool = True
-    include_original_images: bool = True
+    include_language_tags: bool = False
+    include_original_images: bool = False
 
 
 class SearchHit(BaseModel):

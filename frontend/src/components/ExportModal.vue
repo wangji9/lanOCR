@@ -10,7 +10,7 @@
 
       <div class="modal-body">
         <div class="field-group">
-          <h3>包含内容板块</h3>
+          <h3>选择导出内容（每项各自生成独立文件）</h3>
           <div class="sec-grid">
             <label
               v-for="s in sectionOptions"
@@ -18,8 +18,19 @@
               class="sec-card"
               :class="{ on: sections.includes(s.value) }"
             >
-              <input v-model="sections" type="checkbox" :value="s.value" />
-              <span>{{ s.label }}</span>
+              <span class="sec-left">
+                <input v-model="sections" type="checkbox" :value="s.value" />
+                <span>{{ s.label }}</span>
+              </span>
+              <button
+                v-if="store.exportTargetIds.length === 1"
+                type="button"
+                class="quick-dl"
+                title="单独直接导出该项"
+                @click.prevent.stop="quickExportSingle(s.value)"
+              >
+                直接导出
+              </button>
             </label>
           </div>
         </div>
@@ -30,20 +41,20 @@
             <button
               type="button"
               class="choice-card"
-              :class="{ on: layout === 'original' }"
-              @click="layout = 'original'"
-            >
-              <span class="choice-title">对照原稿排版</span>
-              <span class="choice-sub">保留原页区块与对照图</span>
-            </button>
-            <button
-              type="button"
-              class="choice-card"
               :class="{ on: layout === 'reading' }"
               @click="layout = 'reading'"
             >
               <span class="choice-title">阅读习惯排版</span>
-              <span class="choice-sub">流式衬线编排与规范标题</span>
+              <span class="choice-sub">朴素衬线流式正文编排</span>
+            </button>
+            <button
+              type="button"
+              class="choice-card"
+              :class="{ on: layout === 'original' }"
+              @click="layout = 'original'"
+            >
+              <span class="choice-title">分页结构排版</span>
+              <span class="choice-sub">按原文档页码分页输出</span>
             </button>
           </div>
         </div>
@@ -64,15 +75,12 @@
           </div>
         </div>
 
-        <div class="checks-row">
-          <label class="toggle">
-            <input v-model="includeLanguageTags" type="checkbox" />
-            <span>标注识别语种</span>
-          </label>
-          <label v-if="layout === 'original'" class="toggle">
-            <input v-model="includeOriginalImages" type="checkbox" />
-            <span>嵌入原稿对照图</span>
-          </label>
+        <div class="export-hint">
+          {{
+            store.exportTargetIds.length === 1 && sections.length === 1
+              ? '单项目直接导出：将直接下载 1 个独立文件（不打包 ZIP）'
+              : '多项独立打包导出：将为每个文档的每一项内容分别生成独立文件，打包为 ZIP 压缩包下载'
+          }}
         </div>
 
         <div v-if="error" class="err-msg">{{ error }}</div>
@@ -81,7 +89,13 @@
       <div class="modal-foot">
         <button class="btn" @click="close">取消</button>
         <button class="btn btn-primary" :disabled="downloading || !sections.length" @click="confirm">
-          {{ downloading ? '生成中...' : '保存至本地' }}
+          {{
+            downloading
+              ? '生成中...'
+              : store.exportTargetIds.length === 1 && sections.length === 1
+                ? '直接导出文件'
+                : '打包 ZIP 导出'
+          }}
         </button>
       </div>
     </div>
@@ -108,8 +122,6 @@ watch(
     }
   }
 )
-const includeLanguageTags = ref(true)
-const includeOriginalImages = ref(true)
 const downloading = ref(false)
 const error = ref('')
 
@@ -134,6 +146,23 @@ function close() {
   error.value = ''
 }
 
+function triggerDirectDownload(docId: string, secList: ExportSection[]) {
+  const url = ocrApi.getDocumentExportUrl(docId, format.value, layout.value, secList, false, false)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = ''
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
+function quickExportSingle(sec: ExportSection) {
+  const ids = store.exportTargetIds
+  if (ids.length !== 1) return
+  triggerDirectDownload(ids[0], [sec])
+  close()
+}
+
 async function confirm() {
   const ids = store.exportTargetIds
   if (!ids.length || !sections.value.length) return
@@ -142,20 +171,7 @@ async function confirm() {
 
   try {
     if (ids.length === 1) {
-      const url = ocrApi.getDocumentExportUrl(
-        ids[0],
-        format.value,
-        layout.value,
-        sections.value,
-        includeLanguageTags.value,
-        includeOriginalImages.value
-      )
-      const a = document.createElement('a')
-      a.href = url
-      a.download = ''
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
+      triggerDirectDownload(ids[0], sections.value)
       close()
     } else {
       const blob = await ocrApi.exportBatchZip({
@@ -163,13 +179,13 @@ async function confirm() {
         format: format.value,
         layout: layout.value,
         sections: sections.value,
-        include_language_tags: includeLanguageTags.value,
-        include_original_images: includeOriginalImages.value,
+        include_language_tags: false,
+        include_original_images: false,
       })
       const blobUrl = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = blobUrl
-      a.download = `批量导出_${layout.value === 'original' ? '对照原稿' : '阅读排版'}_${format.value}.zip`
+      a.download = `批量导出_${format.value}.zip`
       document.body.appendChild(a)
       a.click()
       a.remove()
@@ -237,12 +253,31 @@ async function confirm() {
 .sec-card {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid var(--c-border-strong);
   background: var(--c-panel);
   cursor: pointer;
+}
+.sec-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.quick-dl {
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--c-accent-line);
+  background: var(--c-panel);
+  color: var(--c-accent);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.quick-dl:hover {
+  background: var(--c-accent);
+  color: #fff;
 }
 .sec-card.on {
   border-color: var(--c-accent);
@@ -289,20 +324,12 @@ async function confirm() {
   gap: 10px;
 }
 
-.checks-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 20px;
-}
-.toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-}
-.toggle input {
-  width: 18px;
-  height: 18px;
+.export-hint {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  color: var(--c-text-2);
 }
 
 .err-msg {

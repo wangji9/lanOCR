@@ -12,7 +12,7 @@
           class="btn export-zh-btn"
           title="导出译文或双语对照文档"
           :disabled="!doc || doc.status !== 'completed'"
-          @click="doc && store.openExport([doc.id], ['translation', 'ocr'])"
+          @click="doc && store.openExport([doc.id], ['translation'])"
         >
           <Icon name="download" :size="16" />
           导出译文
