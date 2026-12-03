@@ -366,14 +366,35 @@ export const useOcrStore = defineStore('ocr', () => {
     if (window.innerWidth < 1100) sidebarOpen.value = false
   }
 
-  async function uploadFiles(files: File[], country = '') {
+  async function uploadFiles(files: File[], country = '', category = '默认文档集') {
     if (!files.length) return
     uploading.value = true
     try {
-      const batch = await ocrApi.uploadDocuments(files, preprocessMode.value, '默认文档集', country)
+      // Chunk large folder uploads (max 10 files or 120MB per request) to stay smooth over LAN
+      const chunks: File[][] = []
+      let cur: File[] = []
+      let curBytes = 0
+      for (const f of files) {
+        if (cur.length && (cur.length >= 10 || curBytes + f.size > 120 * 1024 * 1024)) {
+          chunks.push(cur)
+          cur = []
+          curBytes = 0
+        }
+        cur.push(f)
+        curBytes += f.size
+      }
+      if (cur.length) chunks.push(cur)
+
+      let firstDocId = ''
+      for (const part of chunks) {
+        const batch = await ocrApi.uploadDocuments(part, preprocessMode.value, category || '默认文档集', country)
+        if (!firstDocId && batch.documents?.length) {
+          firstDocId = batch.documents[0].id
+        }
+      }
       await loadDocuments()
-      if (batch.documents?.length) {
-        await openDocument(batch.documents[0].id)
+      if (firstDocId) {
+        await openDocument(firstDocId)
       }
     } catch (err: any) {
       showError(err?.message || '上传失败')

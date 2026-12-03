@@ -19,16 +19,27 @@
           hidden
           @change="onFileChange"
         />
+        <input
+          ref="folderInputRef"
+          type="file"
+          webkitdirectory
+          directory
+          multiple
+          hidden
+          @change="onFolderChange"
+        />
 
         <div class="upload-icon">
           <Icon name="upload" :size="28" />
         </div>
 
         <div class="drop-title">
-          {{ store.uploading ? '正在上传并分发解析...' : '点击或拖拽文档至此开始解析' }}
+          {{ store.uploading ? '正在上传并分发解析...' : '点击或拖拽文档 / 文件夹至此开始解析' }}
         </div>
 
-        <div class="format-line">支持 PDF · 图片 · Word 多语种混排</div>
+        <div class="format-line">支持 PDF · 图片 · Word，支持递归导入多层子文件夹并自动过滤非文档文件</div>
+
+        <div v-if="importNotice" class="import-notice">{{ importNotice }}</div>
 
         <div class="controls-row" @click.stop>
           <select v-model="store.preprocessMode" class="select" aria-label="预处理模式">
@@ -42,6 +53,10 @@
           <button class="btn btn-primary" :disabled="store.uploading" @click="pickFiles">
             <Icon name="plus" :size="18" />
             选择多份文档
+          </button>
+          <button class="btn" :disabled="store.uploading" @click="pickFolder">
+            <Icon name="folder" :size="18" />
+            选择文件夹
           </button>
         </div>
       </div>
@@ -99,7 +114,11 @@ import { STATUS_ZH } from '@/types/ocr'
 
 const store = useOcrStore()
 const inputRef = ref<HTMLInputElement | null>(null)
+const folderInputRef = ref<HTMLInputElement | null>(null)
 const dragging = ref(false)
+const importNotice = ref('')
+
+const SUPPORTED_EXTS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff', '.docx', '.doc'])
 
 const recentDocs = computed(() => store.documents.slice(0, 9))
 
@@ -107,18 +126,104 @@ function pickFiles() {
   inputRef.value?.click()
 }
 
+function pickFolder() {
+  folderInputRef.value?.click()
+}
+
+function isSupportedDoc(file: File): boolean {
+  const name = (file.name || '').trim()
+  if (!name || name.startsWith('.') || name.startsWith('~$')) return false
+  const dot = name.lastIndexOf('.')
+  if (dot < 0) return false
+  return SUPPORTED_EXTS.has(name.slice(dot).toLowerCase())
+}
+
+async function handleCollectedFiles(allFiles: File[], folderLabel = '') {
+  const valid = allFiles.filter(isSupportedDoc)
+  const skipped = allFiles.length - valid.length
+  if (!valid.length) {
+    importNotice.value = ''
+    store.showError('所选文件夹中未发现可解析的文档文件（仅支持 PDF / Word / 图片）')
+    return
+  }
+  importNotice.value =
+    skipped > 0
+      ? `已提取 ${valid.length} 份文档，自动忽略 ${skipped} 个非文档文件`
+      : `已提取 ${valid.length} 份文档准备解析`
+  const category = folderLabel || '默认文档集'
+  await store.uploadFiles(valid, '', category)
+}
+
 function onFileChange(ev: Event) {
   const target = ev.target as HTMLInputElement
   if (target.files?.length) {
-    store.uploadFiles(Array.from(target.files))
+    handleCollectedFiles(Array.from(target.files))
   }
   target.value = ''
 }
 
-function onDrop(ev: DragEvent) {
+function onFolderChange(ev: Event) {
+  const target = ev.target as HTMLInputElement
+  if (target.files?.length) {
+    const raw = Array.from(target.files)
+    const rel = (raw[0] as File & { webkitRelativePath?: string }).webkitRelativePath || ''
+    const rootFolder = rel.includes('/') ? rel.split('/')[0] : '文件夹导入'
+    handleCollectedFiles(raw, rootFolder)
+  }
+  target.value = ''
+}
+
+async function collectEntryFiles(entry: any, prefix = ''): Promise<File[]> {
+  if (!entry) return []
+  if (entry.isFile) {
+    return new Promise((resolve) => {
+      entry.file(
+        (file: File) => {
+          const relPath = prefix ? `${prefix}/${file.name}` : file.name
+          try {
+            Object.defineProperty(file, 'webkitRelativePath', { value: relPath, configurable: true })
+          } catch {
+            // ignore readonly fallback
+          }
+          resolve([file])
+        },
+        () => resolve([])
+      )
+    })
+  }
+  if (entry.isDirectory) {
+    const reader = entry.createReader()
+    const subEntries: any[] = []
+    const readBatch = (): Promise<any[]> =>
+      new Promise((resolve) => reader.readEntries(resolve, () => resolve([])))
+    while (true) {
+      const batch = await readBatch()
+      if (!batch.length) break
+      subEntries.push(...batch)
+    }
+    const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name
+    const nested = await Promise.all(subEntries.map((sub) => collectEntryFiles(sub, nextPrefix)))
+    return nested.flat()
+  }
+  return []
+}
+
+async function onDrop(ev: DragEvent) {
   dragging.value = false
+  const items = ev.dataTransfer?.items
+  if (items?.length && typeof items[0]?.webkitGetAsEntry === 'function') {
+    const entries = Array.from(items)
+      .map((it) => it.webkitGetAsEntry())
+      .filter(Boolean)
+    const dirEntry = entries.find((en: any) => en?.isDirectory)
+    const collected = (await Promise.all(entries.map((en) => collectEntryFiles(en)))).flat()
+    if (collected.length) {
+      await handleCollectedFiles(collected, dirEntry ? String(dirEntry.name || '文件夹导入') : '')
+      return
+    }
+  }
   if (ev.dataTransfer?.files?.length) {
-    store.uploadFiles(Array.from(ev.dataTransfer.files))
+    await handleCollectedFiles(Array.from(ev.dataTransfer.files))
   }
 }
 </script>
@@ -205,6 +310,15 @@ function onDrop(ev: DragEvent) {
 .format-line {
   color: var(--c-text-2);
   text-align: center;
+}
+
+.import-notice {
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--c-accent-soft);
+  border: 1px solid var(--c-accent-line);
+  color: var(--c-accent);
+  font-weight: 600;
 }
 
 .controls-row {
