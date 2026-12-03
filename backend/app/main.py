@@ -21,6 +21,7 @@ install_log_buffer()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    install_log_buffer()
     settings.ensure_dirs()
     task_manager.start()
     yield

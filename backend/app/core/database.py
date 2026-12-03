@@ -275,6 +275,7 @@ class Database:
         category: str,
         preprocess_mode: str,
         country: str = "",
+        notes: str = "",
     ) -> dict[str, Any]:
         now = utc_now()
         with self.connect() as conn:
@@ -282,8 +283,8 @@ class Database:
                 """
                 INSERT INTO documents (
                     id, batch_id, filename, file_ext, file_size, source_path,
-                    category, country, preprocess_mode, status, stage, progress, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '排队中', 0.0, ?, ?)
+                    category, country, notes, preprocess_mode, status, stage, progress, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '排队中', 0.0, ?, ?)
                 """,
                 (
                     doc_id,
@@ -294,6 +295,7 @@ class Database:
                     source_path,
                     category,
                     country,
+                    notes,
                     preprocess_mode,
                     now,
                     now,
