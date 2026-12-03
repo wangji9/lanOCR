@@ -249,12 +249,10 @@ function formatLangTag(blk: BlockItem): string {
 function originalBlockStyle(blk: BlockItem) {
   if (!page.value || !page.value.width) return {}
   const x1 = blk.bbox?.[0] || 0
-  const x2 = blk.bbox?.[2] || page.value.width
-  const leftPct = Math.max(0, Math.min(35, (x1 / page.value.width) * 100))
-  const widthPct = Math.max(55, Math.min(100 - leftPct, ((x2 - x1) / page.value.width) * 100 + 8))
+  const leftPct = Math.max(0, Math.min(18, (x1 / page.value.width) * 50))
   return {
     marginLeft: `${leftPct.toFixed(1)}%`,
-    width: `${widthPct.toFixed(1)}%`,
+    width: `${(100 - leftPct).toFixed(1)}%`,
   }
 }
 
@@ -402,6 +400,14 @@ async function copyPageText() {
 .spatial-card {
   border-left: 4px solid var(--accent-indigo);
   background: rgba(255, 255, 255, 0.55);
+  overflow: hidden;
+}
+
+.spatial-card :deep(.badge),
+.reading-lang-row :deep(.badge) {
+  white-space: normal;
+  word-break: break-word;
+  max-width: 100%;
 }
 
 .theme-ink .spatial-card {

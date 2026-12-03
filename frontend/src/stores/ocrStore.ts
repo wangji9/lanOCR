@@ -28,7 +28,7 @@ export const useOcrStore = defineStore('ocr', () => {
   const languageFilter = ref('')
 
   // Viewer states
-  const imageKind = ref<'original' | 'preprocessed'>('original')
+  const imageKind = ref<'original' | 'preprocessed'>('preprocessed')
   const showOverlays = ref(true)
   const resultViewMode = ref<ResultViewMode>('reading')
   const typography = ref<TypographyConfig>({

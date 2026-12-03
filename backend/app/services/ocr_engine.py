@@ -273,6 +273,8 @@ class PaddleOCRVLEngine:
             )
 
         blocks.sort(key=lambda b: b.block_order)
+        for seq_idx, blk in enumerate(blocks):
+            blk.block_order = seq_idx
         if not md_text:
             md_text = self._assemble_markdown(blocks)
 
