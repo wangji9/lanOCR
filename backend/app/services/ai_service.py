@@ -913,12 +913,31 @@ class PaddleAIService:
         resolved_ids = [d["id"] for d in docs]
         db.add_rag_message(str(uuid.uuid4()), "user", q, scope_mode, resolved_ids, [], "")
 
+        from app.services.language_detector import get_language_meta
+
         tokens = [t.lower() for t in re.findall(r"[\u4e00-\u9fff]+|[a-zA-Z0-9\u1780-\u17ff]{2,}", q)]
         bigrams: list[str] = []
+        cjk_chars: list[str] = []
+        stop_cjk = set("的了是在有和与及或中里上下面些个这那什么哪些谁怎么如何请问能可以依据文档内容")
         for t in tokens:
-            if re.match(r"^[\u4e00-\u9fff]{3,}$", t):
-                bigrams.extend(t[i : i + 2] for i in range(len(t) - 1))
-        search_terms = list(dict.fromkeys(tokens + bigrams))
+            if re.match(r"^[\u4e00-\u9fff]+$", t):
+                if len(t) >= 2:
+                    bigrams.extend(t[i : i + 2] for i in range(len(t) - 1))
+                cjk_chars.extend(ch for ch in t if ch not in stop_cjk)
+        strong_terms = list(dict.fromkeys(tokens + bigrams))
+        weak_chars = list(dict.fromkeys(cjk_chars))
+
+        # Precompute rich doc metadata string (filename + country + language name)
+        doc_meta_text: dict[str, str] = {}
+        doc_catalog_lines: list[str] = []
+        for idx_d, d in enumerate(docs, 1):
+            lm = get_language_meta(d.get("primary_language") or "")
+            lang_label = lm.get("name", "") if d.get("primary_language") else ""
+            meta_s = " / ".join(x for x in [lang_label, d.get("country", "")] if x)
+            doc_meta_text[d["id"]] = f"{d.get('filename', '')} {meta_s}".lower()
+            doc_catalog_lines.append(
+                f"{idx_d}. 《{d['filename']}》" + (f"（{meta_s}，{d.get('page_count', 0)}页）" if meta_s else f"（{d.get('page_count', 0)}页）")
+            )
 
         scored: list[tuple[int, dict[str, Any]]] = []
         for b in blocks:
@@ -928,10 +947,12 @@ class PaddleAIService:
                 continue
             d_meta = doc_map.get(b["document_id"], {})
             fname = d_meta.get("filename", "")
-            hay = f"{fname}\n{orig}\n{zh}".lower()
-            score = sum(hay.count(term) for term in search_terms)
-            if fname and any(term in fname.lower() for term in tokens):
-                score += 3
+            meta_str = doc_meta_text.get(b["document_id"], "")
+            hay = f"{meta_str}\n{orig}\n{zh}".lower()
+            score = sum(hay.count(term) * 4 for term in strong_terms)
+            score += sum(hay.count(ch) for ch in weak_chars)
+            if any(term in meta_str for term in strong_terms):
+                score += 6
             scored.append(
                 (
                     score,
@@ -947,14 +968,16 @@ class PaddleAIService:
             )
 
         scored.sort(key=lambda x: x[0], reverse=True)
-        # Keep diversity across matching documents (max 3 chunks per doc, up to 12 chunks total)
+        has_positive = bool(scored and scored[0][0] > 0)
         picked: list[dict[str, Any]] = []
         per_doc_cnt: dict[str, int] = {}
         for sc, item in scored:
-            if sc <= 0 and len(picked) >= 6:
+            if has_positive and sc <= 0:
+                break
+            if not has_positive and len(picked) >= 6:
                 break
             did = item["document_id"]
-            if per_doc_cnt.get(did, 0) >= 3:
+            if per_doc_cnt.get(did, 0) >= 2:
                 continue
             picked.append(item)
             per_doc_cnt[did] = per_doc_cnt.get(did, 0) + 1
@@ -984,14 +1007,11 @@ class PaddleAIService:
                     }
                 )
 
-        doc_list_str = "、".join(f"《{d['filename']}》" for d in docs[:10])
-        if len(docs) > 10:
-            doc_list_str += f" 等共 {len(docs)} 份文档"
-
+        catalog_str = "\n".join(doc_catalog_lines[:20])
         prompt = (
-            f"当前检索范围：{doc_list_str}。\n"
-            "请严格基于以下检索命中的个人图书馆文档片段用简体中文回答用户问题。"
-            "在回答中明确标明依据来源（如 [《文件名》 第 N 页]），不得编造未出现在片段中的事实；若检索内容不足以回答，请如实说明。\n\n"
+            f"当前检索范围内的馆藏文档：\n{catalog_str}\n\n"
+            "请严格基于上述文档元数据及以下检索命中的文档片段用简体中文回答用户问题。"
+            "回答中请明确标注依据来源（如 [《文件名》 第 N 页]），不得编造未出现在片段中的事实。\n\n"
             + "\n\n".join(context_lines)
             + f"\n\n用户问题：{q}"
         )
