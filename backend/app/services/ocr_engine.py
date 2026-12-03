@@ -129,6 +129,7 @@ class PaddleOCRVLEngine:
 
     def __init__(self) -> None:
         self._init_lock = threading.Lock()
+        self._predict_lock = threading.Lock()
         self._pipeline: Any = None
         self._pipeline_error: str | None = None
         self._thread_local = threading.local()
@@ -209,7 +210,8 @@ class PaddleOCRVLEngine:
     def _parse_with_paddle_pipeline(
         self, pipeline: Any, image_path: str, page_index: int, width: int, height: int
     ) -> ParsedPage:
-        outputs = list(pipeline.predict(image_path))
+        with self._predict_lock:
+            outputs = list(pipeline.predict(image_path))
         if not outputs:
             return ParsedPage(page_index=page_index, width=width, height=height, markdown_content="")
 

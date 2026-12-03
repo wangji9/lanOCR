@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     vl_rec_server_url: str = "http://paddleocr-vl-vllm:8118/v1"
     vl_rec_api_model_name: str = "PaddleOCR-VL-1.8-0.9B"
     vl_rec_api_key: str = "EMPTY"
-    use_layout_deform: bool = True
+    use_layout_deform: bool = False
     use_chart_recognition: bool = False
     use_seal_recognition: bool = True
     use_doc_orientation_classify: bool = False

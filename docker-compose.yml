@@ -56,8 +56,11 @@ services:
       - VL_REC_BACKEND=vllm-server
       - VL_REC_SERVER_URL=http://paddleocr-vl-vllm:8118/v1
       - VL_REC_API_MODEL_NAME=PaddleOCR-VL-1.8-0.9B
-      - USE_LAYOUT_DEFORM=true
+      - USE_LAYOUT_DEFORM=false
       - USE_SEAL_RECOGNITION=true
+      - OMP_NUM_THREADS=4
+      - MKL_NUM_THREADS=4
+      - FLAGS_use_mkldnn=0
       - PADDLE_PDX_MODEL_SOURCE=bos
       - PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
       - HOME=/cache
