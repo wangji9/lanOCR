@@ -575,6 +575,7 @@ async function copyAll() {
 
 <style scoped>
 .result-pane {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -590,7 +591,7 @@ async function copyAll() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   padding: 0 10px;
   background: var(--c-panel);
   border-bottom: 1px solid var(--c-border);
@@ -598,7 +599,8 @@ async function copyAll() {
 }
 
 .pane-bar .pill-tabs {
-  flex: 1;
+  display: flex;
+  flex: 1 1 0;
   min-width: 0;
   flex-wrap: nowrap;
   gap: 2px;
@@ -611,6 +613,7 @@ async function copyAll() {
 .pane-bar .pill-tabs button {
   flex-shrink: 0;
   white-space: nowrap;
+  gap: 4px;
   padding: 0 8px;
 }
 
@@ -619,9 +622,36 @@ async function copyAll() {
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
-  padding-left: 6px;
+  padding-left: 8px;
   border-left: 1px solid var(--c-border);
   background: var(--c-panel);
+}
+
+@container (max-width: 780px) {
+  .pane-bar .pill-tabs button :deep(svg) {
+    display: none;
+  }
+  .pane-bar .pill-tabs button {
+    padding: 0 7px;
+  }
+}
+
+@container (max-width: 560px) {
+  .pane-bar {
+    gap: 4px;
+    padding: 0 8px;
+  }
+  .pane-bar .pill-tabs button {
+    padding: 0 6px;
+  }
+  .bar-actions {
+    padding-left: 4px;
+    gap: 1px;
+  }
+  .bar-actions .icon-btn {
+    width: 30px;
+    height: 30px;
+  }
 }
 
 .doc-search-bar {
