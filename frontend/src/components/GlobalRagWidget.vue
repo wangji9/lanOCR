@@ -22,11 +22,13 @@
       height: `${panelH}px`,
     }"
   >
-    <!-- Bottom-Right Corner Free Resize Handle -->
+    <!-- 8-Direction Free Edge & Corner Resize Handles -->
     <div
-      class="resize-corner-br"
-      title="拖拽右下角自由缩放大小"
-      @mousedown.prevent="startResizeBR"
+      v-for="h in resizeHandles"
+      :key="h.dir"
+      :class="['resize-handle', `resize-${h.dir}`]"
+      title="拖动边框或四角自定义窗口大小"
+      @mousedown.prevent.stop="startResize(h.dir, $event)"
     />
 
     <header class="rag-head" :class="{ dragging: isDragging }" @mousedown.prevent="startDragPanel">
@@ -294,19 +296,60 @@ function startDragPanel(ev: MouseEvent) {
   window.addEventListener('mouseup', onUp)
 }
 
-function startResizeBR(ev: MouseEvent) {
+type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
+
+const resizeHandles: Array<{ dir: ResizeDir }> = [
+  { dir: 'n' },
+  { dir: 's' },
+  { dir: 'e' },
+  { dir: 'w' },
+  { dir: 'nw' },
+  { dir: 'ne' },
+  { dir: 'sw' },
+  { dir: 'se' },
+]
+
+function clampNum(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v))
+}
+
+function startResize(dir: ResizeDir, ev: MouseEvent) {
   const startX = ev.clientX
   const startY = ev.clientY
+  const origLeft = posX.value
+  const origTop = posY.value
   const origW = panelW.value
   const origH = panelH.value
+  const origRight = origLeft + origW
+  const origBottom = origTop + origH
+  const MIN_W = 360
+  const MIN_H = 380
+
+  const prevSelect = document.body.style.userSelect
+  document.body.style.userSelect = 'none'
 
   const onMove = (me: MouseEvent) => {
     const dx = me.clientX - startX
     const dy = me.clientY - startY
-    panelW.value = Math.max(360, Math.min(window.innerWidth - posX.value - 12, origW + dx))
-    panelH.value = Math.max(400, Math.min(window.innerHeight - posY.value - 12, origH + dy))
+
+    if (dir.includes('e')) {
+      panelW.value = clampNum(origW + dx, MIN_W, window.innerWidth - origLeft - 8)
+    } else if (dir.includes('w')) {
+      const nextLeft = clampNum(origLeft + dx, 8, origRight - MIN_W)
+      posX.value = nextLeft
+      panelW.value = origRight - nextLeft
+    }
+
+    if (dir.includes('s')) {
+      panelH.value = clampNum(origH + dy, MIN_H, window.innerHeight - origTop - 8)
+    } else if (dir.includes('n')) {
+      const nextTop = clampNum(origTop + dy, 8, origBottom - MIN_H)
+      posY.value = nextTop
+      panelH.value = origBottom - nextTop
+    }
   }
   const onUp = () => {
+    document.body.style.userSelect = prevSelect
     window.removeEventListener('mousemove', onMove)
     window.removeEventListener('mouseup', onUp)
   }
@@ -396,14 +439,69 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
   overflow: hidden;
 }
 
-.resize-corner-br {
+.resize-handle {
   position: absolute;
+  z-index: 8;
+}
+.resize-n {
+  top: 0;
+  left: 12px;
+  right: 12px;
+  height: 7px;
+  cursor: ns-resize;
+}
+.resize-s {
+  bottom: 0;
+  left: 12px;
+  right: 12px;
+  height: 7px;
+  cursor: ns-resize;
+}
+.resize-e {
+  top: 12px;
+  bottom: 12px;
+  right: 0;
+  width: 7px;
+  cursor: ew-resize;
+}
+.resize-w {
+  top: 12px;
+  bottom: 12px;
+  left: 0;
+  width: 7px;
+  cursor: ew-resize;
+}
+.resize-nw {
+  top: 0;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  z-index: 9;
+}
+.resize-ne {
+  top: 0;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nesw-resize;
+  z-index: 9;
+}
+.resize-sw {
+  bottom: 0;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nesw-resize;
+  z-index: 9;
+}
+.resize-se {
   right: 0;
   bottom: 0;
   width: 18px;
   height: 18px;
   cursor: nwse-resize;
-  z-index: 5;
+  z-index: 9;
   background: linear-gradient(315deg, rgba(49, 81, 216, 0.35) 0 42%, transparent 45%);
   border-bottom-right-radius: 16px;
 }
