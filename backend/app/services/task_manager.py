@@ -15,6 +15,7 @@ from app.core.database import db
 from app.services.ai_service import ai_service
 from app.services.document_loader import extract_document_pages
 from app.services.language_detector import infer_country_from_language, merge_language_distributions
+from app.services.model_scheduler import model_scheduler
 from app.services.ocr_engine import ocr_engine
 from app.services.preprocessor import preprocess_page_worker
 
@@ -238,51 +239,70 @@ class OCRTaskManager:
         page_trans_futures: list[concurrent.futures.Future],
         page_sum_futures: list[concurrent.futures.Future],
         total_pages: int = 0,
+        is_local_ai: bool = True,
     ) -> None:
-        """Wait for pipelined page translations & page summaries, then compute doc/section summaries."""
+        """Seamlessly hand off GPU from OCR -> Translation (HY-MT1.5-7B) -> Summaries (Qwen3-4B)."""
         try:
-            trans_failed = 0
-            total_tr = max(1, total_pages or len(page_trans_futures))
-            done_tr = 0
-            for fut in concurrent.futures.as_completed(page_trans_futures):
+            if is_local_ai:
+                if settings.auto_translate_zh:
+                    try:
+                        ai_service.translate_document(
+                            doc_id,
+                            force=False,
+                            progress_cb=lambda _d, _t, _p: self._emit_doc_update(doc_id, event_type="doc_page_translated"),
+                        )
+                        self._emit_doc_update(doc_id, event_type="doc_translated")
+                    except Exception as exc:
+                        logger.warning("Scheduled document translation failed for %s: %s", doc_id, exc)
+                        db.update_document(doc_id, translation_status="failed")
+                        self._emit_doc_update(doc_id)
+
                 try:
-                    fut.result()
+                    ai_service.generate_summaries(doc_id, "page", force=False)
                 except Exception as exc:
-                    trans_failed += 1
-                    logger.warning("Pipelined page translation error for %s: %s", doc_id, exc)
-                done_tr += 1
-                pct = round((done_tr / total_tr) * 100.0, 1)
-                db.update_document(
-                    doc_id,
-                    translated_pages=done_tr,
-                    translation_progress=pct,
-                )
-                if done_tr % max(1, total_tr // 25) == 0 or done_tr == total_tr:
-                    self._emit_doc_update(doc_id, event_type="doc_page_translated")
+                    logger.warning("Scheduled page summary failed for %s: %s", doc_id, exc)
+            else:
+                trans_failed = 0
+                total_tr = max(1, total_pages or len(page_trans_futures))
+                done_tr = 0
+                for fut in concurrent.futures.as_completed(page_trans_futures):
+                    try:
+                        fut.result()
+                    except Exception as exc:
+                        trans_failed += 1
+                        logger.warning("Pipelined page translation error for %s: %s", doc_id, exc)
+                    done_tr += 1
+                    pct = round((done_tr / total_tr) * 100.0, 1)
+                    db.update_document(
+                        doc_id,
+                        translated_pages=done_tr,
+                        translation_progress=pct,
+                    )
+                    if done_tr % max(1, total_tr // 25) == 0 or done_tr == total_tr:
+                        self._emit_doc_update(doc_id, event_type="doc_page_translated")
 
-            if settings.auto_translate_zh:
-                status = "completed" if trans_failed < max(1, len(page_trans_futures)) or not page_trans_futures else "failed"
-                db.update_document(
-                    doc_id,
-                    translation_status=status,
-                    translated_pages=len(page_trans_futures),
-                    translation_progress=100.0 if status == "completed" else round((done_tr / total_tr) * 100.0, 1),
-                )
-                self._emit_doc_update(doc_id, event_type="doc_translated")
+                if settings.auto_translate_zh:
+                    status = "completed" if trans_failed < max(1, len(page_trans_futures)) or not page_trans_futures else "failed"
+                    db.update_document(
+                        doc_id,
+                        translation_status=status,
+                        translated_pages=len(page_trans_futures),
+                        translation_progress=100.0 if status == "completed" else round((done_tr / total_tr) * 100.0, 1),
+                    )
+                    self._emit_doc_update(doc_id, event_type="doc_translated")
 
-            for fut in concurrent.futures.as_completed(page_sum_futures):
+                for fut in concurrent.futures.as_completed(page_sum_futures):
+                    try:
+                        fut.result()
+                    except Exception as exc:
+                        logger.warning("Pipelined page summary error for %s: %s", doc_id, exc)
+
                 try:
-                    fut.result()
+                    ai_service.generate_summaries(doc_id, "page", force=False)
                 except Exception as exc:
-                    logger.warning("Pipelined page summary error for %s: %s", doc_id, exc)
+                    logger.warning("Page summary backfill error for %s: %s", doc_id, exc)
 
-            # Guarantee every page has a summary (backfill any missing/transiently failed pages)
-            try:
-                ai_service.generate_summaries(doc_id, "page", force=False)
-            except Exception as exc:
-                logger.warning("Page summary backfill error for %s: %s", doc_id, exc)
-
-            # Compute document & section summaries concurrently after translations settle
+            # Compute document & section summaries concurrently after page summaries settle
             doc_sum_fut = ai_service._summary_pool.submit(ai_service.generate_summaries, doc_id, "document", True)
             sec_sum_fut = ai_service._summary_pool.submit(ai_service.generate_summaries, doc_id, "section", True)
             for fut in (doc_sum_fut, sec_sum_fut):
@@ -293,6 +313,9 @@ class OCRTaskManager:
             self._emit_doc_update(doc_id, event_type="doc_summaries_ready")
         except Exception as exc:
             logger.warning("Parallel AI finalization error for %s: %s", doc_id, exc)
+        finally:
+            with self._active_lock:
+                self._active_trans.discard(doc_id)
 
     def _emit_doc_update(self, doc_id: str, event_type: str = "doc_progress") -> None:
         doc = db.get_document(doc_id)
@@ -383,7 +406,9 @@ class OCRTaskManager:
             )
             self._emit_doc_update(doc_id)
 
-            # Stage 3: Mini-batch concurrent OCR via PaddleOCR-VL-1.8
+            # Stage 3: Mini-batch concurrent OCR via PaddleOCR-VL-1.8 (dedicated GPU window)
+            model_scheduler.acquire_ocr(doc_id)
+            is_local_ai = ai_service.resolve_runtime_llm("translate")["is_local"]
             batch_size = max(1, settings.ocr_batch_size)
             chunks = [pre_results[i : i + batch_size] for i in range(0, len(pre_results), batch_size)]
             pr_by_index = {pr["page_index"]: pr for pr in pre_results}
@@ -459,18 +484,19 @@ class OCRTaskManager:
                     if parsed.languages:
                         doc_lang_dists.append(parsed.languages)
 
-                    # Pipeline translation and per-page AI summary immediately while next OCR batch runs
-                    if settings.auto_translate_zh:
-                        page_trans_futures.append(
-                            ai_service._page_trans_pool.submit(
-                                ai_service.translate_blocks_subset, page_id, block_records
+                    # Pipeline translation & summary during OCR ONLY when using external zero-VRAM APIs
+                    if not is_local_ai:
+                        if settings.auto_translate_zh:
+                            page_trans_futures.append(
+                                ai_service._page_trans_pool.submit(
+                                    ai_service.translate_blocks_subset, page_id, block_records
+                                )
+                            )
+                        page_sum_futures.append(
+                            ai_service._summary_pool.submit(
+                                ai_service.summarize_single_page, doc_id, parsed.page_index, block_records
                             )
                         )
-                    page_sum_futures.append(
-                        ai_service._summary_pool.submit(
-                            ai_service.summarize_single_page, doc_id, parsed.page_index, block_records
-                        )
-                    )
 
                     processed_pages += 1
 
@@ -509,14 +535,20 @@ class OCRTaskManager:
             )
             self._emit_doc_update(doc_id, event_type="doc_completed")
 
-            # Stage 5: Finalize pipelined translation & multi-level summaries concurrently in background
+            # Release OCR layout GPU memory seamlessly before launching translation/summary LLMs
+            model_scheduler.release_ocr(doc_id)
+
+            # Stage 5: Hand off to parallel translation -> parallel summaries in background
             assert self._doc_pool is not None
+            with self._active_lock:
+                self._active_trans.add(doc_id)
             self._doc_pool.submit(
                 self._finalize_parallel_ai,
                 doc_id,
                 page_trans_futures,
                 page_sum_futures,
                 page_count,
+                is_local_ai,
             )
 
         except Exception as exc:
@@ -529,6 +561,7 @@ class OCRTaskManager:
             )
             self._emit_doc_update(doc_id, event_type="doc_failed")
         finally:
+            model_scheduler.release_ocr(doc_id)
             with self._active_lock:
                 self._active_jobs.discard(doc_id)
 

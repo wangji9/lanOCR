@@ -16,6 +16,7 @@ import httpx
 
 from app.core.config import settings
 from app.core.database import db
+from app.services.model_scheduler import model_scheduler
 
 logger = logging.getLogger("lanocr.ai")
 
@@ -47,7 +48,7 @@ class PaddleAIService:
         self._local_models_cache: tuple[float, list[str]] = (0.0, [])
         self._last_used = time.monotonic()
         self._translate_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=max(16, settings.translate_workers * 2),
+            max_workers=max(6, settings.translate_workers * 2),
             thread_name_prefix="lanocr-trans",
         )
         # Dedicated executor for parallel page/section summaries alongside OCR & translation
@@ -57,12 +58,12 @@ class PaddleAIService:
         )
         # Dedicated coordinator pool for parallel per-page translation tasks
         self._page_trans_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=max(12, settings.translate_workers),
+            max_workers=max(6, settings.translate_workers),
             thread_name_prefix="lanocr-pagetrans",
         )
         self._http_client = httpx.Client(
-            timeout=120.0,
-            limits=httpx.Limits(max_connections=64, max_keepalive_connections=32),
+            timeout=httpx.Timeout(180.0, connect=10.0),
+            limits=httpx.Limits(max_connections=48, max_keepalive_connections=24),
         )
 
     def touch(self) -> None:
@@ -127,26 +128,7 @@ class PaddleAIService:
 
     def release_ollama_vram(self) -> bool:
         """Unload any loaded local Ollama models so GPU VRAM is freed immediately."""
-        root = self._ollama_root()
-        unloaded = False
-        try:
-            with httpx.Client(timeout=8.0) as client:
-                ps = client.get(f"{root}/api/ps")
-                models: list[str] = []
-                if ps.status_code == 200:
-                    models = [m.get("name", "") for m in ps.json().get("models", []) if m.get("name")]
-                for m in dict.fromkeys(models + [settings.llm_model, settings.local_translate_model]):
-                    if not m:
-                        continue
-                    try:
-                        r = client.post(f"{root}/api/generate", json={"model": m, "keep_alive": 0})
-                        if r.status_code == 200:
-                            unloaded = True
-                    except Exception:
-                        pass
-        except Exception as exc:
-            logger.debug("Ollama VRAM release skipped: %s", exc)
-        return unloaded
+        return model_scheduler.unload_ollama_models()
 
     def test_api_profile(self, base_url: str, api_key: str, model_name: str) -> dict[str, Any]:
         """Step-by-step network, TLS, auth, and live model probe with structured error diagnostics."""
@@ -328,6 +310,7 @@ class PaddleAIService:
         runtime = self.resolve_runtime_llm(task_type)
         if runtime["is_local"]:
             self.touch()
+            model_scheduler.prepare_llm(runtime["model"], is_local=True)
         url = runtime["base_url"] + "/chat/completions"
         headers = {"Authorization": f"Bearer {runtime['api_key']}"}
         payload: dict[str, Any] = {
@@ -570,7 +553,9 @@ class PaddleAIService:
         try:
             if pending_pages:
                 runtime = self.resolve_runtime_llm("translate")
-                max_workers = 16 if not runtime["is_local"] else max(12, settings.translate_workers)
+                if runtime["is_local"]:
+                    model_scheduler.prepare_llm(runtime["model"], is_local=True)
+                max_workers = 12 if not runtime["is_local"] else max(6, settings.translate_workers)
                 workers = max(1, min(len(pending_pages), max_workers))
                 prog_lock = threading.Lock()
                 failed_pages = 0

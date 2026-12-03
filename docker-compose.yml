@@ -28,7 +28,7 @@ services:
       - --mm-processor-cache-gb
       - "0"
       - --gpu-memory-utilization
-      - "${VLLM_GPU_MEM_UTIL:-0.22}"
+      - "${VLLM_GPU_MEM_UTIL:-0.18}"
       - --host
       - 0.0.0.0
       - --port
@@ -48,9 +48,9 @@ services:
     environment:
       - CUDA_VISIBLE_DEVICES=${GPU_DEVICE:-0}
       - OLLAMA_HOST=0.0.0.0:11434
-      - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-12}
-      - OLLAMA_MAX_LOADED_MODELS=2
-      - OLLAMA_CONTEXT_LENGTH=4096
+      - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-6}
+      - OLLAMA_MAX_LOADED_MODELS=1
+      - OLLAMA_CONTEXT_LENGTH=3072
       - OLLAMA_FLASH_ATTENTION=1
       - OLLAMA_KV_CACHE_TYPE=q8_0
     volumes:
@@ -99,7 +99,7 @@ services:
       - LLM_KEEP_ALIVE=${LLM_KEEP_ALIVE:-2m}
       - VRAM_IDLE_RELEASE_SECONDS=${VRAM_IDLE_RELEASE_SECONDS:-180}
       - AUTO_TRANSLATE_ZH=${AUTO_TRANSLATE_ZH:-true}
-      - TRANSLATE_WORKERS=${TRANSLATE_WORKERS:-12}
+      - TRANSLATE_WORKERS=${TRANSLATE_WORKERS:-6}
       - USE_LAYOUT_DEFORM=false
       - USE_SEAL_RECOGNITION=true
       - USE_DOC_ORIENTATION_CLASSIFY=false
