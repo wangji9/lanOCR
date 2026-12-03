@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import logging
 import re
 import threading
 import uuid
-from typing import Any
+from typing import Any, Iterator
 
 import httpx
 
@@ -33,10 +34,15 @@ class PaddleAIService:
             max_workers=max(2, settings.translate_workers),
             thread_name_prefix="lanocr-trans",
         )
-        # Dedicated executor for interactive summaries so they never wait behind bulk background translation
+        # Dedicated executor for parallel page/section summaries alongside OCR & translation
         self._summary_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=2,
+            max_workers=3,
             thread_name_prefix="lanocr-sum",
+        )
+        # Dedicated coordinator pool for per-page translation tasks
+        self._page_trans_pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=3,
+            thread_name_prefix="lanocr-pagetrans",
         )
 
     def check_llm_health(self) -> tuple[bool, str]:
@@ -140,6 +146,50 @@ class PaddleAIService:
             max_tokens=2048,
         )
 
+    def translate_blocks_subset(
+        self, page_id: str, blocks: list[dict[str, Any]], force: bool = False
+    ) -> list[tuple[str, str]]:
+        """Translate a single page's blocks concurrently and persist immediately."""
+        updates: list[tuple[str, str]] = []
+        pending: list[dict[str, Any]] = []
+
+        for b in blocks:
+            src = (b.get("edited_content") or b.get("content") or "").strip()
+            if not src:
+                continue
+            if not force and (b.get("translated_content") or "").strip():
+                continue
+            if not force and b.get("language_code") == "zh":
+                updates.append((b["id"], src))
+            else:
+                pending.append({"id": b["id"], "src": src, "lang": b.get("language_name", "")})
+
+        if pending:
+            futures = {
+                self._translate_pool.submit(self.translate_text_to_zh, item["src"], item["lang"]): item["id"]
+                for item in pending
+            }
+            for fut in concurrent.futures.as_completed(futures):
+                bid = futures[fut]
+                try:
+                    zh = fut.result()
+                except Exception as exc:
+                    logger.warning("Block %s translation failed: %s", bid, exc)
+                    zh = ""
+                if zh:
+                    updates.append((bid, zh))
+
+        if updates:
+            db.update_block_translations(updates)
+            zh_map = dict(updates)
+            md_parts = [
+                (zh_map.get(b["id"]) or b.get("translated_content") or b.get("edited_content") or b.get("content") or "").strip()
+                for b in blocks
+            ]
+            db.update_page_translated_markdown(page_id, "\n\n".join(x for x in md_parts if x))
+
+        return updates
+
     def translate_document(self, doc_id: str, force: bool = False) -> dict[str, Any]:
         doc = db.get_document(doc_id)
         if not doc:
@@ -214,6 +264,31 @@ class PaddleAIService:
             raise
 
     # --- AI Multi-Level Summarization ---
+    def summarize_single_page(
+        self, doc_id: str, page_index: int, blocks: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Summarize a single page from its blocks and upsert immediately into SQLite."""
+        txt = self._page_text_for_ai({"page_index": page_index, "blocks": blocks})[:3500]
+        if not txt:
+            content = "本页无有效文本内容。"
+        else:
+            content = self._chat_completion(
+                [
+                    {"role": "system", "content": "请用简体中文精炼总结当前页核心内容（80-160字），分点简述。"},
+                    {"role": "user", "content": f"第 {page_index + 1} 页内容：\n{txt}"},
+                ],
+                temperature=0.2,
+                max_tokens=450,
+            )
+        title = f"第 {page_index + 1} 页摘要"
+        db.upsert_summary(doc_id, "page", str(page_index), title, content)
+        return {
+            "id": str(uuid.uuid4()),
+            "ref_key": str(page_index),
+            "title": title,
+            "content": content,
+        }
+
     def generate_summaries(self, doc_id: str, scope: str = "document", force: bool = False) -> list[dict[str, Any]]:
         if not force:
             cached = db.list_summaries(doc_id, scope)
@@ -375,7 +450,9 @@ class PaddleAIService:
         return sections
 
     # --- Grounded Document Q&A ---
-    def chat_with_document(self, doc_id: str, question: str) -> dict[str, Any]:
+    def _prepare_chat_context(
+        self, doc_id: str, question: str
+    ) -> tuple[dict[str, Any], str, list[dict[str, Any]], list[dict[str, str]]]:
         doc = db.get_document(doc_id)
         if not doc:
             raise ValueError("文档不存在")
@@ -388,7 +465,6 @@ class PaddleAIService:
 
         pages = db.get_document_pages_with_blocks(doc_id)
         tokens = [t.lower() for t in re.findall(r"[\u4e00-\u9fff]+|[a-zA-Z0-9\u1780-\u17ff]{2,}", q)]
-        # Also break Chinese phrases into 2-char bigrams for robust recall
         bigrams: list[str] = []
         for t in tokens:
             if re.match(r"^[\u4e00-\u9fff]{3,}$", t):
@@ -409,7 +485,6 @@ class PaddleAIService:
         scored.sort(key=lambda x: x[0], reverse=True)
         top_hits = [item for sc, item in scored[:8] if sc > 0]
         if len(top_hits) < 4:
-            # Fill with early blocks so general overview questions also have full context
             existing_ids = {h["block_id"] for h in top_hits}
             for _, item in scored:
                 if item["block_id"] not in existing_ids:
@@ -445,16 +520,95 @@ class PaddleAIService:
             "回答中请标注引用页码（例如 [第 3 页]），若文档未提及请如实说明。\n"
             f"{summary_ctx}\n相关文档片段：\n" + "\n\n".join(context_lines) + f"\n\n用户问题：{q}"
         )
+        messages = [
+            {"role": "system", "content": "你是严谨的多语种文档智能问答助手，仅依据文档内容用简体中文作答。"},
+            {"role": "user", "content": prompt},
+        ]
+        return doc, q, citations, messages
 
-        answer = self._chat_completion(
-            [
-                {"role": "system", "content": "你是严谨的多语种文档智能问答助手，仅依据文档内容用简体中文作答。"},
-                {"role": "user", "content": prompt},
-            ],
-            temperature=0.2,
-            max_tokens=1500,
-        )
+    def chat_with_document(self, doc_id: str, question: str) -> dict[str, Any]:
+        _, _, citations, messages = self._prepare_chat_context(doc_id, question)
+        answer = self._chat_completion(messages, temperature=0.2, max_tokens=1500)
         return db.add_chat_message(str(uuid.uuid4()), doc_id, "assistant", answer, citations)
+
+    def stream_chat_with_document(self, doc_id: str, question: str) -> Iterator[str]:
+        """Yield SSE chunks (`citations`, `delta`, `done`, `error`) while streaming LLM tokens."""
+        try:
+            _, _, citations, messages = self._prepare_chat_context(doc_id, question)
+        except Exception as exc:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n"
+            return
+
+        yield f"data: {json.dumps({'type': 'citations', 'citations': citations}, ensure_ascii=False)}\n\n"
+
+        url = settings.llm_base_url.rstrip("/") + "/chat/completions"
+        headers = {"Authorization": f"Bearer {settings.llm_api_key}"}
+        payload = {
+            "model": settings.llm_model,
+            "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": 1500,
+            "stream": True,
+        }
+
+        chunks: list[str] = []
+        in_think = False
+        pending_buf = ""
+
+        try:
+            with httpx.Client(timeout=120.0) as client:
+                with client.stream("POST", url, json=payload, headers=headers) as resp:
+                    resp.raise_for_status()
+                    for raw_line in resp.iter_lines():
+                        if not raw_line:
+                            continue
+                        line = raw_line[5:].strip() if raw_line.startswith("data:") else raw_line.strip()
+                        if not line or line == "[DONE]":
+                            continue
+                        try:
+                            data = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        delta = (data.get("choices") or [{}])[0].get("delta", {}).get("content") or ""
+                        if not delta:
+                            continue
+
+                        # Filter any <think>...</think> reasoning block smoothly while streaming
+                        pending_buf += delta
+                        emit_parts: list[str] = []
+                        while pending_buf:
+                            if in_think:
+                                end_idx = pending_buf.lower().find("</think>")
+                                if end_idx == -1:
+                                    if len(pending_buf) > 16:
+                                        pending_buf = pending_buf[-16:]
+                                    break
+                                pending_buf = pending_buf[end_idx + 8 :]
+                                in_think = False
+                            else:
+                                start_idx = pending_buf.lower().find("<think>")
+                                if start_idx == -1:
+                                    emit_parts.append(pending_buf)
+                                    pending_buf = ""
+                                else:
+                                    if start_idx > 0:
+                                        emit_parts.append(pending_buf[:start_idx])
+                                    pending_buf = pending_buf[start_idx + 7 :]
+                                    in_think = True
+
+                        emit_txt = "".join(emit_parts)
+                        if emit_txt:
+                            chunks.append(emit_txt)
+                            yield f"data: {json.dumps({'type': 'delta', 'content': emit_txt}, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            logger.exception("Streaming chat failed for %s: %s", doc_id, exc)
+            if not chunks:
+                yield f"data: {json.dumps({'type': 'error', 'message': f'对话服务调用失败：{exc}'}, ensure_ascii=False)}\n\n"
+                return
+
+        full_answer = _strip_think_tags("".join(chunks)).strip() or "未能生成有效回复，请重试。"
+        saved_msg = db.add_chat_message(str(uuid.uuid4()), doc_id, "assistant", full_answer, citations)
+        yield f"data: {json.dumps({'type': 'done', 'message': saved_msg}, ensure_ascii=False)}\n\n"
 
 
 ai_service = PaddleAIService()

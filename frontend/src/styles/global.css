@@ -63,32 +63,40 @@ h3 {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 38px;
-  padding: 0 16px;
+  height: 40px;
+  padding: 0 18px;
   border: 1px solid var(--c-border-strong);
   border-radius: var(--radius);
   background: var(--c-panel);
   color: var(--c-text);
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+  box-shadow: var(--shadow-sm);
+  transition: background-color 0.2s var(--ease), border-color 0.2s var(--ease),
+    transform 0.16s var(--ease), box-shadow 0.2s var(--ease);
 }
 .btn:hover:not(:disabled) {
   background: var(--c-hover);
-  border-color: #b8c0cc;
+  border-color: var(--c-accent-line);
+  transform: translateY(-1px);
+}
+.btn:active:not(:disabled) {
+  transform: translateY(0);
 }
 .btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 .btn-primary {
-  background: var(--c-accent);
+  background: linear-gradient(135deg, var(--c-accent) 0%, #445ce2 100%);
   border-color: var(--c-accent);
   color: #fff;
+  box-shadow: 0 4px 12px rgba(49, 81, 216, 0.22);
 }
 .btn-primary:hover:not(:disabled) {
-  background: var(--c-accent-hover);
+  background: linear-gradient(135deg, var(--c-accent-hover) 0%, var(--c-accent) 100%);
   border-color: var(--c-accent-hover);
+  box-shadow: 0 6px 16px rgba(49, 81, 216, 0.28);
 }
 .btn-block {
   width: 100%;
@@ -202,16 +210,28 @@ h3 {
 }
 
 .progress {
-  height: 4px;
-  border-radius: 2px;
+  height: 6px;
+  border-radius: 999px;
   background: var(--c-border);
   overflow: hidden;
 }
 .progress > i {
   display: block;
   height: 100%;
-  background: var(--c-accent);
-  transition: width 0.3s ease;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--c-accent), #6b7ff2, var(--c-accent));
+  background-size: 200% 100%;
+  animation: progressShimmer 1.8s linear infinite;
+  transition: width 0.35s var(--ease);
+}
+
+@keyframes progressShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
 }
 
 .katex {

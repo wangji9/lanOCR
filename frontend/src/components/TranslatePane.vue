@@ -38,8 +38,11 @@
           <span v-if="isHighlighted(blk.id)" class="b-tag">
             {{ BLOCK_LABEL_ZH[blk.block_label] || blk.block_label }}
           </span>
+          <figure v-if="blk.image_url" class="r-figure">
+            <img :src="blk.image_url" :alt="BLOCK_LABEL_ZH[blk.block_label] || '文档图像'" loading="lazy" />
+          </figure>
           <div v-if="blk.block_label === 'table'" class="r-table" v-html="renderTable(zhOf(blk))" />
-          <p v-else class="zh-p">{{ zhOf(blk) || '（待翻译）' }}</p>
+          <p v-else-if="zhOf(blk) || !blk.image_url" class="zh-p">{{ zhOf(blk) || '（待翻译）' }}</p>
         </div>
       </div>
     </div>
@@ -175,14 +178,27 @@ async function copyTranslations() {
 
 .trans-block {
   position: relative;
-  padding: 8px 12px;
-  border-radius: 6px;
+  padding: 10px 14px;
+  border-radius: 10px;
   border: 1px solid transparent;
   cursor: pointer;
+  transition: border-color 0.2s var(--ease), background-color 0.2s var(--ease);
 }
 .trans-block.active {
   border-color: var(--c-accent-line);
-  background: rgba(59, 91, 219, 0.06);
+  background: rgba(49, 81, 216, 0.05);
+}
+
+.r-figure {
+  margin: 4px 0 8px;
+}
+.r-figure img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-sm);
 }
 
 .b-tag {

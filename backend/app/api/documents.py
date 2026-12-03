@@ -167,6 +167,9 @@ def get_document_detail(doc_id: str) -> dict[str, Any]:
         idx = p["page_index"]
         p["original_image_url"] = f"{settings.api_prefix}/documents/{doc_id}/pages/{idx}/image?kind=original"
         p["preprocessed_image_url"] = f"{settings.api_prefix}/documents/{doc_id}/pages/{idx}/image?kind=preprocessed"
+        for b in p.get("blocks", []):
+            if b.get("image_path"):
+                b["image_url"] = f"{settings.api_prefix}/documents/{doc_id}/blocks/{b['id']}/image"
     doc["pages"] = pages
     return doc
 
@@ -195,6 +198,17 @@ def get_page_image(
     return FileResponse(str(path), media_type="image/png")
 
 
+@router.get("/{doc_id}/blocks/{block_id}/image")
+def get_block_image(doc_id: str, block_id: str) -> FileResponse:
+    blk = db.get_block(doc_id, block_id)
+    if not blk or not blk.get("image_path"):
+        raise HTTPException(status_code=404, detail="图像区域不存在")
+    path = Path(blk["image_path"])
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="图像文件缺失")
+    return FileResponse(str(path), media_type="image/png")
+
+
 @router.patch("/{doc_id}/blocks/{block_id}", response_model=BlockOut)
 def update_block(doc_id: str, block_id: str, body: UpdateBlockRequest) -> dict[str, Any]:
     doc = db.get_document(doc_id)
@@ -207,6 +221,8 @@ def update_block(doc_id: str, block_id: str, body: UpdateBlockRequest) -> dict[s
     )
     if not updated:
         raise HTTPException(status_code=404, detail="文本块不存在")
+    if updated.get("image_path"):
+        updated["image_url"] = f"{settings.api_prefix}/documents/{doc_id}/blocks/{block_id}/image"
     return updated
 
 
@@ -300,6 +316,24 @@ def send_chat_message(doc_id: str, body: ChatRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"智能问答失败: {exc}")
+
+
+@router.post("/{doc_id}/chat/stream")
+def stream_chat_message(doc_id: str, body: ChatRequest) -> StreamingResponse:
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    if not body.question.strip():
+        raise HTTPException(status_code=400, detail="请输入问题")
+    return StreamingResponse(
+        ai_service.stream_chat_with_document(doc_id, body.question),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.delete("/{doc_id}/chat")

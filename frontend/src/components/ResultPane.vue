@@ -159,7 +159,7 @@
 
       <!-- Grounded Q&A Chat Tab -->
       <div v-else-if="store.resultTab === 'chat'" class="chat-panel">
-        <div class="chat-messages">
+        <div ref="chatListRef" class="chat-messages">
           <div v-if="!store.chatMessages.length" class="chat-starter">
             <h3>基于当前文档智能问答</h3>
             <div class="starter-chips">
@@ -181,7 +181,14 @@
             class="chat-msg"
             :class="msg.role"
           >
-            <div class="msg-bubble">{{ msg.content }}</div>
+            <div class="msg-bubble">
+              <template v-if="msg.content">{{ msg.content }}</template>
+              <span v-else class="stream-wait">正在检索文档并生成回答...</span>
+              <span
+                v-if="store.chatSending && store.streamingMsgId === msg.id"
+                class="stream-cursor"
+              />
+            </div>
             <div v-if="msg.citations?.length" class="cites-row">
               <button
                 v-for="c in msg.citations"
@@ -192,9 +199,6 @@
                 第 {{ c.page_number }} 页
               </button>
             </div>
-          </div>
-          <div v-if="store.chatSending" class="chat-msg assistant">
-            <div class="msg-bubble">正在检索文档并生成回答...</div>
           </div>
         </div>
 
@@ -228,15 +232,16 @@
       <!-- Document Parsing / 3-Pane OCR Center / Inline Edit -->
       <article v-else class="doc-sheet" :style="sheetStyle">
         <div class="doc-meta-strip">
-          <div v-if="doc.languages.length" class="lang-chips">
-            <span v-for="l in doc.languages" :key="l.code" class="chip">
-              {{ l.name }}
+          <div v-if="doc.languages.length" class="lang-summary-line">
+            <span class="lang-k">识别语种：</span>
+            <span v-for="(l, idx) in doc.languages" :key="l.code">
+              <template v-if="idx > 0"> · </template>{{ l.name }}
               <template v-if="l.native && l.native !== l.name">（{{ l.native }}）</template>
               {{ Math.round(l.ratio * 100) }}%
             </span>
           </div>
           <div v-if="store.resultTab === 'doc'" class="trans-status-bar">
-            <span v-if="doc.translation_status === 'translating'" class="chip">正在翻译为中文...</span>
+            <span v-if="doc.translation_status === 'translating'" class="lang-k">正在同步译为中文...</span>
             <button
               v-else
               class="btn"
@@ -288,7 +293,15 @@
           </template>
 
           <template v-else>
-            <h1 v-if="blk.block_label === 'doc_title'" class="r-h1">{{ textOf(blk) }}</h1>
+            <figure v-if="blk.image_url" class="r-figure">
+              <img
+                :src="blk.image_url"
+                :alt="BLOCK_LABEL_ZH[blk.block_label] || '文档图像'"
+                loading="lazy"
+              />
+              <figcaption v-if="textOf(blk)" class="r-fig-cap">{{ textOf(blk) }}</figcaption>
+            </figure>
+            <h1 v-else-if="blk.block_label === 'doc_title'" class="r-h1">{{ textOf(blk) }}</h1>
             <h2 v-else-if="blk.block_label === 'section_title'" class="r-h2">{{ textOf(blk) }}</h2>
             <div v-else-if="blk.block_label === 'table'" class="r-table" v-html="renderTable(textOf(blk))" />
             <div v-else-if="blk.block_label === 'formula'" class="r-formula" v-html="renderFormula(textOf(blk))" />
@@ -317,7 +330,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import katex from 'katex'
 import Icon from './Icon.vue'
 import { useOcrStore } from '@/stores/ocrStore'
@@ -327,6 +340,7 @@ const store = useOcrStore()
 const copied = ref(false)
 const savedId = ref<string | null>(null)
 const chatInput = ref('')
+const chatListRef = ref<HTMLElement | null>(null)
 const drafts = reactive<Record<string, string>>({})
 const zhDrafts = reactive<Record<string, string>>({})
 
@@ -350,6 +364,20 @@ watch(
     }
   },
   { immediate: true }
+)
+
+watch(
+  () => {
+    const msgs = store.chatMessages
+    const last = msgs[msgs.length - 1]
+    return `${msgs.length}:${last ? last.content.length : 0}`
+  },
+  async () => {
+    await nextTick()
+    if (chatListRef.value) {
+      chatListRef.value.scrollTop = chatListRef.value.scrollHeight
+    }
+  }
 )
 
 const sheetStyle = computed(() => {
@@ -632,28 +660,46 @@ async function copyAll() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
-  padding-bottom: 10px;
+  padding-bottom: 12px;
   border-bottom: 1px solid var(--c-border);
 }
-.lang-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.lang-summary-line {
+  color: var(--c-text-2);
+}
+.lang-k {
+  color: var(--c-accent);
+  font-weight: 700;
+}
+
+.r-figure {
+  margin: 6px 0;
+}
+.r-figure img {
+  display: block;
+  max-width: min(100%, 680px);
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-sm);
+}
+.r-fig-cap {
+  margin-top: 8px;
+  color: var(--c-text-2);
 }
 
 .res-block {
   position: relative;
-  padding: 8px 12px;
-  border-radius: 6px;
+  padding: 10px 14px;
+  border-radius: 10px;
   border: 1px solid transparent;
   cursor: pointer;
-  transition: border-color 0.12s, background-color 0.12s;
+  transition: border-color 0.2s var(--ease), background-color 0.2s var(--ease);
 }
 .res-block.active {
   border-color: var(--c-accent-line);
-  background: rgba(59, 91, 219, 0.06);
+  background: rgba(49, 81, 216, 0.05);
 }
 
 .res-tag {
@@ -852,12 +898,33 @@ async function copyAll() {
 }
 .msg-bubble {
   max-width: 90%;
-  padding: 12px 14px;
-  border-radius: 10px;
+  padding: 12px 16px;
+  border-radius: 12px;
   white-space: pre-wrap;
   word-break: break-word;
   background: var(--c-bg);
   border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-sm);
+}
+.stream-wait {
+  color: var(--c-text-3);
+}
+.stream-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  background: var(--c-accent);
+  animation: blinkCursor 0.9s steps(2, start) infinite;
+}
+@keyframes blinkCursor {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
 }
 .chat-msg.user .msg-bubble {
   background: var(--c-accent);

@@ -28,12 +28,7 @@
           {{ store.uploading ? '正在上传并分发解析...' : '点击或拖拽文档至此开始解析' }}
         </div>
 
-        <div class="format-row">
-          <span class="chip">PDF</span>
-          <span class="chip">PNG / JPG / TIFF / WEBP</span>
-          <span class="chip">Word (.docx / .doc)</span>
-          <span class="chip">柬埔寨语 · 泰语 · 中文 · 英文</span>
-        </div>
+        <div class="format-line">支持 PDF · 图片 · Word 多语种混排</div>
 
         <div class="controls-row" @click.stop>
           <select v-model="store.preprocessMode" class="select" aria-label="预处理模式">
@@ -81,10 +76,10 @@
               <Icon name="file" :size="20" class="tile-icon" />
               <span class="tile-name" :title="doc.filename">{{ doc.filename }}</span>
             </div>
-            <div class="tile-meta">
-              <span class="chip">{{ STATUS_ZH[doc.status] || doc.status }}</span>
-              <span class="chip">{{ QUALITY_ZH[doc.detected_quality] || '待检测' }}</span>
-              <span v-if="doc.languages.length" class="chip">{{ doc.languages[0].name }}</span>
+            <div class="tile-meta-line">
+              <span>{{ doc.page_count }} 页</span>
+              <span v-if="doc.languages.length"> · {{ doc.languages[0].name }}</span>
+              <span v-else> · {{ STATUS_ZH[doc.status] || doc.status }}</span>
             </div>
             <div v-if="doc.status === 'processing' || doc.status === 'queued'" class="progress">
               <i :style="{ width: `${doc.progress}%` }" />
@@ -100,7 +95,7 @@
 import { computed, ref } from 'vue'
 import Icon from './Icon.vue'
 import { useOcrStore } from '@/stores/ocrStore'
-import { QUALITY_ZH, STATUS_ZH } from '@/types/ocr'
+import { STATUS_ZH } from '@/types/ocr'
 
 const store = useOcrStore()
 const inputRef = ref<HTMLInputElement | null>(null)
@@ -165,35 +160,39 @@ function onDrop(ev: DragEvent) {
 .dropcard {
   width: 100%;
   max-width: 780px;
-  padding: 36px 28px;
+  padding: 40px 30px;
   border: 1.5px dashed var(--c-border-strong);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(8px);
-  box-shadow: 0 10px 30px rgba(31, 35, 41, 0.06);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-md);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 18px;
   cursor: pointer;
-  transition: border-color 0.18s, background-color 0.18s;
+  transition: border-color 0.22s var(--ease), background-color 0.22s var(--ease),
+    transform 0.22s var(--ease), box-shadow 0.22s var(--ease);
 }
 
 .dropcard:hover,
 .dropcard.drag {
   border-color: var(--c-accent);
-  background: rgba(255, 255, 255, 0.98);
+  background: rgba(255, 255, 255, 0.99);
+  transform: translateY(-2px);
+  box-shadow: 0 14px 36px rgba(49, 81, 216, 0.12);
 }
 
 .upload-icon {
   width: 56px;
   height: 56px;
-  border-radius: 12px;
-  background: var(--c-accent);
+  border-radius: 14px;
+  background: linear-gradient(135deg, var(--c-accent), #4f66ea);
   color: #fff;
   display: flex;
   align-items: center;
   justify-content: center;
+  box-shadow: 0 6px 16px rgba(49, 81, 216, 0.24);
 }
 
 .drop-title {
@@ -203,11 +202,9 @@ function onDrop(ev: DragEvent) {
   text-align: center;
 }
 
-.format-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
+.format-line {
+  color: var(--c-text-2);
+  text-align: center;
 }
 
 .controls-row {
@@ -240,20 +237,22 @@ function onDrop(ev: DragEvent) {
 }
 
 .doc-tile {
-  padding: 14px 16px;
-  border-radius: 8px;
+  padding: 16px 18px;
+  border-radius: 12px;
   border: 1px solid var(--c-border);
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
   gap: 10px;
   cursor: pointer;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease), transform 0.2s var(--ease);
 }
 
 .doc-tile:hover {
-  border-color: var(--c-accent);
-  box-shadow: 0 4px 14px rgba(52, 86, 209, 0.1);
+  border-color: var(--c-accent-line);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-2px);
 }
 
 .tile-top {
@@ -275,9 +274,10 @@ function onDrop(ev: DragEvent) {
   text-overflow: ellipsis;
 }
 
-.tile-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.tile-meta-line {
+  color: var(--c-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 </style>

@@ -30,6 +30,7 @@ class BlockOut(BaseModel):
     content: str
     edited_content: str | None = None
     translated_content: str = ""
+    image_url: str = ""
     language_code: str = ""
     language_name: str = ""
     language_native: str = ""

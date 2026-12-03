@@ -133,6 +133,17 @@ def _render_block_html(block: dict[str, Any], include_lang_tags: bool, layout: s
         tag = f"{lname} · {native}" if native and native != lname else lname
         lang_badge = f'<span class="lang-pill">{html.escape(tag)}</span>'
 
+    img_path_str = block.get("image_path") or ""
+    if img_path_str and Path(img_path_str).exists():
+        b64 = base64.b64encode(Path(img_path_str).read_bytes()).decode("ascii")
+        cap_html = f'<figcaption class="block-meta">{html.escape(text)}</figcaption>' if text else ""
+        return (
+            f'<figure class="block block-figure">{lang_badge}'
+            f'<img src="data:image/png;base64,{b64}" alt="{html.escape(LABEL_ZH_MAP.get(label, "图像"))}" '
+            f'style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e5e7eb;display:block;margin:8px 0;"/>'
+            f'{cap_html}</figure>'
+        )
+
     if label == "table" and ("<table" in text.lower() or "|" in text):
         if "<table" in text.lower():
             body = f'<div class="table-wrap">{text}</div>'
@@ -431,8 +442,13 @@ def build_docx_export(
                         prefix += f" ({blk['language_name']})"
                     r_lbl = rp.add_run(prefix + " ")
                     _set_docx_run_serif(r_lbl, size_pt=14, bold=True, color=RGBColor(0x9A, 0x34, 0x12))
-                    r_txt = rp.add_run(_block_text(blk))
-                    _set_docx_run_serif(r_txt, size_pt=14)
+                    img_p = blk.get("image_path") or ""
+                    if img_p and Path(img_p).exists():
+                        right_cell.add_paragraph().add_run().add_picture(img_p, width=Inches(2.4))
+                    txt_val = _block_text(blk)
+                    if txt_val:
+                        r_txt = rp.add_run(txt_val)
+                        _set_docx_run_serif(r_txt, size_pt=14)
             else:
                 for blk in page.get("blocks", []):
                     _append_docx_block(docx, blk, include_language_tags, reading_mode=False)
@@ -453,8 +469,17 @@ def _append_docx_block(
 ) -> None:
     label = blk.get("block_label", "text")
     text = _block_text(blk)
-    if not text:
+    img_path_str = blk.get("image_path") or ""
+    has_img = bool(img_path_str and Path(img_path_str).exists())
+    if not text and not has_img:
         return
+
+    if has_img:
+        img_p = docx.add_paragraph()
+        img_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        img_p.add_run().add_picture(img_path_str, width=Inches(4.2))
+        if not text:
+            return
 
     if label == "table":
         rows = _strip_html_table_to_rows(text) if "<table" in text.lower() else _parse_markdown_table_to_rows(text)

@@ -18,13 +18,6 @@
         </div>
         <span class="doc-name" :title="doc?.filename">{{ doc?.filename }}</span>
       </div>
-
-      <div class="bar-right">
-        <span v-if="page" class="chip">{{ QUALITY_ZH[page.detected_quality] || '待检测' }}</span>
-        <span v-for="op in (page?.preprocess_ops || []).slice(0, 1)" :key="op" class="chip">
-          {{ op }}
-        </span>
-      </div>
     </div>
 
     <div class="canvas-area">
@@ -115,7 +108,7 @@
 import { computed, ref } from 'vue'
 import Icon from './Icon.vue'
 import { useOcrStore } from '@/stores/ocrStore'
-import { BLOCK_LABEL_ZH, QUALITY_ZH, type BlockItem } from '@/types/ocr'
+import { BLOCK_LABEL_ZH, type BlockItem } from '@/types/ocr'
 
 const store = useOcrStore()
 const zoom = ref(1)

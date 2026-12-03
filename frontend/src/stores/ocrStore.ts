@@ -84,6 +84,7 @@ export const useOcrStore = defineStore('ocr', () => {
 
   const chatMessages = ref<ChatMessage[]>([])
   const chatSending = ref(false)
+  const streamingMsgId = ref<string | null>(null)
 
   const exportOpen = ref(false)
   const exportTargetIds = ref<string[]>([])
@@ -381,23 +382,58 @@ export const useOcrStore = defineStore('ocr', () => {
     const doc = activeDocument.value
     if (!doc || !question.trim()) return
     const q = question.trim()
-    const tempId = `temp-${Date.now()}`
-    chatMessages.value.push({
-      id: tempId,
-      document_id: doc.id,
-      role: 'user',
-      content: q,
-      citations: [],
-      created_at: new Date().toISOString(),
-    })
+    const userId = `temp-u-${Date.now()}`
+    const botId = `stream-a-${Date.now()}`
+    chatMessages.value.push(
+      {
+        id: userId,
+        document_id: doc.id,
+        role: 'user',
+        content: q,
+        citations: [],
+        created_at: new Date().toISOString(),
+      },
+      {
+        id: botId,
+        document_id: doc.id,
+        role: 'assistant',
+        content: '',
+        citations: [],
+        created_at: new Date().toISOString(),
+      }
+    )
     chatSending.value = true
+    streamingMsgId.value = botId
+
+    const findBot = () => chatMessages.value.find((m) => m.id === botId)
+
     try {
-      const reply = await ocrApi.sendChat(doc.id, q)
-      chatMessages.value.push(reply)
+      await ocrApi.streamChat(doc.id, q, {
+        onCitations(cites) {
+          const bot = findBot()
+          if (bot) bot.citations = cites
+        },
+        onDelta(delta) {
+          const bot = findBot()
+          if (bot) bot.content += delta
+        },
+        onDone(saved) {
+          const idx = chatMessages.value.findIndex((m) => m.id === botId)
+          if (idx >= 0) chatMessages.value[idx] = saved
+        },
+        onError(msg) {
+          showError(msg)
+        },
+      })
     } catch (err: any) {
+      const bot = findBot()
+      if (bot && !bot.content) {
+        chatMessages.value = chatMessages.value.filter((m) => m.id !== botId)
+      }
       showError(err?.message || '对话失败')
     } finally {
       chatSending.value = false
+      streamingMsgId.value = null
     }
   }
 
@@ -462,6 +498,9 @@ export const useOcrStore = defineStore('ocr', () => {
       if (active && active.id === ev.document.id) {
         if (ev.type === 'doc_completed' || ev.type === 'doc_failed' || ev.type === 'doc_translated') {
           reloadActive()
+          loadDocumentExtras(active.id)
+        } else if (ev.type === 'doc_summaries_ready') {
+          loadDocumentExtras(active.id)
         } else {
           Object.assign(active, ev.document)
         }
@@ -521,6 +560,7 @@ export const useOcrStore = defineStore('ocr', () => {
     summaryLoading,
     chatMessages,
     chatSending,
+    streamingMsgId,
     exportOpen,
     exportTargetIds,
     init,

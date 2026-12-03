@@ -118,12 +118,12 @@
             <span class="card-title" :title="doc.filename">{{ doc.filename }}</span>
           </div>
 
-          <div class="card-tags">
-            <span class="chip">{{ STATUS_ZH[doc.status] || doc.status }}</span>
-            <span v-if="doc.country" class="chip">{{ doc.country }}</span>
-            <span v-for="l in doc.languages.slice(0, 2)" :key="l.code" class="chip">{{ l.name }}</span>
-            <span class="chip">{{ doc.page_count }} 页</span>
-            <span v-if="doc.translation_status === 'completed'" class="chip chip-blue">已译中文</span>
+          <div class="card-meta-line">
+            <span>{{ STATUS_ZH[doc.status] || doc.status }}</span>
+            <span v-if="doc.country"> · {{ doc.country }}</span>
+            <span v-if="doc.languages.length"> · {{ doc.languages[0].name }}</span>
+            <span> · {{ doc.page_count }} 页</span>
+            <span v-if="doc.translation_status === 'completed'" class="meta-ok"> · 已译中文</span>
           </div>
 
           <div class="card-foot" @click.stop>
@@ -289,18 +289,21 @@ function clearSearch() {
 }
 
 .doc-card {
-  padding: 16px;
-  border-radius: 10px;
+  padding: 18px;
+  border-radius: 12px;
   background: var(--c-panel);
   border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-sm);
   cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  transition: border-color 0.15s;
+  transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease), transform 0.2s var(--ease);
 }
 .doc-card:hover {
-  border-color: var(--c-accent);
+  border-color: var(--c-accent-line);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-2px);
 }
 
 .card-head {
@@ -321,15 +324,15 @@ function clearSearch() {
   text-overflow: ellipsis;
 }
 
-.card-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.card-meta-line {
+  color: var(--c-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.chip-blue {
+.meta-ok {
   color: var(--c-accent);
-  border-color: var(--c-accent-line);
-  background: var(--c-accent-soft);
+  font-weight: 600;
 }
 
 .card-foot {

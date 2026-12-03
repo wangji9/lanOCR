@@ -114,6 +114,7 @@ class Database:
                     content TEXT NOT NULL,
                     edited_content TEXT,
                     translated_content TEXT DEFAULT '',
+                    image_path TEXT DEFAULT '',
                     language_code TEXT DEFAULT '',
                     language_name TEXT DEFAULT '',
                     language_native TEXT DEFAULT '',
@@ -156,6 +157,7 @@ class Database:
             self._ensure_column(conn, "documents", "translation_status", "TEXT NOT NULL DEFAULT 'none'")
             self._ensure_column(conn, "pages", "translated_markdown", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "blocks", "translated_content", "TEXT DEFAULT ''")
+            self._ensure_column(conn, "blocks", "image_path", "TEXT DEFAULT ''")
 
     @staticmethod
     def _ensure_column(conn: sqlite3.Connection, table: str, col: str, col_def: str) -> None:
@@ -405,8 +407,8 @@ class Database:
                 INSERT OR REPLACE INTO blocks (
                     id, page_id, document_id, page_index, block_order, block_label,
                     bbox_json, polygon_json, content, edited_content, translated_content,
-                    language_code, language_name, language_native, confidence
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    image_path, language_code, language_name, language_native, confidence
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -421,6 +423,7 @@ class Database:
                         b["content"],
                         b.get("edited_content"),
                         b.get("translated_content", ""),
+                        b.get("image_path", ""),
                         b.get("language_code", ""),
                         b.get("language_name", ""),
                         b.get("language_native", ""),
@@ -466,6 +469,7 @@ class Database:
             b["bbox"] = json.loads(b.pop("bbox_json") or "[0,0,0,0]")
             b["polygon"] = json.loads(b.pop("polygon_json") or "[]")
             b.setdefault("translated_content", "")
+            b.setdefault("image_path", "")
             blocks_by_page.setdefault(b["page_id"], []).append(b)
 
         pages: list[dict[str, Any]] = []
@@ -487,6 +491,18 @@ class Database:
             if translated_content is not None:
                 conn.execute("UPDATE blocks SET translated_content = ? WHERE id = ?", (translated_content, block_id))
             row = conn.execute("SELECT * FROM blocks WHERE id = ?", (block_id,)).fetchone()
+            if not row:
+                return None
+            b = dict(row)
+            b["bbox"] = json.loads(b.pop("bbox_json") or "[0,0,0,0]")
+            b["polygon"] = json.loads(b.pop("polygon_json") or "[]")
+            return b
+
+    def get_block(self, doc_id: str, block_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM blocks WHERE document_id = ? AND id = ?", (doc_id, block_id)
+            ).fetchone()
             if not row:
                 return None
             b = dict(row)
@@ -617,6 +633,21 @@ class Database:
         ]
 
     # --- Summaries ---
+    def upsert_summary(self, doc_id: str, scope: str, ref_key: str, title: str, content: str) -> None:
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                "DELETE FROM summaries WHERE document_id = ? AND scope = ? AND ref_key = ?",
+                (doc_id, scope, ref_key),
+            )
+            conn.execute(
+                """
+                INSERT INTO summaries (id, document_id, scope, ref_key, title, content, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (f"{doc_id}:{scope}:{ref_key}", doc_id, scope, ref_key, title, content, now),
+            )
+
     def replace_summaries(self, doc_id: str, scope: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         now = utc_now()
         with self.connect() as conn:

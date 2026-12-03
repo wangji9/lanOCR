@@ -34,6 +34,7 @@ class ParsedBlock:
     language_name: str = ""
     language_native: str = ""
     confidence: float = 1.0
+    image_path: str = ""
 
 
 @dataclass
@@ -253,7 +254,13 @@ class PaddleOCRVLEngine:
                 outputs = list(pipeline.predict(image_paths))
                 if len(outputs) == len(image_paths):
                     return [
-                        self._build_parsed_page(outputs[i], page_indices[i], dims[i][0], dims[i][1])
+                        self._build_parsed_page(
+                            outputs[i],
+                            page_indices[i],
+                            dims[i][0],
+                            dims[i][1],
+                            source_image_path=image_paths[i],
+                        )
                         for i in range(len(image_paths))
                     ]
             except Exception as exc:
@@ -269,7 +276,42 @@ class PaddleOCRVLEngine:
     def parse_page(self, image_path: str, page_index: int) -> ParsedPage:
         return self.parse_pages_batch([image_path], [page_index])[0]
 
-    def _build_parsed_page(self, res: Any, page_index: int, width: int, height: int) -> ParsedPage:
+    def _crop_block_image(
+        self,
+        src_img: Image.Image,
+        figures_dir: Path,
+        page_index: int,
+        block_idx: int,
+        bbox: list[float],
+        width: int,
+        height: int,
+    ) -> str:
+        if len(bbox) < 4 or width <= 0 or height <= 0:
+            return ""
+        x1 = max(0, int(bbox[0]) - 4)
+        y1 = max(0, int(bbox[1]) - 4)
+        x2 = min(width, int(bbox[2]) + 4)
+        y2 = min(height, int(bbox[3]) + 4)
+        if (x2 - x1) < 16 or (y2 - y1) < 16:
+            return ""
+        figures_dir.mkdir(parents=True, exist_ok=True)
+        out_path = figures_dir / f"p{page_index:04d}_b{block_idx:03d}.png"
+        try:
+            crop = src_img.crop((x1, y1, x2, y2))
+            crop.save(out_path, format="PNG")
+            return str(out_path)
+        except Exception as exc:
+            logger.debug("Figure crop failed on page %d block %d: %s", page_index, block_idx, exc)
+            return ""
+
+    def _build_parsed_page(
+        self,
+        res: Any,
+        page_index: int,
+        width: int,
+        height: int,
+        source_image_path: str = "",
+    ) -> ParsedPage:
         data = _extract_res_dict(res)
         raw_blocks = data.get("parsing_res_list") or []
 
@@ -283,47 +325,62 @@ class PaddleOCRVLEngine:
 
         blocks: list[ParsedBlock] = []
         page_lang_dists: list[list[dict[str, Any]]] = []
+        src_img: Image.Image | None = None
+        figures_dir = Path(source_image_path).parent.parent / "figures" if source_image_path else None
 
-        for idx, rb in enumerate(raw_blocks):
-            if hasattr(rb, "to_dict"):
-                rb = rb.to_dict()
-            elif not isinstance(rb, dict):
-                rb = {
-                    "block_order": getattr(rb, "order", idx),
-                    "block_label": getattr(rb, "label", "text"),
-                    "block_bbox": getattr(rb, "bbox", [0, 0, width, height]),
-                    "block_polygon_points": getattr(rb, "polygon_points", None),
-                    "block_content": getattr(rb, "content", ""),
-                }
+        try:
+            for idx, rb in enumerate(raw_blocks):
+                if hasattr(rb, "to_dict"):
+                    rb = rb.to_dict()
+                elif not isinstance(rb, dict):
+                    rb = {
+                        "block_order": getattr(rb, "order", idx),
+                        "block_label": getattr(rb, "label", "text"),
+                        "block_bbox": getattr(rb, "bbox", [0, 0, width, height]),
+                        "block_polygon_points": getattr(rb, "polygon_points", None),
+                        "block_content": getattr(rb, "content", ""),
+                    }
 
-            label = _normalize_label(str(rb.get("block_label") or rb.get("label") or "text"))
-            bbox = _to_float_list(rb.get("block_bbox") or rb.get("bbox"))
-            polygon = _to_polygon(rb.get("block_polygon_points") or rb.get("polygon_points"), bbox)
-            content = str(rb.get("block_content") or rb.get("content") or "").strip()
-            order = int(rb.get("block_order") if rb.get("block_order") is not None else idx)
+                label = _normalize_label(str(rb.get("block_label") or rb.get("label") or "text"))
+                bbox = _to_float_list(rb.get("block_bbox") or rb.get("bbox"))
+                polygon = _to_polygon(rb.get("block_polygon_points") or rb.get("polygon_points"), bbox)
+                content = str(rb.get("block_content") or rb.get("content") or "").strip()
+                order = int(rb.get("block_order") if rb.get("block_order") is not None else idx)
 
-            if not content and label not in ("figure", "chart", "seal"):
-                continue
+                if not content and label not in ("figure", "chart", "seal"):
+                    continue
 
-            lang_dist = detect_languages_in_text(content)
-            if lang_dist:
-                page_lang_dists.append(lang_dist)
-            lang_code, lang_name, lang_native = detect_primary_language(content)
+                cropped_path = ""
+                if source_image_path and figures_dir is not None and label in ("figure", "chart", "seal"):
+                    if src_img is None:
+                        src_img = Image.open(source_image_path)
+                    cropped_path = self._crop_block_image(
+                        src_img, figures_dir, page_index, idx, bbox, width, height
+                    )
 
-            blocks.append(
-                ParsedBlock(
-                    id=str(uuid.uuid4()),
-                    block_order=order,
-                    block_label=label,
-                    bbox=bbox,
-                    polygon=polygon,
-                    content=content,
-                    language_code=lang_code,
-                    language_name=lang_name,
-                    language_native=lang_native,
-                    confidence=float(rb.get("score", 1.0) or 1.0),
+                lang_dist = detect_languages_in_text(content)
+                if lang_dist:
+                    page_lang_dists.append(lang_dist)
+                lang_code, lang_name, lang_native = detect_primary_language(content)
+
+                blocks.append(
+                    ParsedBlock(
+                        id=str(uuid.uuid4()),
+                        block_order=order,
+                        block_label=label,
+                        bbox=bbox,
+                        polygon=polygon,
+                        content=content,
+                        language_code=lang_code,
+                        language_name=lang_name,
+                        language_native=lang_native,
+                        confidence=float(rb.get("score", 1.0) or 1.0),
+                        image_path=cropped_path,
+                    )
                 )
-            )
+        finally:
+            if src_img is not None:
+                src_img.close()
 
         blocks.sort(key=lambda b: b.block_order)
         for seq_idx, blk in enumerate(blocks):

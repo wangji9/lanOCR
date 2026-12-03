@@ -77,23 +77,26 @@
   --fs-h2: 16pt;
   --fs-h3: 14pt;
 
-  /* PaddleOCR crisp neutral & blue palette */
-  --c-bg: #f6f8fb;
+  /* PaddleOCR crisp neutral & cobalt palette */
+  --c-bg: #f5f7fb;
   --c-panel: #ffffff;
-  --c-canvas: #f2f4f8;
-  --c-hover: #f3f5f9;
-  --c-border: #e6e8ee;
-  --c-border-strong: #d0d5dd;
-  --c-text: #1d2129;
-  --c-text-2: #4e5969;
-  --c-text-3: #6b7280;
-  --c-accent: #3b5bdb;
-  --c-accent-hover: #2f49b8;
-  --c-accent-soft: #eef2ff;
-  --c-accent-line: rgba(59, 91, 219, 0.55);
+  --c-canvas: #eff2f8;
+  --c-hover: #f2f5fc;
+  --c-border: #e4e8f0;
+  --c-border-strong: #cfd6e3;
+  --c-text: #1a1f29;
+  --c-text-2: #4b5565;
+  --c-text-3: #647082;
+  --c-accent: #3151d8;
+  --c-accent-hover: #2541b8;
+  --c-accent-soft: #ecf0ff;
+  --c-accent-line: rgba(49, 81, 216, 0.52);
   --c-danger: #c92a2a;
+  --shadow-sm: 0 2px 8px rgba(17, 24, 39, 0.04);
+  --shadow-md: 0 10px 28px rgba(17, 24, 39, 0.07);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 
-  --radius: 8px;
+  --radius: 10px;
   --header-h: 56px;
   --bar-h: 50px;
   --sidebar-w: 268px;

@@ -160,6 +160,72 @@ export const ocrApi = {
     })
   },
 
+  async streamChat(
+    docId: string,
+    question: string,
+    handlers: {
+      onCitations?: (citations: ChatMessage['citations']) => void
+      onDelta?: (delta: string) => void
+      onDone?: (msg: ChatMessage) => void
+      onError?: (message: string) => void
+    }
+  ): Promise<void> {
+    const resp = await fetch(`${API_BASE}/documents/${docId}/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question }),
+    })
+    if (!resp.ok || !resp.body) {
+      let msg = `对话请求失败 (${resp.status})`
+      try {
+        const data = await resp.json()
+        if (data?.detail) msg = String(data.detail)
+      } catch {
+        // ignore
+      }
+      throw new Error(msg)
+    }
+
+    const reader = resp.body.getReader()
+    const decoder = new TextDecoder('utf-8')
+    let buffer = ''
+
+    const processLine = (line: string) => {
+      const trimmed = line.trim()
+      if (!trimmed.startsWith('data:')) return
+      const jsonStr = trimmed.slice(5).trim()
+      if (!jsonStr) return
+      try {
+        const ev = JSON.parse(jsonStr)
+        if (ev.type === 'citations' && ev.citations) {
+          handlers.onCitations?.(ev.citations)
+        } else if (ev.type === 'delta' && ev.content) {
+          handlers.onDelta?.(String(ev.content))
+        } else if (ev.type === 'done' && ev.message) {
+          handlers.onDone?.(ev.message as ChatMessage)
+        } else if (ev.type === 'error') {
+          handlers.onError?.(String(ev.message || '对话失败'))
+        }
+      } catch {
+        // ignore malformed chunk
+      }
+    }
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const ln of lines) {
+        processLine(ln)
+      }
+    }
+    if (buffer.trim()) {
+      processLine(buffer)
+    }
+  },
+
   clearChat(docId: string): Promise<{ cleared: string }> {
     return request<{ cleared: string }>(`/documents/${docId}/chat`, {
       method: 'DELETE',

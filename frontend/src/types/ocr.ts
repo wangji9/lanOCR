@@ -27,6 +27,7 @@ export interface BlockItem {
   language_name: string
   language_native: string
   confidence: number
+  image_url?: string
 }
 
 export interface PageItem {
