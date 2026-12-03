@@ -19,6 +19,16 @@ from app.core.database import db
 
 logger = logging.getLogger("lanocr.ai")
 
+TRANSLATE_DOMAIN_CONSTRAINT = (
+    "翻译的大多是古代的汉学文献。请特别注意识别文中的旧式中文音译和清末民初历史风物，"
+    "务必还原为准确的中国历史专有名词、典籍名和地道中文表达，避免直译。"
+)
+TRANSLATE_SYSTEM_PROMPT = (
+    "你是精通多语种（含德语、法语、英语、拉丁语及高棉语/柬埔寨语、泰语等东南亚小语种）"
+    "与古代汉学文献、清末民初史料的资深文献翻译专家。"
+    + TRANSLATE_DOMAIN_CONSTRAINT
+)
+
 
 def _strip_think_tags(text: str) -> str:
     return re.sub(r"<think>[\s\S]*?</think>", "", text or "", flags=re.IGNORECASE).strip()
@@ -350,6 +360,30 @@ class PaddleAIService:
             chunks.append("\n".join(buf))
         return chunks
 
+    @staticmethod
+    def _build_translate_messages(src_desc: str, body: str, batched: bool = False) -> list[dict[str, str]]:
+        if batched:
+            prompt = (
+                f"请将下面以 `<<<B0>>>`、`<<<B1>>>` 等标记分段的多段{src_desc}文本，分别精准、忠实地翻译为自然流畅的简体中文。\n"
+                f"领域要求：{TRANSLATE_DOMAIN_CONSTRAINT}\n"
+                "格式要求：\n"
+                "1. 必须严格保留每一段的起始标记行 `<<<B数字>>>`，顺序与原文完全一致；\n"
+                "2. 保留数字、公式及 HTML/Markdown 表格标签；\n"
+                "3. 只输出标记和对应的简体中文译文，不要附加任何解释或评论：\n\n"
+                f"{body}"
+            )
+        else:
+            prompt = (
+                f"请将以下{src_desc}文本精准、忠实地翻译为自然流畅的简体中文。\n"
+                f"领域要求：{TRANSLATE_DOMAIN_CONSTRAINT}\n"
+                "格式要求：保留数字、公式及 HTML/Markdown 表格标签，只输出简体中文译文，不要附加任何解释或评论：\n\n"
+                f"{body}"
+            )
+        return [
+            {"role": "system", "content": TRANSLATE_SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ]
+
     def translate_text_to_zh(self, text: str, source_lang_name: str = "") -> str:
         clean = (text or "").strip()
         if not clean:
@@ -357,18 +391,7 @@ class PaddleAIService:
         src_desc = source_lang_name or "原文语言"
         out_parts: list[str] = []
         for chunk in self._split_chunks(clean, max_chars=2600):
-            prompt = (
-                f"请将以下{src_desc}文本精准、忠实地翻译为自然流畅的简体中文。\n"
-                "要求：保留人名、地名、机构专有名词、数字、公式及 HTML/Markdown 表格标签，只输出简体中文译文，不要附加任何解释或评论：\n\n"
-                f"{chunk}"
-            )
-            messages = [
-                {
-                    "role": "system",
-                    "content": "你是精通多语种及东南亚小语种（含高棉语/柬埔寨语、泰语、德语、法语、英语等）的专业文献翻译模型。",
-                },
-                {"role": "user", "content": prompt},
-            ]
+            messages = self._build_translate_messages(src_desc, chunk, batched=False)
             last_err: Exception | None = None
             translated = ""
             for attempt in range(2):
@@ -402,22 +425,8 @@ class PaddleAIService:
         langs = [it.get("lang", "").strip() for it in items if it.get("lang", "").strip()]
         src_desc = langs[0] if langs else "原文语言"
         body = "\n\n".join(f"<<<B{i}>>>\n{it['src']}" for i, it in enumerate(items))
-        prompt = (
-            f"请将下面以 `<<<B0>>>`、`<<<B1>>>` 等标记分段的多段{src_desc}文本，分别精准、忠实地翻译为自然流畅的简体中文。\n"
-            "要求：\n"
-            "1. 必须严格保留每一段的起始标记行 `<<<B数字>>>`，顺序与原文完全一致；\n"
-            "2. 保留人名、地名、机构专有名词、数字、公式及 HTML/Markdown 表格标签；\n"
-            "3. 只输出标记和对应的简体中文译文，不要附加任何解释或评论：\n\n"
-            f"{body}"
-        )
         raw = self._chat_completion(
-            [
-                {
-                    "role": "system",
-                    "content": "你是精通多语种及东南亚小语种（含高棉语/柬埔寨语、泰语、德语、法语、英语等）的专业文献翻译模型。",
-                },
-                {"role": "user", "content": prompt},
-            ],
+            self._build_translate_messages(src_desc, body, batched=True),
             temperature=0.08,
             max_tokens=3072,
             task_type="translate",
