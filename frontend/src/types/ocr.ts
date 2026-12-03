@@ -98,6 +98,9 @@ export interface BatchItem {
   created_at: string
   updated_at: string
   documents: DocumentSummary[]
+  created_docs?: number
+  skipped_existing_docs?: number
+  resumed_docs?: number
 }
 
 export interface SearchHit {
@@ -277,6 +280,7 @@ export const QUALITY_ZH: Record<string, string> = {
 export const STATUS_ZH: Record<string, string> = {
   queued: '排队中',
   processing: '识别中',
+  paused: '已暂停',
   completed: '已完成',
   failed: '失败',
 }

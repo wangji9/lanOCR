@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import shutil
 import uuid
 from pathlib import Path
@@ -9,7 +10,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
 from app.core.config import settings
-from app.core.database import db
+from app.core.database import db, utc_now
 from app.models.schemas import (
     BatchOut,
     BlockOut,
@@ -36,6 +37,20 @@ def _safe_filename(name: str) -> str:
     return clean.replace("/", "_").replace("\\", "_")
 
 
+def _safe_disk_filename(orig_name: str, file_sha256: str = "") -> str:
+    """Keep disk filenames safely under Linux NAME_MAX (255 bytes) even for long CJK names."""
+    p = Path(orig_name or "document")
+    ext = p.suffix.lower()[:16]
+    raw_stem = (p.stem or "doc").encode("utf-8")
+    if len(raw_stem) <= 80:
+        safe_stem = p.stem or "doc"
+    else:
+        clipped = raw_stem[:80].decode("utf-8", errors="ignore").rstrip(" _-.")
+        suffix = (file_sha256[:8] if file_sha256 else uuid.uuid4().hex[:8])
+        safe_stem = f"{clipped or 'doc'}_{suffix}"
+    return f"{safe_stem}{ext}"
+
+
 @router.post("/upload", response_model=BatchOut)
 async def upload_documents(
     files: list[UploadFile] = File(...),
@@ -52,11 +67,17 @@ async def upload_documents(
         preprocess_mode = "auto"
 
     settings.ensure_dirs()
+    tmp_dir = settings.upload_dir / "_tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
     batch_id = str(uuid.uuid4())
     effective_category = category.strip() or "默认文档集"
 
     created_docs: list[dict[str, Any]] = []
+    reused_docs: list[dict[str, Any]] = []
     staged_docs: list[dict[str, Any]] = []
+    skipped_existing_docs = 0
+    resumed_docs = 0
+    seen_hashes_in_req: set[str] = set()
     max_bytes = settings.max_upload_mb * 1024 * 1024
 
     for up in files:
@@ -68,22 +89,54 @@ async def upload_documents(
                 continue
             raise HTTPException(status_code=400, detail=f"不支持的文件格式: {orig_name}")
 
+        tmp_path = tmp_dir / f"{uuid.uuid4().hex}{ext}"
+        hasher = hashlib.sha256()
+        size = 0
+        try:
+            with tmp_path.open("wb") as f:
+                while True:
+                    chunk = await up.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise HTTPException(status_code=413, detail=f"文件超过大小上限 ({settings.max_upload_mb}MB): {orig_name}")
+                    hasher.update(chunk)
+                    f.write(chunk)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+        file_sha256 = hasher.hexdigest()
+        if file_sha256 in seen_hashes_in_req:
+            tmp_path.unlink(missing_ok=True)
+            skipped_existing_docs += 1
+            continue
+        seen_hashes_in_req.add(file_sha256)
+
+        existing = db.find_existing_document(file_sha256, orig_name, size)
+        if existing:
+            tmp_path.unlink(missing_ok=True)
+            if not existing.get("file_sha256"):
+                db.update_document(existing["id"], file_sha256=file_sha256)
+            if existing.get("status") == "completed":
+                skipped_existing_docs += 1
+                reused_docs.append(existing)
+            elif existing.get("status") in ("paused", "failed"):
+                resumed = task_manager.resume_document(existing["id"], force_reocr=False)
+                resumed_docs += 1
+                reused_docs.append(resumed or existing)
+            else:
+                skipped_existing_docs += 1
+                reused_docs.append(existing)
+            continue
+
         doc_id = str(uuid.uuid4())
         doc_upload_dir = settings.upload_dir / doc_id
         doc_upload_dir.mkdir(parents=True, exist_ok=True)
-        dest_path = doc_upload_dir / orig_name
-
-        size = 0
-        with dest_path.open("wb") as f:
-            while True:
-                chunk = await up.read(1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > max_bytes:
-                    dest_path.unlink(missing_ok=True)
-                    raise HTTPException(status_code=413, detail=f"文件超过大小上限 ({settings.max_upload_mb}MB): {orig_name}")
-                f.write(chunk)
+        disk_name = _safe_disk_filename(orig_name, file_sha256)
+        dest_path = doc_upload_dir / disk_name
+        shutil.move(str(tmp_path), str(dest_path))
 
         rel_parent = str(Path(raw_rel).parent).replace("\\", "/")
         folder_note = f"目录路径：{rel_parent}" if rel_parent and rel_parent != "." else ""
@@ -93,13 +146,33 @@ async def upload_documents(
                 "filename": orig_name,
                 "file_ext": ext,
                 "file_size": size,
+                "file_sha256": file_sha256,
                 "source_path": str(dest_path),
                 "notes": folder_note,
             }
         )
 
-    if not staged_docs:
+    if not staged_docs and not reused_docs:
         raise HTTPException(status_code=400, detail="未检测到可解析的文档文件（支持 PDF / Word / 图片）")
+
+    if not staged_docs:
+        now = utc_now()
+        return {
+            "id": batch_id,
+            "name": batch_name.strip() or f"{effective_category} · 跳过已识别 {skipped_existing_docs} 份",
+            "preprocess_mode": preprocess_mode,
+            "status": "completed",
+            "total_docs": len(reused_docs),
+            "completed_docs": sum(1 for d in reused_docs if d.get("status") == "completed"),
+            "failed_docs": sum(1 for d in reused_docs if d.get("status") == "failed"),
+            "progress": 100.0,
+            "created_at": now,
+            "updated_at": now,
+            "documents": reused_docs,
+            "created_docs": 0,
+            "skipped_existing_docs": skipped_existing_docs,
+            "resumed_docs": resumed_docs,
+        }
 
     effective_batch_name = batch_name.strip() or f"{effective_category} · {len(staged_docs)} 份文档"
     db.create_batch(batch_id, effective_batch_name, preprocess_mode, len(staged_docs))
@@ -111,6 +184,7 @@ async def upload_documents(
             filename=item["filename"],
             file_ext=item["file_ext"],
             file_size=item["file_size"],
+            file_sha256=item["file_sha256"],
             source_path=item["source_path"],
             category=effective_category,
             preprocess_mode=preprocess_mode,
@@ -124,8 +198,26 @@ async def upload_documents(
 
     batch = db.get_batch(batch_id)
     assert batch is not None
-    batch["documents"] = created_docs
+    batch["documents"] = created_docs + reused_docs
+    batch["created_docs"] = len(created_docs)
+    batch["skipped_existing_docs"] = skipped_existing_docs
+    batch["resumed_docs"] = resumed_docs
     return batch
+
+
+@router.post("/tasks/pause-all")
+def pause_all_tasks() -> dict[str, int]:
+    return task_manager.pause_all_tasks()
+
+
+@router.post("/tasks/resume-all")
+def resume_all_tasks() -> dict[str, int]:
+    return task_manager.resume_all_tasks()
+
+
+@router.post("/deduplicate")
+def deduplicate_documents() -> dict[str, int]:
+    return db.deduplicate_queued_documents()
 
 
 @router.get("", response_model=list[DocumentSummary])
@@ -295,10 +387,27 @@ def update_document_meta(doc_id: str, body: UpdateDocumentMetaRequest) -> dict[s
     return doc
 
 
+@router.post("/{doc_id}/pause", response_model=DocumentSummary)
+def pause_document_endpoint(doc_id: str) -> dict[str, Any]:
+    doc = task_manager.pause_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return doc
+
+
+@router.post("/{doc_id}/resume", response_model=DocumentSummary)
+def resume_document_endpoint(doc_id: str, force_reocr: bool = Query(False)) -> dict[str, Any]:
+    doc = task_manager.resume_document(doc_id, force_reocr=force_reocr)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return doc
+
+
 @router.post("/{doc_id}/reprocess", response_model=DocumentSummary)
 def reprocess_document(
     doc_id: str,
     preprocess_mode: str | None = Query(None),
+    force: bool = Query(True),
 ) -> dict[str, Any]:
     doc = db.get_document(doc_id)
     if not doc:
@@ -306,18 +415,23 @@ def reprocess_document(
     updates: dict[str, Any] = {
         "status": "queued",
         "stage": "重新排队中",
-        "progress": 0.0,
-        "processed_pages": 0,
-        "translation_status": "none",
-        "translated_pages": 0,
-        "translation_progress": 0.0,
         "error_message": "",
     }
+    if force:
+        updates.update(
+            {
+                "progress": 0.0,
+                "processed_pages": 0,
+                "translation_status": "none",
+                "translated_pages": 0,
+                "translation_progress": 0.0,
+            }
+        )
     if preprocess_mode in {"auto", "photo", "scan", "electronic", "none"}:
         updates["preprocess_mode"] = preprocess_mode
     doc = db.update_document(doc_id, **updates)
     assert doc is not None
-    task_manager.submit_document(doc_id)
+    task_manager.submit_document(doc_id, force_reocr=force)
     return doc
 
 

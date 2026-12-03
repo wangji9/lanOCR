@@ -202,6 +202,24 @@
           <div class="card-foot" @click.stop>
             <span class="cat-txt">{{ doc.category || '默认文档集' }}</span>
             <div class="foot-btns">
+              <button
+                v-if="doc.status === 'paused' || doc.status === 'failed' || (doc.status === 'completed' && (doc.translation_status === 'paused' || doc.translation_status === 'failed'))"
+                type="button"
+                class="btn btn-sm btn-primary"
+                title="从已保存断点继续完成"
+                @click="store.resumeDocument(doc.id)"
+              >
+                继续
+              </button>
+              <button
+                v-else-if="doc.status === 'queued' || doc.status === 'processing'"
+                type="button"
+                class="btn btn-sm"
+                title="暂停任务并保存已完成页进度"
+                @click="store.pauseDocument(doc.id)"
+              >
+                暂停
+              </button>
               <button class="btn btn-sm" @click="store.openDocument(doc.id)">阅读</button>
               <button class="btn btn-sm" title="编辑信息" @click="startEdit(doc)">编辑</button>
               <button

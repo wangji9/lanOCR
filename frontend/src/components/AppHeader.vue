@@ -25,8 +25,28 @@
     <div class="right">
       <span v-if="store.activeProcessing > 0" class="proc-badge">
         <i class="pulse-dot" />
-        正在解析 {{ store.activeProcessing }} 份
+        正在处理 {{ store.activeProcessing }} 份
       </span>
+
+      <button
+        v-if="store.activeProcessing > 0"
+        type="button"
+        class="btn header-ctrl-btn"
+        title="安全暂停队列中的任务，保留已完成页面供下次断点续跑"
+        @click="store.pauseAllTasks()"
+      >
+        暂停任务
+      </button>
+
+      <button
+        v-if="store.resumableCount > 0"
+        type="button"
+        class="btn header-resume-btn"
+        title="从断点处继续未完成的识别或翻译任务"
+        @click="store.resumeAllTasks()"
+      >
+        断点续跑（{{ store.resumableCount }}）
+      </button>
 
       <button
         class="btn header-api-btn"
@@ -143,11 +163,18 @@ const activeApiText = computed(() => {
   }
 }
 
+.header-ctrl-btn,
+.header-resume-btn,
 .header-api-btn {
   height: 38px;
   padding: 0 14px;
   border-color: var(--c-border-strong);
   font-weight: 600;
+}
+.header-resume-btn {
+  background: #eff6ff;
+  border-color: var(--c-accent-line);
+  color: var(--c-accent);
 }
 
 .header-rag-btn {

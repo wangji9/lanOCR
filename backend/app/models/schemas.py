@@ -101,6 +101,9 @@ class BatchOut(BaseModel):
     created_at: str
     updated_at: str
     documents: list[DocumentSummary] = Field(default_factory=list)
+    created_docs: int = 0
+    skipped_existing_docs: int = 0
+    resumed_docs: int = 0
 
 
 class UpdateBlockRequest(BaseModel):

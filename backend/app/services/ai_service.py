@@ -455,7 +455,7 @@ class PaddleAIService:
         raw = self._chat_completion(
             self._build_translate_messages(src_desc, body, batched=True),
             temperature=0.08,
-            max_tokens=3072,
+            max_tokens=2048,
             task_type="translate",
         )
         matches = list(re.finditer(r"<<<\s*B(\d+)\s*>>>", raw))
@@ -465,7 +465,7 @@ class PaddleAIService:
             if not (0 <= blk_idx < len(items)):
                 continue
             end_pos = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw)
-            seg = raw[m.end() : end_pos].strip()
+            seg = re.sub(r"<<<\s*B\d+\s*>>>", "", raw[m.end() : end_pos]).strip()
             if seg:
                 parsed[items[blk_idx]["id"]] = seg
         return parsed
@@ -489,13 +489,13 @@ class PaddleAIService:
                 pending.append({"id": b["id"], "src": src, "lang": b.get("language_name", "")})
 
         if pending:
-            # Group blocks on the same page into <=1800 char / <=6 block packets to minimize LLM round-trips
+            # Group blocks on the same page into <=1500 char / <=5 block packets so each response stays fast and bounded
             batches: list[list[dict[str, Any]]] = []
             cur_batch: list[dict[str, Any]] = []
             cur_chars = 0
             for item in pending:
                 slen = len(item["src"])
-                if cur_batch and (cur_chars + slen > 1800 or len(cur_batch) >= 6):
+                if cur_batch and (cur_chars + slen > 1500 or len(cur_batch) >= 5):
                     batches.append(cur_batch)
                     cur_batch = [item]
                     cur_chars = slen
@@ -560,6 +560,7 @@ class PaddleAIService:
         doc_id: str,
         force: bool = False,
         progress_cb: Callable[[int, int, float], None] | None = None,
+        should_pause: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         doc = db.get_document(doc_id)
         if not doc:
@@ -572,7 +573,7 @@ class PaddleAIService:
         total_pages = len(pages)
         pending_pages: list[dict[str, Any]] = []
         done_count = 0
-        for p in pages:
+        for p in sorted(pages, key=lambda x: x["page_index"]):
             blocks = p.get("blocks", [])
             has_pending = any(
                 (b.get("edited_content") or b.get("content") or "").strip()
@@ -596,45 +597,63 @@ class PaddleAIService:
 
         runtime = self.resolve_runtime_llm("translate")
         model_scheduler.acquire_translation(doc_id)
+        paused_mid = False
         try:
             if pending_pages:
-                if runtime["is_local"]:
-                    model_scheduler.prepare_llm(runtime["model"], is_local=True)
-                max_workers = 12 if not runtime["is_local"] else max(6, settings.translate_workers)
-                workers = max(1, min(len(pending_pages), max_workers))
-                prog_lock = threading.Lock()
-                failed_pages = 0
+                with model_scheduler.llm_phase(runtime["model"], is_local=runtime["is_local"]):
+                    max_workers = 12 if not runtime["is_local"] else min(4, max(2, settings.translate_workers))
+                    workers = max(1, min(len(pending_pages), max_workers))
+                    prog_lock = threading.Lock()
+                    failed_pages = 0
 
-                with concurrent.futures.ThreadPoolExecutor(
-                    max_workers=workers,
-                    thread_name_prefix="lanocr-doctrans",
-                ) as pool:
-                    futures = [
-                        pool.submit(self.translate_blocks_subset, p["id"], p.get("blocks", []), force)
-                        for p in pending_pages
-                    ]
-                    for fut in concurrent.futures.as_completed(futures):
-                        page_ok = True
-                        try:
-                            fut.result()
-                        except Exception as exc:
-                            page_ok = False
-                            failed_pages += 1
-                            logger.warning("Parallel page translation error in %s: %s", doc_id, exc)
-                        if page_ok:
-                            with prog_lock:
-                                done_count += 1
-                                pct = round((done_count / max(1, total_pages)) * 100.0, 1)
-                                db.update_document(
-                                    doc_id,
-                                    translated_pages=done_count,
-                                    translation_progress=pct,
-                                )
-                            if progress_cb:
-                                progress_cb(done_count, total_pages, pct)
+                    with concurrent.futures.ThreadPoolExecutor(
+                        max_workers=workers,
+                        thread_name_prefix="lanocr-doctrans",
+                    ) as pool:
+                        # Dispatch in small sliding windows so pauses stop promptly without canceling 100+ queued blocks
+                        window = workers * 2
+                        for start in range(0, len(pending_pages), window):
+                            if should_pause and should_pause():
+                                paused_mid = True
+                                break
+                            batch_pages = pending_pages[start : start + window]
+                            futures = [
+                                pool.submit(self.translate_blocks_subset, p["id"], p.get("blocks", []), force)
+                                for p in batch_pages
+                            ]
+                            for fut in concurrent.futures.as_completed(futures):
+                                page_ok = True
+                                try:
+                                    fut.result()
+                                except Exception as exc:
+                                    page_ok = False
+                                    failed_pages += 1
+                                    logger.warning("Parallel page translation error in %s: %s", doc_id, exc)
+                                if page_ok:
+                                    with prog_lock:
+                                        done_count += 1
+                                        pct = round((done_count / max(1, total_pages)) * 100.0, 1)
+                                        db.update_document(
+                                            doc_id,
+                                            translated_pages=done_count,
+                                            translation_progress=pct,
+                                        )
+                                    if progress_cb:
+                                        progress_cb(done_count, total_pages, pct)
 
-                if failed_pages >= len(pending_pages):
-                    raise RuntimeError("全部待译页面均翻译失败，请检查模型服务或 API 配置")
+                    if paused_mid:
+                        pct = round((done_count / max(1, total_pages)) * 100.0, 1)
+                        updated_doc = db.update_document(
+                            doc_id,
+                            translation_status="paused",
+                            translated_pages=done_count,
+                            translation_progress=pct,
+                        )
+                        assert updated_doc is not None
+                        return updated_doc
+
+                    if failed_pages >= len(pending_pages):
+                        raise RuntimeError("全部待译页面均翻译失败，请检查模型服务或 API 配置")
 
             updated_doc = db.update_document(
                 doc_id,
@@ -697,7 +716,13 @@ class PaddleAIService:
             "content": content,
         }
 
-    def generate_summaries(self, doc_id: str, scope: str = "document", force: bool = False) -> list[dict[str, Any]]:
+    def generate_summaries(
+        self,
+        doc_id: str,
+        scope: str = "document",
+        force: bool = False,
+        should_pause: Callable[[], bool] | None = None,
+    ) -> list[dict[str, Any]]:
         doc = db.get_document(doc_id)
         if not doc:
             raise ValueError("文档不存在")
@@ -706,12 +731,6 @@ class PaddleAIService:
             return []
 
         pages_sorted = sorted(pages, key=lambda p: p["page_index"])
-        runtime = self.resolve_runtime_llm("general")
-        if runtime["is_local"]:
-            # Explicitly unload translation or other conflicting models before running AI summaries
-            model_scheduler.unload_ollama_models(keep_model=runtime["model"])
-            model_scheduler.prepare_llm(runtime["model"], is_local=True)
-
         if not force:
             cached = db.list_summaries(doc_id, scope)
             if scope != "page" and cached:
@@ -721,22 +740,24 @@ class PaddleAIService:
                 missing_pages = [p for p in pages_sorted if str(p["page_index"]) not in existing_refs]
                 if not missing_pages:
                     return db.list_summaries(doc_id, "page")
+            else:
+                missing_pages = pages_sorted
+        else:
+            missing_pages = pages_sorted
+
+        runtime = self.resolve_runtime_llm("general")
+        with model_scheduler.llm_phase(runtime["model"], is_local=runtime["is_local"]):
+            if scope == "page":
+                if force:
+                    db.replace_summaries(doc_id, "page", [])
                 for p in missing_pages:
+                    if should_pause and should_pause():
+                        break
                     try:
                         self.summarize_single_page(doc_id, p["page_index"], p.get("blocks", []))
                     except Exception as exc:
-                        logger.warning("Backfill page %d summary failed: %s", p["page_index"], exc)
+                        logger.warning("Sequential page %d summary failed: %s", p["page_index"], exc)
                 return db.list_summaries(doc_id, "page")
-
-        if scope == "page":
-            if force:
-                db.replace_summaries(doc_id, "page", [])
-            for p in pages_sorted:
-                try:
-                    self.summarize_single_page(doc_id, p["page_index"], p.get("blocks", []))
-                except Exception as exc:
-                    logger.warning("Sequential page %d summary failed: %s", p["page_index"], exc)
-            return db.list_summaries(doc_id, "page")
 
         items: list[dict[str, Any]] = []
         if scope == "document":
@@ -963,7 +984,6 @@ class PaddleAIService:
         runtime = self.resolve_runtime_llm("general")
         if runtime["is_local"]:
             self.touch()
-            model_scheduler.prepare_llm(runtime["model"], is_local=True)
         url = runtime["base_url"] + "/chat/completions"
         headers = {"Authorization": f"Bearer {runtime['api_key']}"}
         char_limit = 4400 if runtime["is_local"] else 16000
@@ -974,67 +994,68 @@ class PaddleAIService:
         pending_buf = ""
 
         try:
-            with httpx.Client(timeout=120.0) as client:
-                for attempt in range(2):
-                    payload = {
-                        "model": runtime["model"],
-                        "messages": work_msgs,
-                        "temperature": 0.2,
-                        "max_tokens": 1200 if runtime["is_local"] else 1800,
-                        "stream": True,
-                    }
-                    with client.stream("POST", url, json=payload, headers=headers) as resp:
-                        if resp.status_code == 400 and attempt == 0:
-                            err_body = resp.read().decode("utf-8", errors="ignore").lower()
-                            if "context" in err_body or "n_ctx" in err_body or "exceed_context_size" in err_body:
-                                cur_max = max(
-                                    (len(m.get("content") or "") for m in work_msgs if m.get("role") == "user"),
-                                    default=3000,
-                                )
-                                work_msgs = self._cap_messages_chars(work_msgs, max_user_chars=max(1200, int(cur_max * 0.55)))
-                                continue
-                        resp.raise_for_status()
-                        for raw_line in resp.iter_lines():
-                            if not raw_line:
-                                continue
-                            line = raw_line[5:].strip() if raw_line.startswith("data:") else raw_line.strip()
-                            if not line or line == "[DONE]":
-                                continue
-                            try:
-                                data = json.loads(line)
-                            except json.JSONDecodeError:
-                                continue
-                            delta = (data.get("choices") or [{}])[0].get("delta", {}).get("content") or ""
-                            if not delta:
-                                continue
+            with model_scheduler.llm_phase(runtime["model"], is_local=runtime["is_local"], urgent=True):
+                with httpx.Client(timeout=120.0) as client:
+                    for attempt in range(2):
+                        payload = {
+                            "model": runtime["model"],
+                            "messages": work_msgs,
+                            "temperature": 0.2,
+                            "max_tokens": 1200 if runtime["is_local"] else 1800,
+                            "stream": True,
+                        }
+                        with client.stream("POST", url, json=payload, headers=headers) as resp:
+                            if resp.status_code == 400 and attempt == 0:
+                                err_body = resp.read().decode("utf-8", errors="ignore").lower()
+                                if "context" in err_body or "n_ctx" in err_body or "exceed_context_size" in err_body:
+                                    cur_max = max(
+                                        (len(m.get("content") or "") for m in work_msgs if m.get("role") == "user"),
+                                        default=3000,
+                                    )
+                                    work_msgs = self._cap_messages_chars(work_msgs, max_user_chars=max(1200, int(cur_max * 0.55)))
+                                    continue
+                            resp.raise_for_status()
+                            for raw_line in resp.iter_lines():
+                                if not raw_line:
+                                    continue
+                                line = raw_line[5:].strip() if raw_line.startswith("data:") else raw_line.strip()
+                                if not line or line == "[DONE]":
+                                    continue
+                                try:
+                                    data = json.loads(line)
+                                except json.JSONDecodeError:
+                                    continue
+                                delta = (data.get("choices") or [{}])[0].get("delta", {}).get("content") or ""
+                                if not delta:
+                                    continue
 
-                            pending_buf += delta
-                            emit_parts: list[str] = []
-                            while pending_buf:
-                                if in_think:
-                                    end_idx = pending_buf.lower().find("</think>")
-                                    if end_idx == -1:
-                                        if len(pending_buf) > 16:
-                                            pending_buf = pending_buf[-16:]
-                                        break
-                                    pending_buf = pending_buf[end_idx + 8 :]
-                                    in_think = False
-                                else:
-                                    start_idx = pending_buf.lower().find("<think>")
-                                    if start_idx == -1:
-                                        emit_parts.append(pending_buf)
-                                        pending_buf = ""
+                                pending_buf += delta
+                                emit_parts: list[str] = []
+                                while pending_buf:
+                                    if in_think:
+                                        end_idx = pending_buf.lower().find("</think>")
+                                        if end_idx == -1:
+                                            if len(pending_buf) > 16:
+                                                pending_buf = pending_buf[-16:]
+                                            break
+                                        pending_buf = pending_buf[end_idx + 8 :]
+                                        in_think = False
                                     else:
-                                        if start_idx > 0:
-                                            emit_parts.append(pending_buf[:start_idx])
-                                        pending_buf = pending_buf[start_idx + 7 :]
-                                        in_think = True
+                                        start_idx = pending_buf.lower().find("<think>")
+                                        if start_idx == -1:
+                                            emit_parts.append(pending_buf)
+                                            pending_buf = ""
+                                        else:
+                                            if start_idx > 0:
+                                                emit_parts.append(pending_buf[:start_idx])
+                                            pending_buf = pending_buf[start_idx + 7 :]
+                                            in_think = True
 
-                            emit_txt = "".join(emit_parts)
-                            if emit_txt:
-                                chunks.append(emit_txt)
-                                yield f"data: {json.dumps({'type': 'delta', 'content': emit_txt}, ensure_ascii=False)}\n\n"
-                        break
+                                emit_txt = "".join(emit_parts)
+                                if emit_txt:
+                                    chunks.append(emit_txt)
+                                    yield f"data: {json.dumps({'type': 'delta', 'content': emit_txt}, ensure_ascii=False)}\n\n"
+                            break
         except Exception as exc:
             lbl = runtime["label"]
             logger.exception("Streaming chat failed (%s): %s", lbl, exc)

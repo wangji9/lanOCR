@@ -64,6 +64,8 @@ export const useOcrStore = defineStore('ocr', () => {
 
   const preprocessMode = ref<PreprocessMode>('auto')
   const uploading = ref(false)
+  const uploadStatusText = ref('')
+  const uploadSummaryText = ref('')
   const errorMessage = ref('')
   const selectedIds = ref<string[]>([])
 
@@ -214,7 +216,20 @@ export const useOcrStore = defineStore('ocr', () => {
   })
 
   const activeProcessing = computed(
-    () => documents.value.filter((d) => d.status === 'processing' || d.status === 'queued').length
+    () =>
+      documents.value.filter(
+        (d) => d.status === 'processing' || d.status === 'queued' || d.translation_status === 'translating'
+      ).length
+  )
+
+  const resumableCount = computed(
+    () =>
+      documents.value.filter(
+        (d) =>
+          d.status === 'paused' ||
+          d.status === 'failed' ||
+          (d.status === 'completed' && (d.translation_status === 'paused' || d.translation_status === 'failed'))
+      ).length
   )
 
   function showError(msg: string) {
@@ -369,13 +384,14 @@ export const useOcrStore = defineStore('ocr', () => {
   async function uploadFiles(files: File[], country = '', category = '默认文档集') {
     if (!files.length) return
     uploading.value = true
+    uploadSummaryText.value = ''
     try {
-      // Chunk large folder uploads (max 10 files or 120MB per request) to stay smooth over LAN
+      // Chunk large folder uploads cleanly (max 8 files or 60MB per request)
       const chunks: File[][] = []
       let cur: File[] = []
       let curBytes = 0
       for (const f of files) {
-        if (cur.length && (cur.length >= 10 || curBytes + f.size > 120 * 1024 * 1024)) {
+        if (cur.length && (cur.length >= 8 || curBytes + f.size > 60 * 1024 * 1024)) {
           chunks.push(cur)
           cur = []
           curBytes = 0
@@ -386,20 +402,56 @@ export const useOcrStore = defineStore('ocr', () => {
       if (cur.length) chunks.push(cur)
 
       let firstDocId = ''
-      for (const part of chunks) {
-        const batch = await ocrApi.uploadDocuments(part, preprocessMode.value, category || '默认文档集', country)
-        if (!firstDocId && batch.documents?.length) {
+      let totalCreated = 0
+      let totalSkipped = 0
+      let totalResumed = 0
+      let failedChunks = 0
+
+      for (let i = 0; i < chunks.length; i++) {
+        const part = chunks[i]
+        uploadStatusText.value = `正在上传第 ${i + 1}/${chunks.length} 批（共 ${files.length} 份）...`
+        let batch = null
+        let lastErr: any = null
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            batch = await ocrApi.uploadDocuments(part, preprocessMode.value, category || '默认文档集', country)
+            lastErr = null
+            break
+          } catch (err: any) {
+            lastErr = err
+            await new Promise((r) => setTimeout(r, 600))
+          }
+        }
+        if (lastErr || !batch) {
+          failedChunks += 1
+          continue
+        }
+        totalCreated += batch.created_docs ?? batch.documents?.length ?? 0
+        totalSkipped += batch.skipped_existing_docs ?? 0
+        totalResumed += batch.resumed_docs ?? 0
+        if (!firstDocId && batch.documents?.length && (batch.created_docs ?? 1) > 0) {
           firstDocId = batch.documents[0].id
         }
       }
+
       await loadDocuments()
-      if (firstDocId) {
+      const parts: string[] = []
+      if (totalCreated > 0) parts.push(`新增解析 ${totalCreated} 份`)
+      if (totalResumed > 0) parts.push(`断点续跑 ${totalResumed} 份`)
+      if (totalSkipped > 0) parts.push(`跳过已识别 ${totalSkipped} 份`)
+      if (failedChunks > 0) parts.push(`${failedChunks} 批上传异常`)
+      uploadSummaryText.value = parts.length ? `导入完成：${parts.join(' · ')}` : ''
+      if (failedChunks > 0) {
+        showError(`部分批次上传失败（${failedChunks}/${chunks.length}），其余批次已正常导入`)
+      }
+      if (firstDocId && totalCreated <= 5) {
         await openDocument(firstDocId)
       }
     } catch (err: any) {
       showError(err?.message || '上传失败')
     } finally {
       uploading.value = false
+      uploadStatusText.value = ''
     }
   }
 
@@ -524,6 +576,48 @@ export const useOcrStore = defineStore('ocr', () => {
     }
   }
 
+  async function pauseDocument(docId: string) {
+    try {
+      const updated = await ocrApi.pauseDocument(docId)
+      upsertDoc(updated)
+      if (activeDocument.value?.id === docId) {
+        Object.assign(activeDocument.value, updated)
+      }
+    } catch (err: any) {
+      showError(err?.message || '暂停失败')
+    }
+  }
+
+  async function resumeDocument(docId: string, forceReocr = false) {
+    try {
+      const updated = await ocrApi.resumeDocument(docId, forceReocr)
+      upsertDoc(updated)
+      if (activeDocument.value?.id === docId) {
+        Object.assign(activeDocument.value, updated)
+      }
+    } catch (err: any) {
+      showError(err?.message || '继续任务失败')
+    }
+  }
+
+  async function pauseAllTasks() {
+    try {
+      await ocrApi.pauseAllTasks()
+      await loadDocuments()
+    } catch (err: any) {
+      showError(err?.message || '暂停全部任务失败')
+    }
+  }
+
+  async function resumeAllTasks() {
+    try {
+      await ocrApi.resumeAllTasks()
+      await loadDocuments()
+    } catch (err: any) {
+      showError(err?.message || '恢复任务失败')
+    }
+  }
+
   async function removeDocument(docId: string) {
     try {
       await ocrApi.deleteDocument(docId)
@@ -579,6 +673,10 @@ export const useOcrStore = defineStore('ocr', () => {
   function connectEvents() {
     if (eventSource) return
     eventSource = ocrApi.subscribeEvents((ev) => {
+      if (ev?.type === 'tasks_paused' || ev?.type === 'tasks_resumed') {
+        loadDocuments()
+        return
+      }
       if (!ev?.document) return
       upsertDoc(ev.document)
       const active = activeDocument.value
@@ -808,6 +906,7 @@ export const useOcrStore = defineStore('ocr', () => {
     activePageIndex,
     currentPage,
     activeProcessing,
+    resumableCount,
     hoveredBlockId,
     focusedBlockId,
     workspaceZoom,
@@ -823,6 +922,8 @@ export const useOcrStore = defineStore('ocr', () => {
     reader,
     preprocessMode,
     uploading,
+    uploadStatusText,
+    uploadSummaryText,
     errorMessage,
     selectedIds,
     sidebarSearch,
@@ -863,6 +964,10 @@ export const useOcrStore = defineStore('ocr', () => {
     sendChat,
     clearChat,
     reprocess,
+    pauseDocument,
+    resumeDocument,
+    pauseAllTasks,
+    resumeAllTasks,
     removeDocument,
     toggleSelected,
     openExport,

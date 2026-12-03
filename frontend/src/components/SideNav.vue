@@ -74,6 +74,7 @@
               <div class="progress item-progress"><i :style="{ width: `${doc.progress}%` }" /></div>
               <span>{{ Math.round(doc.progress) }}%</span>
             </template>
+            <span v-else-if="doc.status === 'paused'" class="paused">已暂停 · {{ Math.round(doc.progress) }}%</span>
             <span v-else-if="doc.status === 'failed'" class="failed">解析失败</span>
             <span v-else>
               {{ doc.page_count }}页<template v-if="doc.languages.length"> · {{ doc.languages[0].name }}</template>
@@ -105,6 +106,7 @@ const filterTabs: Array<{ key: 'all' | 'processing' | 'translated' | 'figures'; 
 
 function statusClass(doc: DocumentSummary): string {
   if (doc.status === 'failed') return 'err'
+  if (doc.status === 'paused') return 'paused'
   if (doc.status === 'processing' || doc.status === 'queued') return 'busy'
   if (doc.translation_status === 'completed') return 'ok-trans'
   return 'ok'
@@ -263,6 +265,9 @@ function statusClass(doc: DocumentSummary): string {
 }
 .st-dot.busy {
   background: #f59f00;
+}
+.st-dot.paused {
+  background: #64748b;
 }
 .st-dot.err {
   background: var(--c-danger);

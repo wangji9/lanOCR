@@ -187,6 +187,7 @@ class Database:
                 """
             )
             # Safe migrations for existing databases
+            self._ensure_column(conn, "documents", "file_sha256", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "documents", "country", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "documents", "notes", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "documents", "translation_status", "TEXT NOT NULL DEFAULT 'none'")
@@ -195,6 +196,8 @@ class Database:
             self._ensure_column(conn, "pages", "translated_markdown", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "blocks", "translated_content", "TEXT DEFAULT ''")
             self._ensure_column(conn, "blocks", "image_path", "TEXT DEFAULT ''")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_docs_sha ON documents(file_sha256)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_docs_name_size ON documents(filename, file_size)")
             # Backfill translated_pages for pre-migration completed translations
             conn.execute(
                 """
@@ -276,15 +279,16 @@ class Database:
         preprocess_mode: str,
         country: str = "",
         notes: str = "",
+        file_sha256: str = "",
     ) -> dict[str, Any]:
         now = utc_now()
         with self.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO documents (
-                    id, batch_id, filename, file_ext, file_size, source_path,
+                    id, batch_id, filename, file_ext, file_size, file_sha256, source_path,
                     category, country, notes, preprocess_mode, status, stage, progress, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '排队中', 0.0, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '排队中', 0.0, ?, ?)
                 """,
                 (
                     doc_id,
@@ -292,6 +296,7 @@ class Database:
                     filename,
                     file_ext,
                     file_size,
+                    file_sha256,
                     source_path,
                     category,
                     country,
@@ -302,6 +307,68 @@ class Database:
                 ),
             )
         return self.get_document(doc_id)  # type: ignore[return-value]
+
+    def find_existing_document(
+        self,
+        file_sha256: str,
+        filename: str,
+        file_size: int,
+    ) -> dict[str, Any] | None:
+        """Find an existing document matching SHA-256 or (filename, file_size), prioritizing completed OCR."""
+        with self.connect() as conn:
+            rows: list[sqlite3.Row] = []
+            if file_sha256:
+                rows = conn.execute(
+                    "SELECT * FROM documents WHERE file_sha256 = ? ORDER BY updated_at DESC",
+                    (file_sha256,),
+                ).fetchall()
+            if not rows and filename and file_size > 0:
+                rows = conn.execute(
+                    "SELECT * FROM documents WHERE filename = ? AND file_size = ? ORDER BY updated_at DESC",
+                    (filename, file_size),
+                ).fetchall()
+            if not rows:
+                return None
+            priority = {"completed": 0, "processing": 1, "queued": 2, "paused": 3, "failed": 4}
+            best = min(rows, key=lambda r: (priority.get(str(r["status"]), 9), -len(str(r["updated_at"]))))
+            fig_ids = self._figure_doc_id_set(conn, doc_id=best["id"])
+            return self._hydrate_doc(best, fig_ids)
+
+    def deduplicate_queued_documents(self) -> dict[str, int]:
+        """Remove redundant unstarted queued/paused duplicates whose identical file is already completed or tracked."""
+        docs = self.list_documents()
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for d in docs:
+            key = d.get("file_sha256") or f"{d['filename']}::{d['file_size']}"
+            groups.setdefault(key, []).append(d)
+        removed_ids: list[str] = []
+        affected_batches: set[str] = set()
+        for items in groups.values():
+            if len(items) <= 1:
+                continue
+            rank = {"completed": 0, "processing": 1, "paused": 2, "queued": 3, "failed": 4}
+            items_sorted = sorted(
+                items,
+                key=lambda x: (
+                    rank.get(str(x.get("status")), 9),
+                    -(x.get("processed_pages") or 0),
+                    str(x.get("created_at") or ""),
+                ),
+            )
+            keeper = items_sorted[0]
+            for dup in items_sorted[1:]:
+                if dup.get("status") in ("queued", "failed") and (dup.get("processed_pages") or 0) == 0:
+                    removed_ids.append(dup["id"])
+                    affected_batches.add(dup["batch_id"])
+                elif keeper.get("status") == "completed" and dup.get("status") == "completed" and (dup.get("processed_pages") or 0) == (keeper.get("processed_pages") or 0):
+                    # Keep the most complete/oldest completed one, avoid silent deletion of completed unless zero-page
+                    continue
+        if removed_ids:
+            with self.connect() as conn:
+                conn.executemany("DELETE FROM documents WHERE id = ?", [(rid,) for rid in removed_ids])
+            for bid in affected_batches:
+                self.recompute_batch(bid)
+        return {"removed": len(removed_ids)}
 
     def update_document(self, doc_id: str, **fields: Any) -> dict[str, Any] | None:
         if not fields:
@@ -444,6 +511,14 @@ class Database:
         return doc
 
     # --- Page & Block helpers ---
+    def get_completed_page_indices(self, doc_id: str) -> set[int]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT page_index FROM pages WHERE document_id = ? AND status = 'completed'",
+                (doc_id,),
+            ).fetchall()
+            return {int(r["page_index"]) for r in rows}
+
     def clear_document_results(self, doc_id: str) -> None:
         with self.connect() as conn:
             conn.execute("DELETE FROM blocks WHERE document_id = ?", (doc_id,))

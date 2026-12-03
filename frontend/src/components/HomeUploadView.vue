@@ -3,6 +3,26 @@
     <div class="hero">
       <h1>文澜智析 · 多语种文档智能解析</h1>
 
+      <input
+        ref="inputRef"
+        type="file"
+        multiple
+        accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.docx,.doc"
+        hidden
+        @click.stop
+        @change="onFileChange"
+      />
+      <input
+        ref="folderInputRef"
+        type="file"
+        webkitdirectory
+        directory
+        multiple
+        hidden
+        @click.stop
+        @change="onFolderChange"
+      />
+
       <div
         class="dropcard"
         :class="{ drag: dragging }"
@@ -11,35 +31,19 @@
         @drop.prevent="onDrop"
         @click="pickFiles"
       >
-        <input
-          ref="inputRef"
-          type="file"
-          multiple
-          accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.docx,.doc"
-          hidden
-          @change="onFileChange"
-        />
-        <input
-          ref="folderInputRef"
-          type="file"
-          webkitdirectory
-          directory
-          multiple
-          hidden
-          @change="onFolderChange"
-        />
-
         <div class="upload-icon">
           <Icon name="upload" :size="28" />
         </div>
 
         <div class="drop-title">
-          {{ store.uploading ? '正在上传并分发解析...' : '点击或拖拽文档 / 文件夹至此开始解析' }}
+          {{ store.uploading ? (store.uploadStatusText || '正在上传并分发解析...') : '点击或拖拽文档 / 文件夹至此开始解析' }}
         </div>
 
-        <div class="format-line">支持 PDF · 图片 · Word，支持递归导入多层子文件夹并自动过滤非文档文件</div>
+        <div class="format-line">支持 PDF · 图片 · Word，支持递归导入多层子文件夹，自动忽略非文档文件并跳过已完成文档</div>
 
-        <div v-if="importNotice" class="import-notice">{{ importNotice }}</div>
+        <div v-if="importNotice || store.uploadSummaryText" class="import-notice">
+          {{ store.uploadSummaryText || importNotice }}
+        </div>
 
         <div class="controls-row" @click.stop>
           <select v-model="store.preprocessMode" class="select" aria-label="预处理模式">
@@ -50,11 +54,11 @@
             <option value="none">预处理：保留原图</option>
           </select>
 
-          <button class="btn btn-primary" :disabled="store.uploading" @click="pickFiles">
+          <button type="button" class="btn btn-primary" :disabled="store.uploading" @click.stop="pickFiles">
             <Icon name="plus" :size="18" />
             选择多份文档
           </button>
-          <button class="btn" :disabled="store.uploading" @click="pickFolder">
+          <button type="button" class="btn" :disabled="store.uploading" @click.stop="pickFolder">
             <Icon name="folder" :size="18" />
             选择文件夹
           </button>
@@ -123,11 +127,17 @@ const SUPPORTED_EXTS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.bmp'
 const recentDocs = computed(() => store.documents.slice(0, 9))
 
 function pickFiles() {
-  inputRef.value?.click()
+  if (inputRef.value) {
+    inputRef.value.value = ''
+    inputRef.value.click()
+  }
 }
 
 function pickFolder() {
-  folderInputRef.value?.click()
+  if (folderInputRef.value) {
+    folderInputRef.value.value = ''
+    folderInputRef.value.click()
+  }
 }
 
 function isSupportedDoc(file: File): boolean {

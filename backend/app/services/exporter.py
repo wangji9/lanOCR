@@ -782,6 +782,15 @@ MIME_MAP = {
 }
 
 
+def _clip_utf8_stem(stem: str, max_bytes: int = 80) -> str:
+    clean = (stem or "document").strip() or "document"
+    raw = clean.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return clean
+    clipped = raw[:max_bytes].decode("utf-8", errors="ignore").rstrip(" _-")
+    return clipped or "document"
+
+
 def _render_single_section(
     doc: dict[str, Any],
     pages: list[dict[str, Any]],
@@ -791,7 +800,7 @@ def _render_single_section(
     fmt: str,
     layout: str,
 ) -> tuple[bytes, str, str]:
-    stem = Path(doc["filename"]).stem
+    stem = _clip_utf8_stem(Path(doc["filename"]).stem, max_bytes=80)
     sec_label = SECTION_FILE_LABELS[section]
     out_filename = f"{stem}_{sec_label}.{fmt}"
     sec_list = [section]
@@ -866,7 +875,7 @@ def export_document(
         filename, data, mime = files[0]
         return data, filename, mime
 
-    stem = Path(doc["filename"]).stem
+    stem = _clip_utf8_stem(Path(doc["filename"]).stem, max_bytes=80)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for filename, data, _ in files:
@@ -899,7 +908,7 @@ def export_batch_zip(
                 continue
             folder = ""
             if multi_doc:
-                base_dir = Path(doc["filename"]).stem or doc_id[:8]
+                base_dir = _clip_utf8_stem(Path(doc["filename"]).stem or doc_id[:8], max_bytes=60)
                 folder = base_dir
                 idx = 1
                 while folder in used_dirs:

@@ -156,7 +156,8 @@ export const ocrApi = {
   ): Promise<BatchItem> {
     const form = new FormData()
     for (const f of files) {
-      form.append('files', f)
+      const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name
+      form.append('files', f, rel)
     }
     form.append('preprocess_mode', preprocessMode)
     form.append('category', category)
@@ -199,6 +200,36 @@ export const ocrApi = {
   reprocessDocument(docId: string, preprocessMode?: PreprocessMode): Promise<DocumentSummary> {
     const qs = preprocessMode ? `?preprocess_mode=${encodeURIComponent(preprocessMode)}` : ''
     return request<DocumentSummary>(`/documents/${docId}/reprocess${qs}`, {
+      method: 'POST',
+    })
+  },
+
+  pauseDocument(docId: string): Promise<DocumentSummary> {
+    return request<DocumentSummary>(`/documents/${docId}/pause`, {
+      method: 'POST',
+    })
+  },
+
+  resumeDocument(docId: string, forceReocr = false): Promise<DocumentSummary> {
+    return request<DocumentSummary>(`/documents/${docId}/resume?force_reocr=${forceReocr}`, {
+      method: 'POST',
+    })
+  },
+
+  pauseAllTasks(): Promise<{ paused: number }> {
+    return request<{ paused: number }>('/documents/tasks/pause-all', {
+      method: 'POST',
+    })
+  },
+
+  resumeAllTasks(): Promise<{ resumed: number }> {
+    return request<{ resumed: number }>('/documents/tasks/resume-all', {
+      method: 'POST',
+    })
+  },
+
+  deduplicateDocuments(): Promise<{ removed: number }> {
+    return request<{ removed: number }>('/documents/deduplicate', {
       method: 'POST',
     })
   },

@@ -334,18 +334,39 @@ class PaddleOCRVLEngine:
                         for i in range(len(image_paths))
                     ]
             except Exception as exc:
-                logger.warning("Batch PaddleOCRVL predict error, falling back to per-page: %s", exc)
+                logger.warning("Batch PaddleOCRVL predict error, falling back per-page: %s", exc)
             finally:
                 self._release_pipeline(pipeline)
                 self.touch()
 
-        try:
-            return [
-                self._parse_with_vllm_direct(image_paths[i], page_indices[i], dims[i][0], dims[i][1])
-                for i in range(len(image_paths))
-            ]
-        finally:
-            self.touch()
+        # Per-page resilient fallback: try layout pipeline per page before direct vLLM
+        results: list[ParsedPage] = []
+        for i, img_path in enumerate(image_paths):
+            page_done = False
+            p_pipe = self._acquire_pipeline()
+            if p_pipe is not None:
+                try:
+                    single_out = list(p_pipe.predict([img_path]))
+                    if single_out:
+                        results.append(
+                            self._build_parsed_page(
+                                single_out[0],
+                                page_indices[i],
+                                dims[i][0],
+                                dims[i][1],
+                                source_image_path=img_path,
+                            )
+                        )
+                        page_done = True
+                except Exception as exc:
+                    logger.warning("Single-page PaddleOCRVL fallback failed on page %d: %s", page_indices[i], exc)
+                finally:
+                    self._release_pipeline(p_pipe)
+                    self.touch()
+            if not page_done:
+                results.append(self._parse_with_vllm_direct(img_path, page_indices[i], dims[i][0], dims[i][1]))
+                self.touch()
+        return results
 
     def parse_page(self, image_path: str, page_index: int) -> ParsedPage:
         return self.parse_pages_batch([image_path], [page_index])[0]
@@ -493,10 +514,24 @@ class PaddleOCRVLEngine:
             "max_tokens": 4096,
         }
         url = settings.vl_rec_server_url.rstrip("/") + "/chat/completions"
-        with httpx.Client(timeout=180.0) as client:
-            resp = client.post(url, json=payload)
-            resp.raise_for_status()
-            text = resp.json()["choices"][0]["message"]["content"].strip()
+        text = ""
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                with httpx.Client(timeout=180.0) as client:
+                    resp = client.post(url, json=payload)
+                    resp.raise_for_status()
+                    text = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+                    last_exc = None
+                    break
+            except Exception as exc:
+                last_exc = exc
+                logger.warning("Direct vLLM OCR attempt %d failed on page %d: %s", attempt + 1, page_index, exc)
+                if attempt == 0:
+                    self.ensure_vllm_awake()
+                    time.sleep(0.8)
+        if last_exc is not None:
+            raise last_exc
 
         paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
         if not paragraphs and text:
