@@ -15,6 +15,7 @@ import type {
   SearchHit,
   SummaryItem,
   SummaryScope,
+  SystemLogsResponse,
   SystemStatus,
   VramReleaseResult,
 } from '@/types/ocr'
@@ -392,6 +393,19 @@ export const ocrApi = {
 
   releaseVram(): Promise<VramReleaseResult> {
     return request<VramReleaseResult>('/system/release-vram', { method: 'POST' })
+  },
+
+  getSystemLogs(params?: { limit?: number; level?: string; q?: string }): Promise<SystemLogsResponse> {
+    const qs = new URLSearchParams()
+    if (params?.limit) qs.set('limit', String(params.limit))
+    if (params?.level) qs.set('level', params.level)
+    if (params?.q) qs.set('q', params.q)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return request<SystemLogsResponse>(`/system/logs${suffix}`)
+  },
+
+  clearSystemLogs(): Promise<{ cleared: number }> {
+    return request<{ cleared: number }>('/system/logs', { method: 'DELETE' })
   },
 
   subscribeEvents(onEvent: (data: any) => void): EventSource {

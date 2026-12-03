@@ -226,6 +226,32 @@ export interface VramReleaseResult {
   message: string
 }
 
+export interface SystemLogEntry {
+  seq: number
+  timestamp: string
+  level: string
+  logger: string
+  message: string
+}
+
+export interface TaskLogRecord {
+  id: string
+  filename: string
+  status: string
+  stage: string
+  page_count: number
+  processed_pages: number
+  translation_status: string
+  error_message: string
+  updated_at: string
+}
+
+export interface SystemLogsResponse {
+  entries: SystemLogEntry[]
+  total_buffered: number
+  task_records: TaskLogRecord[]
+}
+
 export const BLOCK_LABEL_ZH: Record<string, string> = {
   doc_title: '主标题',
   section_title: '章节标题',

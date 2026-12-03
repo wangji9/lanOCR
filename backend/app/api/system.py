@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from app.core.config import settings
 from app.core.database import db
-from app.models.schemas import AppPrefsUpdate, SystemStatus, VramReleaseOut
+from app.core.log_buffer import log_buffer
+from app.models.schemas import AppPrefsUpdate, SystemLogsOut, SystemStatus, VramReleaseOut
 from app.services.ai_service import ai_service
 from app.services.ocr_engine import is_paddle_cuda_available, ocr_engine
 from app.services.task_manager import task_manager
@@ -60,3 +61,37 @@ def update_preferences(body: AppPrefsUpdate) -> SystemStatus:
 @router.post("/release-vram", response_model=VramReleaseOut)
 def release_vram() -> dict[str, object]:
     return task_manager.release_all_vram()
+
+
+@router.get("/logs", response_model=SystemLogsOut)
+def get_system_logs(
+    limit: int = Query(200, ge=1, le=800),
+    level: str = Query("ALL"),
+    q: str = Query(""),
+) -> dict[str, object]:
+    entries, total = log_buffer.query(limit=limit, level=level, q=q)
+    docs = sorted(db.list_documents(), key=lambda d: d.get("updated_at", ""), reverse=True)[:30]
+    task_records = [
+        {
+            "id": d["id"],
+            "filename": d["filename"],
+            "status": d.get("status", ""),
+            "stage": d.get("stage", ""),
+            "page_count": d.get("page_count", 0),
+            "processed_pages": d.get("processed_pages", 0),
+            "translation_status": d.get("translation_status", "none"),
+            "error_message": d.get("error_message", ""),
+            "updated_at": d.get("updated_at", ""),
+        }
+        for d in docs
+    ]
+    return {
+        "entries": entries,
+        "total_buffered": total,
+        "task_records": task_records,
+    }
+
+
+@router.delete("/logs")
+def clear_system_logs() -> dict[str, int]:
+    return {"cleared": log_buffer.clear()}

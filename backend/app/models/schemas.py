@@ -269,3 +269,29 @@ class VramReleaseOut(BaseModel):
     vllm_slept: bool = False
     ollama_unloaded: bool = False
     message: str = ""
+
+
+class SystemLogEntry(BaseModel):
+    seq: int
+    timestamp: str
+    level: str
+    logger: str
+    message: str
+
+
+class TaskLogRecord(BaseModel):
+    id: str
+    filename: str
+    status: str
+    stage: str = ""
+    page_count: int = 0
+    processed_pages: int = 0
+    translation_status: str = "none"
+    error_message: str = ""
+    updated_at: str = ""
+
+
+class SystemLogsOut(BaseModel):
+    entries: list[SystemLogEntry] = Field(default_factory=list)
+    total_buffered: int = 0
+    task_records: list[TaskLogRecord] = Field(default_factory=list)

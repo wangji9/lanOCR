@@ -18,7 +18,6 @@ services:
       - --trust-remote-code
       - --dtype
       - bfloat16
-      - --enable-sleep-mode
       - --max-model-len
       - "32768"
       - --max-num-batched-tokens
@@ -29,7 +28,7 @@ services:
       - --mm-processor-cache-gb
       - "0"
       - --gpu-memory-utilization
-      - "${VLLM_GPU_MEM_UTIL:-0.25}"
+      - "${VLLM_GPU_MEM_UTIL:-0.22}"
       - --host
       - 0.0.0.0
       - --port

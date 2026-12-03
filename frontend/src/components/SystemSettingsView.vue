@@ -137,7 +137,7 @@
                 </strong>
               </div>
               <div class="row-sub">
-                关闭或闲置时自动卸载版面引擎、休眠 vLLM 并释放 Ollama 显存；下次识别自动唤醒（约耗时 1-4 秒）。
+                关闭或闲置时自动卸载版面分析实例并释放 Ollama 语言模型显存，保留高可用 OCR 识别常驻稳态。
               </div>
             </div>
             <button class="btn btn-primary" :disabled="releasingVram" @click="releaseNow">
@@ -236,15 +236,107 @@
           </div>
         </div>
       </section>
+
+      <!-- Backend Service & Task Logs -->
+      <section class="section">
+        <div class="sec-head">
+          <h2>后台运行日志与异常诊断</h2>
+          <div class="log-tabs">
+            <button
+              class="btn"
+              :class="{ 'btn-primary': logTab === 'service' }"
+              @click="logTab = 'service'"
+            >
+              实时服务日志（{{ totalBufferedLogs }}）
+            </button>
+            <button
+              class="btn"
+              :class="{ 'btn-primary': logTab === 'tasks' }"
+              @click="logTab = 'tasks'"
+            >
+              文档任务状态记录（{{ taskLogs.length }}）
+            </button>
+          </div>
+        </div>
+
+        <div class="pref-card log-card">
+          <div class="log-toolbar">
+            <select v-if="logTab === 'service'" v-model="logLevel" class="select log-lvl" @change="fetchLogs">
+              <option value="ALL">全部级别</option>
+              <option value="ERROR">仅错误 (ERROR)</option>
+              <option value="WARN_PLUS">警告及以上</option>
+              <option value="WARNING">仅警告 (WARNING)</option>
+              <option value="INFO">运行信息 (INFO)</option>
+            </select>
+            <input
+              v-model="logQuery"
+              class="input log-search"
+              placeholder="过滤关键词（如文件名、timed out、vLLM、error...）"
+              @keyup.enter="fetchLogs"
+            />
+            <label v-if="logTab === 'service'" class="toggle-row">
+              <input v-model="autoRefreshLogs" type="checkbox" />
+              <span>每 3 秒自动刷新</span>
+            </label>
+            <button class="btn" :disabled="logsLoading" @click="fetchLogs">
+              <Icon name="refresh" :size="16" />
+              {{ logsLoading ? '加载中' : '刷新' }}
+            </button>
+            <button class="btn" @click="copyVisibleLogs">
+              <Icon :name="logsCopied ? 'check' : 'copy'" :size="16" />
+              {{ logsCopied ? '已复制' : '复制' }}
+            </button>
+            <button v-if="logTab === 'service'" class="btn btn-danger-outline" @click="clearLogs">
+              清空
+            </button>
+          </div>
+
+          <!-- Live Ring-Buffer Service Logs -->
+          <div v-if="logTab === 'service'" ref="logBoxRef" class="log-console">
+            <div v-if="!logEntries.length" class="log-empty">暂无匹配的后台日志记录</div>
+            <div
+              v-for="entry in logEntries"
+              :key="entry.seq"
+              class="log-line"
+              :class="`lvl-${entry.level.toLowerCase()}`"
+            >
+              <span class="log-ts">{{ entry.timestamp }}</span>
+              <span class="log-lvl-tag">{{ entry.level }}</span>
+              <span class="log-mod">[{{ entry.logger }}]</span>
+              <span class="log-msg">{{ entry.message }}</span>
+            </div>
+          </div>
+
+          <!-- Document Task Execution & Error Summary -->
+          <div v-else class="task-log-list">
+            <div v-if="!filteredTaskLogs.length" class="log-empty-light">暂无匹配的任务记录</div>
+            <div v-for="t in filteredTaskLogs" :key="t.id" class="task-log-item" :class="t.status">
+              <div class="task-log-top">
+                <strong class="task-name">{{ t.filename }}</strong>
+                <span class="task-badge" :class="t.status">{{ t.stage || t.status }}</span>
+              </div>
+              <div class="task-log-meta">
+                <span>页数：{{ t.processed_pages }} / {{ t.page_count }} 页</span>
+                <span>翻译：{{ t.translation_status }}</span>
+                <span>更新：{{ t.updated_at.replace('T', ' ').slice(0, 19) }}</span>
+              </div>
+              <div v-if="t.error_message" class="task-err-detail">
+                异常原因：{{ t.error_message }}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import Icon from './Icon.vue'
+import { ocrApi } from '@/api/client'
 import { useOcrStore } from '@/stores/ocrStore'
-import type { AIProfile, AIProfileTestResult } from '@/types/ocr'
+import type { AIProfile, AIProfileTestResult, SystemLogEntry, TaskLogRecord } from '@/types/ocr'
 
 const store = useOcrStore()
 
@@ -367,6 +459,93 @@ async function onChangeIdleSec(ev: Event) {
   const sec = Number((ev.target as HTMLSelectElement).value)
   await store.updateSystemPrefs({ vram_idle_seconds: sec })
 }
+
+// --- Backend Logs Viewer ---
+const logTab = ref<'service' | 'tasks'>('service')
+const logLevel = ref('ALL')
+const logQuery = ref('')
+const logEntries = ref<SystemLogEntry[]>([])
+const taskLogs = ref<TaskLogRecord[]>([])
+const totalBufferedLogs = ref(0)
+const logsLoading = ref(false)
+const logsCopied = ref(false)
+const autoRefreshLogs = ref(true)
+const logBoxRef = ref<HTMLElement | null>(null)
+let logTimer: number | null = null
+
+const filteredTaskLogs = computed(() => {
+  const kw = logQuery.value.trim().toLowerCase()
+  if (!kw) return taskLogs.value
+  return taskLogs.value.filter(
+    (t) =>
+      t.filename.toLowerCase().includes(kw) ||
+      t.stage.toLowerCase().includes(kw) ||
+      t.error_message.toLowerCase().includes(kw)
+  )
+})
+
+async function fetchLogs() {
+  logsLoading.value = true
+  try {
+    const res = await ocrApi.getSystemLogs({
+      limit: 250,
+      level: logLevel.value,
+      q: logQuery.value.trim(),
+    })
+    logEntries.value = res.entries
+    totalBufferedLogs.value = res.total_buffered
+    taskLogs.value = res.task_records
+    await nextTick()
+    if (logBoxRef.value && logTab.value === 'service') {
+      logBoxRef.value.scrollTop = logBoxRef.value.scrollHeight
+    }
+  } catch (err: any) {
+    store.showError(err?.message || '获取后台日志失败')
+  } finally {
+    logsLoading.value = false
+  }
+}
+
+async function clearLogs() {
+  await ocrApi.clearSystemLogs()
+  await fetchLogs()
+}
+
+async function copyVisibleLogs() {
+  const text =
+    logTab.value === 'service'
+      ? logEntries.value.map((e) => `${e.timestamp} [${e.level}] ${e.logger}: ${e.message}`).join('\n')
+      : filteredTaskLogs.value
+          .map(
+            (t) =>
+              `${t.updated_at} | ${t.filename} | ${t.status} (${t.stage}) | ${t.processed_pages}/${t.page_count} | ${t.error_message}`
+          )
+          .join('\n')
+  await navigator.clipboard.writeText(text || '无日志')
+  logsCopied.value = true
+  window.setTimeout(() => (logsCopied.value = false), 1500)
+}
+
+watch(autoRefreshLogs, (on) => {
+  if (logTimer) {
+    window.clearInterval(logTimer)
+    logTimer = null
+  }
+  if (on) {
+    logTimer = window.setInterval(fetchLogs, 3000)
+  }
+})
+
+onMounted(() => {
+  fetchLogs()
+  if (autoRefreshLogs.value) {
+    logTimer = window.setInterval(fetchLogs, 3000)
+  }
+})
+
+onUnmounted(() => {
+  if (logTimer) window.clearInterval(logTimer)
+})
 </script>
 
 <style scoped>
@@ -610,5 +789,138 @@ async function onChangeIdleSec(ev: Event) {
   .f-span {
     grid-column: span 1;
   }
+}
+
+.log-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.log-card {
+  gap: 12px;
+}
+.log-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.log-lvl {
+  min-width: 150px;
+}
+.log-search {
+  flex: 1;
+  min-width: 220px;
+}
+.log-console {
+  height: 360px;
+  overflow-y: auto;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 14pt;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.log-empty,
+.log-empty-light {
+  padding: 24px;
+  text-align: center;
+  color: var(--c-text-3);
+}
+.log-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.log-ts {
+  color: #94a3b8;
+  margin-right: 8px;
+}
+.log-lvl-tag {
+  display: inline-block;
+  min-width: 64px;
+  font-weight: 700;
+  margin-right: 6px;
+}
+.lvl-info .log-lvl-tag {
+  color: #60a5fa;
+}
+.lvl-warning .log-lvl-tag {
+  color: #fbbf24;
+}
+.lvl-error .log-lvl-tag,
+.lvl-critical .log-lvl-tag {
+  color: #f87171;
+}
+.lvl-error .log-msg,
+.lvl-critical .log-msg {
+  color: #fecaca;
+}
+.log-mod {
+  color: #a5b4fc;
+  margin-right: 8px;
+}
+
+.task-log-list {
+  max-height: 360px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.task-log-item {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.task-log-item.failed {
+  border-color: rgba(201, 42, 42, 0.4);
+  background: #fff5f5;
+}
+.task-log-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.task-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-badge {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.task-badge.failed {
+  background: #fee2e2;
+  color: var(--c-danger);
+}
+.task-log-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  color: var(--c-text-3);
+}
+.task-err-detail {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fee2e2;
+  color: #991b1b;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 </style>

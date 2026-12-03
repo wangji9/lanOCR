@@ -131,10 +131,13 @@ class OCRTaskManager:
             self._recover_interrupted_jobs()
 
     def _recover_interrupted_jobs(self) -> None:
-        """Resume any translations interrupted by a container restart."""
+        """Resume OCR jobs or translations interrupted by a container restart."""
         try:
             for d in db.list_documents():
-                if d.get("status") == "completed" and d.get("translation_status") == "translating":
+                if d.get("status") in ("queued", "processing"):
+                    logger.info("Resuming interrupted OCR pipeline for %s (%s)", d["id"], d["filename"])
+                    self.submit_document(d["id"])
+                elif d.get("status") == "completed" and d.get("translation_status") == "translating":
                     logger.info("Resuming interrupted parallel translation for %s (%s)", d["id"], d["filename"])
                     self.submit_translation(d["id"], force=False)
         except Exception as exc:

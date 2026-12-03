@@ -142,6 +142,7 @@ class PaddleOCRVLEngine:
 
     def __init__(self) -> None:
         self._init_lock = threading.Lock()
+        self._wake_lock = threading.Lock()
         self._pool: queue.Queue[Any] = queue.Queue()
         self._created = 0
         self._pipeline_error: str | None = None
@@ -174,18 +175,22 @@ class PaddleOCRVLEngine:
     def ensure_vllm_awake(self) -> None:
         self.touch()
         root = self._vllm_root()
-        try:
-            with httpx.Client(timeout=15.0) as client:
-                chk = client.get(f"{root}/is_sleeping")
-                if chk.status_code == 200 and chk.json().get("is_sleeping"):
-                    logger.info("Waking vLLM PaddleOCR-VL-1.8 from sleep mode...")
-                    client.post(f"{root}/wake_up")
-                self._vllm_sleeping = False
-        except Exception as exc:
-            logger.debug("vLLM wake check skipped: %s", exc)
+        with self._wake_lock:
+            try:
+                with httpx.Client(timeout=15.0) as client:
+                    chk = client.get(f"{root}/is_sleeping")
+                    if chk.status_code == 200 and chk.json().get("is_sleeping"):
+                        logger.info("Waking vLLM PaddleOCR-VL-1.8 from sleep mode...")
+                        wk = client.post(f"{root}/wake_up")
+                        if wk.status_code != 200:
+                            logger.error("vLLM wake_up failed (%s): %s", wk.status_code, wk.text[:300])
+                            return
+                    self._vllm_sleeping = False
+            except Exception as exc:
+                logger.debug("vLLM wake check skipped: %s", exc)
 
     def release_vram(self) -> tuple[int, bool]:
-        """Release PaddleOCR layout pipelines + vLLM GPU memory when idle or requested."""
+        """Release PaddleOCR layout pipelines + Paddle CUDA cache cleanly without breaking vLLM CUDA VMM."""
         freed = 0
         with self._init_lock:
             drained: list[Any] = []
@@ -206,16 +211,7 @@ class PaddleOCRVLEngine:
             except Exception as exc:
                 logger.debug("Paddle CUDA empty_cache skipped: %s", exc)
 
-        vllm_slept = False
-        try:
-            with httpx.Client(timeout=12.0) as client:
-                r = client.post(f"{self._vllm_root()}/sleep", params={"level": 1})
-                if r.status_code == 200:
-                    vllm_slept = True
-                    self._vllm_sleeping = True
-        except Exception as exc:
-            logger.debug("vLLM sleep call skipped: %s", exc)
-        return freed, vllm_slept
+        return freed, False
 
     @property
     def pool_size(self) -> int:
