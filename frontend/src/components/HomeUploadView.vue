@@ -41,8 +41,66 @@
 
         <div class="format-line">支持 PDF · 图片 · Word，支持递归导入多层子文件夹，自动忽略非文档文件并跳过已完成文档</div>
 
-        <div v-if="importNotice || store.uploadSummaryText" class="import-notice">
-          {{ store.uploadSummaryText || importNotice }}
+        <div v-if="importNotice || store.uploadSummaryText || store.ignoredFiles.length" class="import-notice-wrap" @click.stop>
+          <div class="import-notice">
+            <span>{{ store.uploadSummaryText || importNotice || `本次导入自动忽略 ${store.ignoredFiles.length} 个非文档文件` }}</span>
+            <button
+              v-if="store.ignoredFiles.length"
+              type="button"
+              class="btn btn-sm ignored-toggle"
+              @click.stop="showIgnored = !showIgnored"
+            >
+              {{ showIgnored ? '收起被忽略文件' : `查看被忽略文件明细（${store.ignoredFiles.length}）` }}
+            </button>
+          </div>
+
+          <div v-if="showIgnored && store.ignoredFiles.length" class="ignored-panel">
+            <div class="ignored-summary">
+              <button
+                type="button"
+                class="ext-chip"
+                :class="{ active: ignoredExtFilter === '' }"
+                @click="ignoredExtFilter = ''"
+              >
+                全部（{{ store.ignoredFiles.length }}）
+              </button>
+              <button
+                v-for="g in ignoredGroups"
+                :key="g.ext"
+                type="button"
+                class="ext-chip"
+                :class="{ active: ignoredExtFilter === g.ext }"
+                @click="ignoredExtFilter = ignoredExtFilter === g.ext ? '' : g.ext"
+              >
+                {{ g.ext }} · {{ g.count }} 个
+              </button>
+            </div>
+
+            <div class="ignored-search-row">
+              <input
+                v-model="ignoredSearch"
+                class="input ignored-search"
+                placeholder="筛选被忽略的文件路径或名称..."
+              />
+              <span class="ignored-cnt">匹配 {{ filteredIgnored.length }} 个</span>
+            </div>
+
+            <ul class="ignored-list">
+              <li v-for="(item, idx) in visibleIgnored" :key="`${item.path}-${idx}`" class="ignored-item">
+                <span class="ig-path" :title="item.path">{{ item.path }}</span>
+                <span class="ig-reason">{{ item.reason }}</span>
+              </li>
+            </ul>
+
+            <button
+              v-if="filteredIgnored.length > ignoredLimit"
+              type="button"
+              class="btn btn-sm ignored-more"
+              @click="ignoredLimit += 300"
+            >
+              加载更多（已显示 {{ visibleIgnored.length }} / {{ filteredIgnored.length }}）
+            </button>
+          </div>
         </div>
 
         <div class="controls-row" @click.stop>
@@ -121,10 +179,35 @@ const inputRef = ref<HTMLInputElement | null>(null)
 const folderInputRef = ref<HTMLInputElement | null>(null)
 const dragging = ref(false)
 const importNotice = ref('')
+const showIgnored = ref(false)
+const ignoredExtFilter = ref('')
+const ignoredSearch = ref('')
+const ignoredLimit = ref(300)
 
 const SUPPORTED_EXTS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff', '.docx', '.doc'])
 
 const recentDocs = computed(() => store.documents.slice(0, 9))
+
+const ignoredGroups = computed(() => {
+  const counts = new Map<string, number>()
+  for (const item of store.ignoredFiles) {
+    counts.set(item.ext, (counts.get(item.ext) || 0) + 1)
+  }
+  return Array.from(counts.entries())
+    .map(([ext, count]) => ({ ext, count }))
+    .sort((a, b) => b.count - a.count)
+})
+
+const filteredIgnored = computed(() => {
+  const q = ignoredSearch.value.trim().toLowerCase()
+  return store.ignoredFiles.filter((it) => {
+    if (ignoredExtFilter.value && it.ext !== ignoredExtFilter.value) return false
+    if (q && !it.path.toLowerCase().includes(q) && !it.reason.toLowerCase().includes(q)) return false
+    return true
+  })
+})
+
+const visibleIgnored = computed(() => filteredIgnored.value.slice(0, ignoredLimit.value))
 
 function pickFiles() {
   if (inputRef.value) {
@@ -140,19 +223,39 @@ function pickFolder() {
   }
 }
 
-function isSupportedDoc(file: File): boolean {
+function inspectFileSupport(file: File): { supported: boolean; ext: string; reason: string } {
   const name = (file.name || '').trim()
-  if (!name || name.startsWith('.') || name.startsWith('~$')) return false
+  if (!name) return { supported: false, ext: '(空文件名)', reason: '空文件名' }
+  if (name.startsWith('.')) return { supported: false, ext: '隐藏文件', reason: '系统/隐藏文件' }
+  if (name.startsWith('~$')) return { supported: false, ext: '~$临时文件', reason: 'Office 临时锁文件' }
   const dot = name.lastIndexOf('.')
-  if (dot < 0) return false
-  return SUPPORTED_EXTS.has(name.slice(dot).toLowerCase())
+  if (dot < 0) return { supported: false, ext: '无扩展名', reason: '无扩展名' }
+  const ext = name.slice(dot).toLowerCase()
+  if (SUPPORTED_EXTS.has(ext)) return { supported: true, ext, reason: '' }
+  return { supported: false, ext, reason: `未支持格式 (${ext})` }
 }
 
 async function handleCollectedFiles(allFiles: File[], folderLabel = '') {
-  const valid = allFiles.filter(isSupportedDoc)
-  const skipped = allFiles.length - valid.length
+  const valid: File[] = []
+  const ignored: Array<{ path: string; name: string; ext: string; reason: string }> = []
+  for (const f of allFiles) {
+    const chk = inspectFileSupport(f)
+    if (chk.supported) {
+      valid.push(f)
+    } else {
+      const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name
+      ignored.push({ path: rel, name: f.name, ext: chk.ext, reason: chk.reason })
+    }
+  }
+  store.ignoredFiles = ignored
+  showIgnored.value = ignored.length > 0 && !valid.length
+  ignoredExtFilter.value = ''
+  ignoredSearch.value = ''
+  ignoredLimit.value = 300
+
+  const skipped = ignored.length
   if (!valid.length) {
-    importNotice.value = ''
+    importNotice.value = skipped > 0 ? `已扫描 ${allFiles.length} 个文件，均被判定为非支持文档格式` : ''
     store.showError('所选文件夹中未发现可解析的文档文件（仅支持 PDF / Word / 图片）')
     return
   }
@@ -322,13 +425,125 @@ async function onDrop(ev: DragEvent) {
   text-align: center;
 }
 
+.import-notice-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
 .import-notice {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
   padding: 6px 14px;
   border-radius: 999px;
   background: var(--c-accent-soft);
   border: 1px solid var(--c-accent-line);
   color: var(--c-accent);
   font-weight: 600;
+}
+
+.ignored-toggle {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+}
+
+.ignored-panel {
+  width: 100%;
+  max-width: 780px;
+  background: #fff;
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+  box-shadow: var(--shadow-sm);
+}
+
+.ignored-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ext-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg);
+  color: var(--c-text-2);
+  cursor: pointer;
+}
+
+.ext-chip.active {
+  background: var(--c-accent-soft);
+  border-color: var(--c-accent-line);
+  color: var(--c-accent);
+  font-weight: 600;
+}
+
+.ignored-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ignored-search {
+  flex: 1;
+  height: 36px;
+}
+
+.ignored-cnt {
+  color: var(--c-text-3);
+  white-space: nowrap;
+}
+
+.ignored-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+}
+
+.ignored-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--c-border);
+}
+
+.ignored-item:last-child {
+  border-bottom: none;
+}
+
+.ig-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--c-text);
+}
+
+.ig-reason {
+  color: var(--c-text-3);
+  white-space: nowrap;
+}
+
+.ignored-more {
+  align-self: center;
 }
 
 .controls-row {

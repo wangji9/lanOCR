@@ -66,6 +66,7 @@ export const useOcrStore = defineStore('ocr', () => {
   const uploading = ref(false)
   const uploadStatusText = ref('')
   const uploadSummaryText = ref('')
+  const ignoredFiles = ref<Array<{ path: string; name: string; ext: string; reason: string }>>([])
   const errorMessage = ref('')
   const selectedIds = ref<string[]>([])
 
@@ -924,6 +925,7 @@ export const useOcrStore = defineStore('ocr', () => {
     uploading,
     uploadStatusText,
     uploadSummaryText,
+    ignoredFiles,
     errorMessage,
     selectedIds,
     sidebarSearch,
