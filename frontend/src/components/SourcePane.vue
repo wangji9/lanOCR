@@ -332,7 +332,7 @@ async function copyBlock(blk: BlockItem) {
   margin: 0 4px;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 1280px) {
   .bar-right {
     display: none;
   }

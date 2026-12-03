@@ -494,31 +494,30 @@ async function copyAll() {
   min-height: 0;
   height: 100%;
   background: var(--c-panel);
+  overflow: hidden;
 }
 
 .model-strip {
-  height: 46px;
+  min-height: 46px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 0 12px;
+  gap: 8px;
+  padding: 4px 12px;
   background: var(--c-bg);
   border-bottom: 1px solid var(--c-border);
+  flex-wrap: wrap;
 }
 
 .model-tab {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 100%;
-  padding: 0 12px;
+  padding: 4px 12px;
   background: var(--c-panel);
-  border-radius: 8px 8px 0 0;
+  border-radius: 6px;
   border: 1px solid var(--c-border);
-  border-bottom-color: var(--c-panel);
-  margin-bottom: -1px;
   white-space: nowrap;
 }
 .model-label {
@@ -534,10 +533,13 @@ async function copyAll() {
   align-items: center;
   gap: 4px;
   min-width: 0;
+  flex: 1 1 200px;
+  justify-content: flex-end;
 }
 .doc-search-input {
   height: 34px;
-  width: 180px;
+  width: min(200px, 100%);
+  min-width: 110px;
   padding: 0 10px;
 }
 .hit-cnt {
@@ -547,24 +549,25 @@ async function copyAll() {
 }
 
 .pane-bar {
-  height: var(--bar-h);
+  min-height: var(--bar-h);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 0 12px;
+  gap: 6px;
+  padding: 4px 10px;
   background: var(--c-panel);
   border-bottom: 1px solid var(--c-border);
+  flex-wrap: wrap;
 }
 
 .pane-bar .pill-tabs {
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-wrap: wrap;
+  gap: 2px;
 }
-.pane-bar .pill-tabs::-webkit-scrollbar {
-  display: none;
+.pane-bar .pill-tabs button {
+  padding: 0 10px;
 }
 
 .bar-actions {

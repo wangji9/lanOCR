@@ -33,6 +33,11 @@ class PaddleAIService:
             max_workers=max(2, settings.translate_workers),
             thread_name_prefix="lanocr-trans",
         )
+        # Dedicated executor for interactive summaries so they never wait behind bulk background translation
+        self._summary_pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=2,
+            thread_name_prefix="lanocr-sum",
+        )
 
     def check_llm_health(self) -> tuple[bool, str]:
         base = settings.llm_base_url.rstrip("/")
@@ -274,7 +279,7 @@ class PaddleAIService:
                     "content": content,
                 }
 
-            futures = [self._translate_pool.submit(_sum_page, p) for p in pages]
+            futures = [self._summary_pool.submit(_sum_page, p) for p in pages]
             for fut in futures:
                 items.append(fut.result())
         elif scope == "section":
@@ -295,7 +300,7 @@ class PaddleAIService:
                     "content": content,
                 }
 
-            futures = [self._translate_pool.submit(_sum_sec, s) for s in sections]
+            futures = [self._summary_pool.submit(_sum_sec, s) for s in sections]
             for fut in futures:
                 items.append(fut.result())
 
