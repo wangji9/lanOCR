@@ -931,8 +931,8 @@ class PaddleAIService:
         doc_meta_text: dict[str, str] = {}
         doc_catalog_lines: list[str] = []
         for idx_d, d in enumerate(docs, 1):
-            lm = get_language_meta(d.get("primary_language") or "")
-            lang_label = lm.get("name", "") if d.get("primary_language") else ""
+            pcode = d.get("primary_language") or ""
+            lang_label = get_language_meta(pcode)[0] if pcode else ""
             meta_s = " / ".join(x for x in [lang_label, d.get("country", "")] if x)
             doc_meta_text[d["id"]] = f"{d.get('filename', '')} {meta_s}".lower()
             doc_catalog_lines.append(
