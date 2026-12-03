@@ -133,7 +133,7 @@ class OCRTaskManager:
     def _recover_interrupted_jobs(self) -> None:
         """Resume any translations interrupted by a container restart."""
         try:
-            for d in db.list_documents(limit=100):
+            for d in db.list_documents():
                 if d.get("status") == "completed" and d.get("translation_status") == "translating":
                     logger.info("Resuming interrupted parallel translation for %s (%s)", d["id"], d["filename"])
                     self.submit_translation(d["id"], force=False)
