@@ -505,6 +505,9 @@ class PaddleAIService:
                 if zh:
                     updates.append((item["id"], zh))
 
+        if pending and not updates:
+            raise RuntimeError("本页译文生成均未返回内容，请检查翻译模型服务连通性")
+
         if updates:
             db.update_block_translations(updates)
             zh_map = dict(updates)
@@ -561,6 +564,7 @@ class PaddleAIService:
                 max_workers = 10 if not runtime["is_local"] else max(6, settings.translate_workers)
                 workers = max(1, min(len(pending_pages), max_workers))
                 prog_lock = threading.Lock()
+                failed_pages = 0
 
                 with concurrent.futures.ThreadPoolExecutor(
                     max_workers=workers,
@@ -571,20 +575,27 @@ class PaddleAIService:
                         for p in pending_pages
                     ]
                     for fut in concurrent.futures.as_completed(futures):
+                        page_ok = True
                         try:
                             fut.result()
                         except Exception as exc:
+                            page_ok = False
+                            failed_pages += 1
                             logger.warning("Parallel page translation error in %s: %s", doc_id, exc)
-                        with prog_lock:
-                            done_count += 1
-                            pct = round((done_count / max(1, total_pages)) * 100.0, 1)
-                            db.update_document(
-                                doc_id,
-                                translated_pages=done_count,
-                                translation_progress=pct,
-                            )
-                        if progress_cb:
-                            progress_cb(done_count, total_pages, pct)
+                        if page_ok:
+                            with prog_lock:
+                                done_count += 1
+                                pct = round((done_count / max(1, total_pages)) * 100.0, 1)
+                                db.update_document(
+                                    doc_id,
+                                    translated_pages=done_count,
+                                    translation_progress=pct,
+                                )
+                            if progress_cb:
+                                progress_cb(done_count, total_pages, pct)
+
+                if failed_pages >= len(pending_pages):
+                    raise RuntimeError("全部待译页面均翻译失败，请检查模型服务或 API 配置")
 
             updated_doc = db.update_document(
                 doc_id,
