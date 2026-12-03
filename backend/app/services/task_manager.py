@@ -94,8 +94,10 @@ class OCRTaskManager:
         self._page_ocr_pool: concurrent.futures.ThreadPoolExecutor | None = None
         self._active_lock = threading.Lock()
         self._active_jobs: set[str] = set()
+        self._active_trans: set[str] = set()
         self._idle_stop = threading.Event()
         self._idle_thread: threading.Thread | None = None
+        self._recovered_on_boot = False
 
     def start(self) -> None:
         if self._preprocess_pool is None:
@@ -124,6 +126,19 @@ class OCRTaskManager:
             settings.ocr_workers,
             settings.pipeline_pool_size,
         )
+        if not self._recovered_on_boot:
+            self._recovered_on_boot = True
+            self._recover_interrupted_jobs()
+
+    def _recover_interrupted_jobs(self) -> None:
+        """Resume any translations interrupted by a container restart."""
+        try:
+            for d in db.list_documents(limit=100):
+                if d.get("status") == "completed" and d.get("translation_status") == "translating":
+                    logger.info("Resuming interrupted parallel translation for %s (%s)", d["id"], d["filename"])
+                    self.submit_translation(d["id"], force=False)
+        except Exception as exc:
+            logger.warning("Interrupted job recovery skipped: %s", exc)
 
     def shutdown(self) -> None:
         self._idle_stop.set()
@@ -181,7 +196,7 @@ class OCRTaskManager:
     @property
     def active_job_count(self) -> int:
         with self._active_lock:
-            return len(self._active_jobs)
+            return len(self._active_jobs) + len(self._active_trans)
 
     def submit_document(self, doc_id: str) -> None:
         self.start()
@@ -193,18 +208,14 @@ class OCRTaskManager:
     def submit_translation(self, doc_id: str, force: bool = False) -> None:
         self.start()
         assert self._doc_pool is not None
+        with self._active_lock:
+            if doc_id in self._active_trans:
+                return
+            self._active_trans.add(doc_id)
         self._doc_pool.submit(self._run_translation_only, doc_id, force)
 
     def _run_translation_only(self, doc_id: str, force: bool = False) -> None:
         try:
-            db.update_document(
-                doc_id,
-                translation_status="translating",
-                translated_pages=0,
-                translation_progress=0.0,
-            )
-            self._emit_doc_update(doc_id, event_type="doc_page_translated")
-
             def _on_prog(_done: int, _total: int, _pct: float) -> None:
                 self._emit_doc_update(doc_id, event_type="doc_page_translated")
 
@@ -214,6 +225,9 @@ class OCRTaskManager:
             logger.warning("Async translation failed for %s: %s", doc_id, exc)
             db.update_document(doc_id, translation_status="failed")
             self._emit_doc_update(doc_id)
+        finally:
+            with self._active_lock:
+                self._active_trans.discard(doc_id)
 
     def _finalize_parallel_ai(
         self,

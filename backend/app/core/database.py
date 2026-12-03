@@ -195,6 +195,14 @@ class Database:
             self._ensure_column(conn, "pages", "translated_markdown", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "blocks", "translated_content", "TEXT DEFAULT ''")
             self._ensure_column(conn, "blocks", "image_path", "TEXT DEFAULT ''")
+            # Backfill translated_pages for pre-migration completed translations
+            conn.execute(
+                """
+                UPDATE documents
+                SET translated_pages = page_count, translation_progress = 100.0
+                WHERE translation_status = 'completed' AND translated_pages = 0 AND page_count > 0
+                """
+            )
 
     @staticmethod
     def _ensure_column(conn: sqlite3.Connection, table: str, col: str, col_def: str) -> None:

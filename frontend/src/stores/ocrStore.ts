@@ -119,6 +119,7 @@ export const useOcrStore = defineStore('ocr', () => {
   let eventSource: EventSource | null = null
   let healthTimer: number | null = null
   let errorTimer: number | null = null
+  let lastPageTransSyncAt = 0
 
   const filteredSidebarDocs = computed(() => {
     const q = sidebarSearch.value.trim().toLowerCase()
@@ -566,8 +567,12 @@ export const useOcrStore = defineStore('ocr', () => {
           loadDocumentExtras(active.id)
         } else if (ev.type === 'doc_page_translated') {
           Object.assign(active, ev.document)
-          // Refresh pages smoothly so active page shows new Chinese blocks immediately
-          reloadActive()
+          // Refresh pages periodically without flooding large 200-page payloads on every page event
+          const now = Date.now()
+          if ((ev.document.translated_pages ?? 0) <= 2 || now - lastPageTransSyncAt >= 2000) {
+            lastPageTransSyncAt = now
+            reloadActive()
+          }
         } else if (ev.type === 'doc_summaries_ready') {
           loadDocumentExtras(active.id)
         } else {

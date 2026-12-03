@@ -37,18 +37,22 @@ class PaddleAIService:
         self._local_models_cache: tuple[float, list[str]] = (0.0, [])
         self._last_used = time.monotonic()
         self._translate_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=max(2, settings.translate_workers),
+            max_workers=max(6, settings.translate_workers),
             thread_name_prefix="lanocr-trans",
         )
         # Dedicated executor for parallel page/section summaries alongside OCR & translation
         self._summary_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=3,
+            max_workers=4,
             thread_name_prefix="lanocr-sum",
         )
-        # Dedicated coordinator pool for per-page translation tasks
+        # Dedicated coordinator pool for parallel per-page translation tasks
         self._page_trans_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=3,
+            max_workers=max(6, settings.translate_workers),
             thread_name_prefix="lanocr-pagetrans",
+        )
+        self._http_client = httpx.Client(
+            timeout=120.0,
+            limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
         )
 
     def touch(self) -> None:
@@ -322,11 +326,10 @@ class PaddleAIService:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
-        with httpx.Client(timeout=120.0) as client:
-            resp = client.post(url, json=payload, headers=headers)
-            resp.raise_for_status()
-            raw = resp.json()["choices"][0]["message"]["content"]
-            return _strip_think_tags(raw)
+        resp = self._http_client.post(url, json=payload, headers=headers)
+        resp.raise_for_status()
+        raw = resp.json()["choices"][0]["message"]["content"]
+        return _strip_think_tags(raw)
 
     @staticmethod
     def _split_chunks(text: str, max_chars: int = 2600) -> list[str]:
@@ -387,10 +390,54 @@ class PaddleAIService:
             out_parts.append(translated)
         return "\n".join(p for p in out_parts if p).strip()
 
+    def _translate_batch_packed(self, items: list[dict[str, Any]]) -> dict[str, str]:
+        """Translate a small batch of page blocks in one LLM call using explicit <<<Bi>>> markers."""
+        if not items:
+            return {}
+        if len(items) == 1:
+            it = items[0]
+            zh = self.translate_text_to_zh(it["src"], it.get("lang", ""))
+            return {it["id"]: zh} if zh else {}
+
+        langs = [it.get("lang", "").strip() for it in items if it.get("lang", "").strip()]
+        src_desc = langs[0] if langs else "原文语言"
+        body = "\n\n".join(f"<<<B{i}>>>\n{it['src']}" for i, it in enumerate(items))
+        prompt = (
+            f"请将下面以 `<<<B0>>>`、`<<<B1>>>` 等标记分段的多段{src_desc}文本，分别精准、忠实地翻译为自然流畅的简体中文。\n"
+            "要求：\n"
+            "1. 必须严格保留每一段的起始标记行 `<<<B数字>>>`，顺序与原文完全一致；\n"
+            "2. 保留人名、地名、机构专有名词、数字、公式及 HTML/Markdown 表格标签；\n"
+            "3. 只输出标记和对应的简体中文译文，不要附加任何解释或评论：\n\n"
+            f"{body}"
+        )
+        raw = self._chat_completion(
+            [
+                {
+                    "role": "system",
+                    "content": "你是精通多语种及东南亚小语种（含高棉语/柬埔寨语、泰语、德语、法语、英语等）的专业文献翻译模型。",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.08,
+            max_tokens=3072,
+            task_type="translate",
+        )
+        matches = list(re.finditer(r"<<<\s*B(\d+)\s*>>>", raw))
+        parsed: dict[str, str] = {}
+        for idx, m in enumerate(matches):
+            blk_idx = int(m.group(1))
+            if not (0 <= blk_idx < len(items)):
+                continue
+            end_pos = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw)
+            seg = raw[m.end() : end_pos].strip()
+            if seg:
+                parsed[items[blk_idx]["id"]] = seg
+        return parsed
+
     def translate_blocks_subset(
         self, page_id: str, blocks: list[dict[str, Any]], force: bool = False
     ) -> list[tuple[str, str]]:
-        """Translate a single page's blocks concurrently and persist immediately."""
+        """Translate a single page's blocks using packed multi-block batches + concurrent fallback."""
         updates: list[tuple[str, str]] = []
         pending: list[dict[str, Any]] = []
 
@@ -406,19 +453,57 @@ class PaddleAIService:
                 pending.append({"id": b["id"], "src": src, "lang": b.get("language_name", "")})
 
         if pending:
-            futures = {
-                self._translate_pool.submit(self.translate_text_to_zh, item["src"], item["lang"]): item["id"]
-                for item in pending
-            }
-            for fut in concurrent.futures.as_completed(futures):
-                bid = futures[fut]
+            # Group blocks on the same page into <=1800 char / <=6 block packets to minimize LLM round-trips
+            batches: list[list[dict[str, Any]]] = []
+            cur_batch: list[dict[str, Any]] = []
+            cur_chars = 0
+            for item in pending:
+                slen = len(item["src"])
+                if cur_batch and (cur_chars + slen > 1800 or len(cur_batch) >= 6):
+                    batches.append(cur_batch)
+                    cur_batch = [item]
+                    cur_chars = slen
+                else:
+                    cur_batch.append(item)
+                    cur_chars += slen
+            if cur_batch:
+                batches.append(cur_batch)
+
+            translated_map: dict[str, str] = {}
+            if len(batches) == 1:
                 try:
-                    zh = fut.result()
+                    translated_map.update(self._translate_batch_packed(batches[0]))
                 except Exception as exc:
-                    logger.warning("Block %s translation failed: %s", bid, exc)
-                    zh = ""
+                    logger.warning("Packed page batch translation failed: %s", exc)
+            else:
+                futs = [self._translate_pool.submit(self._translate_batch_packed, bt) for bt in batches]
+                for fut in concurrent.futures.as_completed(futs):
+                    try:
+                        translated_map.update(fut.result())
+                    except Exception as exc:
+                        logger.warning("Packed batch translation error: %s", exc)
+
+            # Concurrently fall back ONLY for any blocks missing from packed results
+            missing = [item for item in pending if not translated_map.get(item["id"])]
+            if missing:
+                futures = {
+                    self._translate_pool.submit(self.translate_text_to_zh, item["src"], item["lang"]): item["id"]
+                    for item in missing
+                }
+                for fut in concurrent.futures.as_completed(futures):
+                    bid = futures[fut]
+                    try:
+                        zh = fut.result()
+                    except Exception as exc:
+                        logger.warning("Block %s translation failed: %s", bid, exc)
+                        zh = ""
+                    if zh:
+                        translated_map[bid] = zh
+
+            for item in pending:
+                zh = translated_map.get(item["id"], "")
                 if zh:
-                    updates.append((bid, zh))
+                    updates.append((item["id"], zh))
 
         if updates:
             db.update_block_translations(updates)
@@ -446,25 +531,60 @@ class PaddleAIService:
             return doc
 
         total_pages = len(pages)
+        pending_pages: list[dict[str, Any]] = []
+        done_count = 0
+        for p in pages:
+            blocks = p.get("blocks", [])
+            has_pending = any(
+                (b.get("edited_content") or b.get("content") or "").strip()
+                and (force or not (b.get("translated_content") or "").strip())
+                for b in blocks
+            )
+            if has_pending:
+                pending_pages.append(p)
+            else:
+                done_count += 1
+
+        init_pct = round((done_count / max(1, total_pages)) * 100.0, 1)
         db.update_document(
             doc_id,
             translation_status="translating",
-            translated_pages=0,
-            translation_progress=0.0,
+            translated_pages=done_count,
+            translation_progress=init_pct,
         )
         if progress_cb:
-            progress_cb(0, total_pages, 0.0)
+            progress_cb(done_count, total_pages, init_pct)
+
         try:
-            for idx, p in enumerate(pages, 1):
-                self.translate_blocks_subset(p["id"], p.get("blocks", []), force=force)
-                pct = round((idx / max(1, total_pages)) * 100.0, 1)
-                db.update_document(
-                    doc_id,
-                    translated_pages=idx,
-                    translation_progress=pct,
-                )
-                if progress_cb:
-                    progress_cb(idx, total_pages, pct)
+            if pending_pages:
+                runtime = self.resolve_runtime_llm("translate")
+                max_workers = 10 if not runtime["is_local"] else max(6, settings.translate_workers)
+                workers = max(1, min(len(pending_pages), max_workers))
+                prog_lock = threading.Lock()
+
+                with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=workers,
+                    thread_name_prefix="lanocr-doctrans",
+                ) as pool:
+                    futures = [
+                        pool.submit(self.translate_blocks_subset, p["id"], p.get("blocks", []), force)
+                        for p in pending_pages
+                    ]
+                    for fut in concurrent.futures.as_completed(futures):
+                        try:
+                            fut.result()
+                        except Exception as exc:
+                            logger.warning("Parallel page translation error in %s: %s", doc_id, exc)
+                        with prog_lock:
+                            done_count += 1
+                            pct = round((done_count / max(1, total_pages)) * 100.0, 1)
+                            db.update_document(
+                                doc_id,
+                                translated_pages=done_count,
+                                translation_progress=pct,
+                            )
+                        if progress_cb:
+                            progress_cb(done_count, total_pages, pct)
 
             updated_doc = db.update_document(
                 doc_id,

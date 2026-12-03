@@ -43,14 +43,14 @@ class Settings(BaseSettings):
     ocr_batch_size: int = 8
 
     # Local LLM & Multilingual Translation settings
-    llm_base_url: str = "http://wangji-paperpulse-llm:11434/v1"
+    llm_base_url: str = "http://lanocr-llm:11434/v1"
     llm_model: str = "qwen3:4b-instruct-2507-q4_K_M"
     local_translate_model: str = "hy-mt1.5:7b"
     llm_api_key: str = "ollama"
     llm_keep_alive: str = "2m"
     vram_idle_release_seconds: int = 180
     auto_translate_zh: bool = True
-    translate_workers: int = 4
+    translate_workers: int = 6
 
     # Rendering settings
     pdf_render_dpi: int = 200

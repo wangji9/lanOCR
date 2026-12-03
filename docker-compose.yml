@@ -41,6 +41,28 @@ services:
       retries: 20
       start_period: 45s
 
+  lanocr-llm:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
+    container_name: lanocr-llm
+    restart: unless-stopped
+    gpus: all
+    environment:
+      - CUDA_VISIBLE_DEVICES=${GPU_DEVICE:-0}
+      - OLLAMA_HOST=0.0.0.0:11434
+      - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-6}
+      - OLLAMA_MAX_LOADED_MODELS=2
+      - OLLAMA_CONTEXT_LENGTH=4096
+      - OLLAMA_FLASH_ATTENTION=1
+      - OLLAMA_KV_CACHE_TYPE=q8_0
+    volumes:
+      - ${OLLAMA_DATA_DIR:-/mnt/disk_2T/wangji/lanocr/ollama-data}:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 15s
+
   lanocr-backend:
     build:
       context: ./backend
@@ -51,6 +73,8 @@ services:
     gpus: all
     depends_on:
       paddleocr-vl-vllm:
+        condition: service_healthy
+      lanocr-llm:
         condition: service_healthy
     environment:
       - CUDA_VISIBLE_DEVICES=${GPU_DEVICE:-0}
@@ -69,14 +93,14 @@ services:
       - VL_REC_BACKEND=vllm-server
       - VL_REC_SERVER_URL=http://paddleocr-vl-vllm:8118/v1
       - VL_REC_API_MODEL_NAME=PaddleOCR-VL-1.8-0.9B
-      - LLM_BASE_URL=${LLM_BASE_URL:-http://wangji-paperpulse-llm:11434/v1}
+      - LLM_BASE_URL=${LLM_BASE_URL:-http://lanocr-llm:11434/v1}
       - LLM_MODEL=${LLM_MODEL:-qwen3:4b-instruct-2507-q4_K_M}
       - LOCAL_TRANSLATE_MODEL=${LOCAL_TRANSLATE_MODEL:-hy-mt1.5:7b}
       - LLM_API_KEY=${LLM_API_KEY:-ollama}
       - LLM_KEEP_ALIVE=${LLM_KEEP_ALIVE:-2m}
       - VRAM_IDLE_RELEASE_SECONDS=${VRAM_IDLE_RELEASE_SECONDS:-180}
       - AUTO_TRANSLATE_ZH=${AUTO_TRANSLATE_ZH:-true}
-      - TRANSLATE_WORKERS=${TRANSLATE_WORKERS:-4}
+      - TRANSLATE_WORKERS=${TRANSLATE_WORKERS:-6}
       - USE_LAYOUT_DEFORM=false
       - USE_SEAL_RECOGNITION=true
       - USE_DOC_ORIENTATION_CLASSIFY=false
@@ -86,9 +110,6 @@ services:
       - PADDLE_PDX_MODEL_SOURCE=bos
       - PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
       - HOME=/cache
-    networks:
-      - default
-      - paperpulse-platform_default
     volumes:
       - ${DATA_ROOT:-/mnt/disk_2T/wangji/lanocr/data}:/data/lanocr
       - ${PADDLE_CACHE_DIR:-/mnt/disk_2T/wangji/lanocr/paddleocr-cache}:/cache
@@ -118,7 +139,3 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-
-networks:
-  paperpulse-platform_default:
-    external: true
