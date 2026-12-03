@@ -2,17 +2,17 @@
   <section class="translate-pane">
     <div class="pane-bar">
       <div class="bar-left">
-        <span class="pane-title">中文译文（Paddle 翻译）</span>
+        <span class="pane-title">中文译文</span>
         <span v-if="doc?.translation_status === 'translating'" class="chip">翻译中...</span>
       </div>
       <div class="bar-right">
         <button
-          class="btn"
+          class="icon-btn"
+          title="重新翻译"
           :disabled="!doc || doc.translation_status === 'translating'"
           @click="store.triggerTranslate(true)"
         >
-          <Icon name="refresh" :size="17" />
-          {{ doc?.translation_status === 'translating' ? '翻译中...' : '重新翻译' }}
+          <Icon name="refresh" :size="19" />
         </button>
         <button class="icon-btn" :title="copied ? '已复制' : '复制本页译文'" :disabled="!page" @click="copyTranslations">
           <Icon :name="copied ? 'check' : 'copy'" :size="19" />
