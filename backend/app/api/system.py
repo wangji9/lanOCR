@@ -5,7 +5,8 @@ from fastapi import APIRouter, Query
 from app.core.config import settings
 from app.core.database import db
 from app.core.log_buffer import log_buffer
-from app.models.schemas import AppPrefsUpdate, SystemLogsOut, SystemStatus, VramReleaseOut
+from app.models.schemas import AppPrefsUpdate, SystemLogsOut, SystemStatus, VramOverviewOut, VramReleaseOut
+from app.services import gpu_monitor
 from app.services.ai_service import ai_service
 from app.services.ocr_engine import is_paddle_cuda_available, ocr_engine
 from app.services.task_manager import task_manager
@@ -58,9 +59,26 @@ def update_preferences(body: AppPrefsUpdate) -> SystemStatus:
     return health_check()
 
 
+@router.get("/vram", response_model=VramOverviewOut)
+def get_vram_status() -> dict[str, object]:
+    return gpu_monitor.collect_project_vram_status(ocr_engine.active_worker_pids())
+
+
 @router.post("/release-vram", response_model=VramReleaseOut)
-def release_vram() -> dict[str, object]:
-    return task_manager.release_all_vram()
+def release_vram(scope: str = Query("all", pattern="^(all|vllm|layout|ollama)$")) -> dict[str, object]:
+    return task_manager.release_all_vram(scope=scope)
+
+
+@router.post("/wake-vllm", response_model=SystemStatus)
+def wake_vllm() -> SystemStatus:
+    ocr_engine.ensure_vllm_awake()
+    return health_check()
+
+
+@router.post("/client-disconnect")
+def client_disconnect() -> dict[str, bool]:
+    task_manager.schedule_disconnect_release(15.0)
+    return {"scheduled": True}
 
 
 @router.get("/logs", response_model=SystemLogsOut)

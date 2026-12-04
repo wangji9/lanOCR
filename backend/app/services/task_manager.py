@@ -9,7 +9,7 @@ import time
 import uuid
 from collections import Counter
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 from PIL import Image
 
@@ -28,21 +28,33 @@ logger = logging.getLogger("lanocr.tasks")
 class EventBus:
     """Thread-safe pub/sub bridge from worker threads to FastAPI async SSE streams."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_clients_changed: Callable[[int], None] | None = None) -> None:
         self._lock = threading.Lock()
         self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = []
+        self._on_clients_changed = on_clients_changed
+
+    @property
+    def client_count(self) -> int:
+        with self._lock:
+            return len(self._subscribers)
 
     def subscribe(self) -> tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
         with self._lock:
             self._subscribers.append((loop, queue))
+            cnt = len(self._subscribers)
+        if self._on_clients_changed:
+            self._on_clients_changed(cnt)
         return loop, queue
 
     def unsubscribe(self, entry: tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]) -> None:
         with self._lock:
             if entry in self._subscribers:
                 self._subscribers.remove(entry)
+            cnt = len(self._subscribers)
+        if self._on_clients_changed:
+            self._on_clients_changed(cnt)
 
     def publish(self, event: dict[str, Any]) -> None:
         with self._lock:
@@ -92,7 +104,9 @@ class OCRTaskManager:
     """
 
     def __init__(self) -> None:
-        self.events = EventBus()
+        self._disconnect_lock = threading.Lock()
+        self._disconnect_timer: threading.Timer | None = None
+        self.events = EventBus(on_clients_changed=self._on_sse_clients_changed)
         self._preprocess_pool: concurrent.futures.ProcessPoolExecutor | None = None
         self._doc_pool: concurrent.futures.ThreadPoolExecutor | None = None
         self._ai_pool: concurrent.futures.ThreadPoolExecutor | None = None
@@ -165,7 +179,45 @@ class OCRTaskManager:
         except Exception as exc:
             logger.warning("Interrupted job recovery skipped: %s", exc)
 
+    def _cancel_disconnect_release(self) -> None:
+        with self._disconnect_lock:
+            if self._disconnect_timer is not None:
+                self._disconnect_timer.cancel()
+                self._disconnect_timer = None
+
+    def _on_sse_clients_changed(self, client_count: int) -> None:
+        if client_count > 0:
+            self._cancel_disconnect_release()
+        else:
+            self.schedule_disconnect_release(18.0)
+
+    def schedule_disconnect_release(self, delay_sec: float = 18.0) -> None:
+        """Schedule full project VRAM release shortly after all browser pages close (ignores quick refreshes)."""
+        auto_rel = db.get_setting("auto_release_vram", "true") == "true"
+        if not auto_rel:
+            return
+        with self._disconnect_lock:
+            if self._disconnect_timer is not None:
+                self._disconnect_timer.cancel()
+            timer = threading.Timer(delay_sec, self._run_disconnect_release)
+            timer.daemon = True
+            self._disconnect_timer = timer
+            timer.start()
+
+    def _run_disconnect_release(self) -> None:
+        with self._disconnect_lock:
+            self._disconnect_timer = None
+        auto_rel = db.get_setting("auto_release_vram", "true") == "true"
+        if not auto_rel or self.events.client_count > 0 or self.active_job_count > 0:
+            return
+        if ocr_engine.is_vram_sleeping():
+            return
+        res = self.release_all_vram(scope="all")
+        if res.get("released"):
+            logger.info("All browser clients disconnected: auto-released project GPU VRAM (%s)", res.get("message"))
+
     def shutdown(self) -> None:
+        self._cancel_disconnect_release()
         self._idle_stop.set()
         for pool in (self._doc_pool, self._ai_pool, self._page_ocr_pool, self._preprocess_pool):
             if pool is not None:
@@ -175,29 +227,35 @@ class OCRTaskManager:
         self._page_ocr_pool = None
         self._preprocess_pool = None
 
-    def release_all_vram(self) -> dict[str, Any]:
+    def release_all_vram(self, scope: str = "all") -> dict[str, Any]:
         if self.active_job_count > 0:
             return {
                 "released": False,
                 "pipelines_freed": 0,
                 "vllm_slept": False,
                 "ollama_unloaded": False,
-                "message": f"当前仍有 {self.active_job_count} 个解析任务运行中，暂不释放显存。",
+                "message": f"当前仍有 {self.active_job_count} 个解析/翻译任务运行中，暂不释放显存。",
             }
-        freed, vllm_slept = ocr_engine.release_vram()
-        ollama_unloaded = ai_service.release_ollama_vram()
+        freed = 0
+        vllm_stopped = False
+        ollama_unloaded = False
+        if scope in ("all", "layout", "vllm"):
+            freed, vllm_stopped = ocr_engine.release_vram(stop_vllm=(scope in ("all", "vllm")))
+        if scope in ("all", "ollama"):
+            ollama_unloaded = ai_service.release_ollama_vram()
+
         parts: list[str] = []
         if freed:
-            parts.append(f"已卸载 {freed} 个版面分析实例")
-        if vllm_slept:
-            parts.append("vLLM 已进入休眠释放显存")
+            parts.append(f"已释放 {freed} 个版面分析子进程")
+        if vllm_stopped:
+            parts.append("OCR 视觉引擎容器已停止并清空显存")
         if ollama_unloaded:
-            parts.append("本地语言模型已卸载")
-        msg = "；".join(parts) if parts else "显存已处于空闲释放状态"
+            parts.append("本地大模型显存已卸载")
+        msg = "；".join(parts) if parts else "所选组件显存已处于空闲释放状态"
         return {
             "released": True,
             "pipelines_freed": freed,
-            "vllm_slept": vllm_slept,
+            "vllm_slept": vllm_stopped,
             "ollama_unloaded": ollama_unloaded,
             "message": msg,
         }
@@ -213,7 +271,7 @@ class OCRTaskManager:
                     continue
                 idle_sec = min(ocr_engine.idle_seconds, ai_service.idle_seconds)
                 if idle_sec >= idle_limit and not ocr_engine.is_vram_sleeping():
-                    res = self.release_all_vram()
+                    res = self.release_all_vram(scope="all")
                     if res["released"]:
                         logger.info("Auto-released idle GPU VRAM (idle=%.0fs): %s", idle_sec, res["message"])
             except Exception as exc:

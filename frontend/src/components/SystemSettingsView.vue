@@ -126,27 +126,95 @@
 
       <!-- GPU VRAM On-Demand Management -->
       <section class="section">
-        <h2>GPU 显存按需调度与释放</h2>
+        <div class="sec-head">
+          <h2>GPU 显存进程监控与释放</h2>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <button class="btn" :disabled="vramLoading" @click="fetchVram">
+              <Icon name="refresh" :size="16" />
+              {{ vramLoading ? '查询中...' : '刷新进程' }}
+            </button>
+            <button class="btn btn-primary" :disabled="releasingVram" @click="releaseScope('all')">
+              <Icon name="cpu" :size="17" />
+              {{ releasingVram ? '释放中...' : '一键释放全部显存' }}
+            </button>
+          </div>
+        </div>
+
         <div class="pref-card">
-          <div class="pref-row">
-            <div>
-              <div class="row-title">
-                当前显存状态：
-                <strong :class="{ 'ok-txt': !store.systemStatus?.vram_sleeping }">
-                  {{ store.systemStatus?.vram_sleeping ? '已休眠释放显存' : '热加载运行中' }}
-                </strong>
+          <div v-if="vramInfo" class="vram-summary-strip">
+            <div class="vram-metric">
+              <span>显卡设备：</span>
+              <strong>{{ vramInfo.gpu_name || 'GPU' }}</strong>
+            </div>
+            <div class="vram-metric">
+              <span>本项目占用：</span>
+              <strong :class="{ 'ok-txt': vramInfo.project_used_mb === 0 }">
+                {{ vramInfo.project_used_mb }} MiB
+              </strong>
+            </div>
+            <div class="vram-metric">
+              <span>整卡已用 / 总量：</span>
+              <strong>{{ vramInfo.gpu_used_mb }} / {{ vramInfo.gpu_total_mb }} MiB（剩余 {{ vramInfo.gpu_free_mb }} MiB）</strong>
+            </div>
+          </div>
+
+          <div class="vram-proc-list">
+            <div
+              v-for="(proc, idx) in vramInfo?.processes || []"
+              :key="`${proc.container}-${proc.pid}-${idx}`"
+              class="vram-proc-row"
+            >
+              <div class="proc-info">
+                <div class="proc-title">
+                  <strong>{{ proc.component }}</strong>
+                  <span class="proc-badge" :class="proc.status">
+                    {{ proc.status === 'running' ? '运行中' : proc.status === 'idle' ? '空闲待命' : '已休眠释放' }}
+                  </span>
+                </div>
+                <div class="proc-meta">
+                  <span>容器：{{ proc.container }}</span>
+                  <span v-if="proc.pid">PID：{{ proc.pid }}</span>
+                  <span>进程：{{ proc.process_name }}</span>
+                  <span v-if="proc.model">模型：{{ proc.model }}</span>
+                </div>
               </div>
-              <div class="row-sub">
-                关闭或闲置时自动卸载版面分析实例并释放 Ollama 语言模型显存，保留高可用 OCR 识别常驻稳态。
+              <div class="proc-actions">
+                <strong class="proc-mem">{{ proc.memory_mb }} MiB</strong>
+                <button
+                  v-if="proc.releasable"
+                  class="btn btn-sm"
+                  :disabled="releasingVram"
+                  @click="releaseScope(proc.scope as 'vllm' | 'layout' | 'ollama')"
+                >
+                  释放
+                </button>
+                <button
+                  v-else-if="proc.scope === 'vllm' && proc.status === 'stopped'"
+                  class="btn btn-sm"
+                  :disabled="wakingVllm"
+                  @click="wakeVllmNow"
+                >
+                  {{ wakingVllm ? '启动中...' : '唤醒' }}
+                </button>
               </div>
             </div>
-            <button class="btn btn-primary" :disabled="releasingVram" @click="releaseNow">
-              <Icon name="cpu" :size="17" />
-              {{ releasingVram ? '释放中...' : '立即释放显存' }}
-            </button>
           </div>
 
           <div v-if="vramMsg" class="vram-msg">{{ vramMsg }}</div>
+
+          <div class="pref-row">
+            <div>
+              <div class="row-title">
+                关闭或闲置自动回收：
+                <strong :class="{ 'ok-txt': store.systemStatus?.vram_sleeping }">
+                  {{ store.systemStatus?.vram_sleeping ? '已休眠释放（0 MiB）' : '按需运行中' }}
+                </strong>
+              </div>
+              <div class="row-sub">
+                关闭所有网页标签约 18 秒后或达到闲置时长时，自动停止 vLLM 视觉容器、终止版面分析子进程并卸载 Ollama 大模型。
+              </div>
+            </div>
+          </div>
 
           <div class="pref-row">
             <label class="toggle-row">
@@ -155,7 +223,7 @@
                 :checked="store.systemStatus?.auto_release_vram ?? true"
                 @change="onToggleAutoRelease"
               />
-              <span>无任务闲置及关闭前端页面时自动释放显存</span>
+              <span>无任务闲置及关闭全部网页时自动释放全部显存</span>
             </label>
 
             <select
@@ -336,7 +404,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import Icon from './Icon.vue'
 import { ocrApi } from '@/api/client'
 import { useOcrStore } from '@/stores/ocrStore'
-import type { AIProfile, AIProfileTestResult, SystemLogEntry, TaskLogRecord } from '@/types/ocr'
+import type { AIProfile, AIProfileTestResult, SystemLogEntry, TaskLogRecord, VramOverview } from '@/types/ocr'
 
 const store = useOcrStore()
 
@@ -349,6 +417,9 @@ const testingId = ref<string | null>(null)
 const testingRaw = ref(false)
 const testReport = ref<AIProfileTestResult | null>(null)
 const releasingVram = ref(false)
+const wakingVllm = ref(false)
+const vramLoading = ref(false)
+const vramInfo = ref<VramOverview | null>(null)
 const vramMsg = ref('')
 
 const form = reactive({
@@ -437,16 +508,42 @@ async function runSavedTest(id: string) {
   }
 }
 
-async function releaseNow() {
+async function fetchVram() {
+  vramLoading.value = true
+  try {
+    vramInfo.value = await ocrApi.getVramStatus()
+  } catch {
+    // ignore background poll error
+  } finally {
+    vramLoading.value = false
+  }
+}
+
+async function releaseScope(scope: 'all' | 'vllm' | 'layout' | 'ollama') {
   releasingVram.value = true
   vramMsg.value = ''
   try {
-    const res = await store.releaseVramNow()
+    const res = await store.releaseVramNow(scope)
     vramMsg.value = res.message
+    await fetchVram()
   } catch (err: any) {
     vramMsg.value = err?.message || '显存释放失败'
   } finally {
     releasingVram.value = false
+  }
+}
+
+async function wakeVllmNow() {
+  wakingVllm.value = true
+  vramMsg.value = ''
+  try {
+    store.systemStatus = await ocrApi.wakeVllm()
+    vramMsg.value = 'OCR 视觉引擎已唤醒就绪'
+    await fetchVram()
+  } catch (err: any) {
+    vramMsg.value = err?.message || '唤醒失败'
+  } finally {
+    wakingVllm.value = false
   }
 }
 
@@ -537,9 +634,13 @@ watch(autoRefreshLogs, (on) => {
 })
 
 onMounted(() => {
+  fetchVram()
   fetchLogs()
   if (autoRefreshLogs.value) {
-    logTimer = window.setInterval(fetchLogs, 3000)
+    logTimer = window.setInterval(() => {
+      fetchLogs()
+      fetchVram()
+    }, 4000)
   }
 })
 
@@ -922,5 +1023,78 @@ onUnmounted(() => {
   color: #991b1b;
   white-space: pre-wrap;
   word-break: break-word;
+}
+.vram-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+}
+.vram-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.vram-proc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vram-proc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--c-border);
+  background: #fff;
+}
+.proc-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.proc-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.proc-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--c-bg);
+  color: var(--c-text-2);
+  font-weight: 600;
+}
+.proc-badge.running {
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+}
+.proc-badge.stopped {
+  background: #ecfdf5;
+  color: #15803d;
+}
+.proc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  color: var(--c-text-3);
+}
+.proc-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.proc-mem {
+  min-width: 78px;
+  text-align: right;
+  color: var(--c-text);
 }
 </style>

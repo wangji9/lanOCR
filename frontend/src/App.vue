@@ -47,7 +47,7 @@ function onResize() {
 
 function onPageHide() {
   if (store.systemStatus?.auto_release_vram !== false && navigator.sendBeacon) {
-    navigator.sendBeacon('/api/system/release-vram')
+    navigator.sendBeacon('/api/system/client-disconnect')
   }
 }
 

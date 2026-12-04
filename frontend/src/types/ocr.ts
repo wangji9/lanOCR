@@ -229,6 +229,29 @@ export interface VramReleaseResult {
   message: string
 }
 
+export interface GpuProcessInfo {
+  scope: string
+  component: string
+  container: string
+  model: string
+  pid: number
+  process_name: string
+  memory_mb: number
+  status: string
+  releasable: boolean
+}
+
+export interface VramOverview {
+  gpu_name: string
+  gpu_used_mb: number
+  gpu_total_mb: number
+  gpu_free_mb: number
+  gpu_util_pct: number
+  project_used_mb: number
+  vllm_running: boolean
+  processes: GpuProcessInfo[]
+}
+
 export interface SystemLogEntry {
   seq: number
   timestamp: string

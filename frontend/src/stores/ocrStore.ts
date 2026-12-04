@@ -868,8 +868,8 @@ export const useOcrStore = defineStore('ocr', () => {
     systemStatus.value = await ocrApi.updateSystemPreferences(payload)
   }
 
-  async function releaseVramNow(): Promise<VramReleaseResult> {
-    const res = await ocrApi.releaseVram()
+  async function releaseVramNow(scope: 'all' | 'vllm' | 'layout' | 'ollama' = 'all'): Promise<VramReleaseResult> {
+    const res = await ocrApi.releaseVram(scope)
     await refreshHealth()
     return res
   }

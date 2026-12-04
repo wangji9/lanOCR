@@ -422,8 +422,16 @@ export const ocrApi = {
     })
   },
 
-  releaseVram(): Promise<VramReleaseResult> {
-    return request<VramReleaseResult>('/system/release-vram', { method: 'POST' })
+  getVramStatus(): Promise<import('@/types/ocr').VramOverview> {
+    return request<import('@/types/ocr').VramOverview>('/system/vram')
+  },
+
+  releaseVram(scope: 'all' | 'vllm' | 'layout' | 'ollama' = 'all'): Promise<VramReleaseResult> {
+    return request<VramReleaseResult>(`/system/release-vram?scope=${scope}`, { method: 'POST' })
+  },
+
+  wakeVllm(): Promise<SystemStatus> {
+    return request<SystemStatus>('/system/wake-vllm', { method: 'POST' })
   },
 
   getSystemLogs(params?: { limit?: number; level?: string; q?: string }): Promise<SystemLogsResponse> {

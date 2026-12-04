@@ -274,6 +274,29 @@ class VramReleaseOut(BaseModel):
     message: str = ""
 
 
+class GpuProcessInfo(BaseModel):
+    scope: str
+    component: str
+    container: str
+    model: str = ""
+    pid: int = 0
+    process_name: str = ""
+    memory_mb: int = 0
+    status: str = ""
+    releasable: bool = False
+
+
+class VramOverviewOut(BaseModel):
+    gpu_name: str = ""
+    gpu_used_mb: int = 0
+    gpu_total_mb: int = 0
+    gpu_free_mb: int = 0
+    gpu_util_pct: int = 0
+    project_used_mb: int = 0
+    vllm_running: bool = False
+    processes: list[GpuProcessInfo] = Field(default_factory=list)
+
+
 class SystemLogEntry(BaseModel):
     seq: int
     timestamp: str

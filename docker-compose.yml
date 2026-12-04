@@ -113,6 +113,7 @@ services:
       - ${DATA_ROOT:-/mnt/disk_2T/wangji/lanocr/data}:/data/lanocr
       - ${PADDLE_CACHE_DIR:-/mnt/disk_2T/wangji/lanocr/paddleocr-cache}:/cache
       - /usr/share/fonts/truetype/noto:/usr/local/share/fonts/noto-ttf:ro
+      - /var/run/docker.sock:/var/run/docker.sock
       - /usr/share/fonts/opentype/noto:/usr/local/share/fonts/noto-otf:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/system/health || exit 1"]
