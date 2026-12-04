@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from contextlib import contextmanager
 from typing import Iterator
 
@@ -53,6 +54,21 @@ class GPUModelScheduler:
                             unloaded = True
                     except Exception:
                         pass
+                if unloaded:
+                    # Wait briefly until llama-server finishes tearing down CUDA memory before returning
+                    deadline = time.monotonic() + 4.5
+                    while time.monotonic() < deadline:
+                        ps2 = client.get(f"{root}/api/ps")
+                        if ps2.status_code == 200:
+                            rem = [
+                                m.get("name", "")
+                                for m in ps2.json().get("models", [])
+                                if m.get("name") and (not keep_model or m.get("name") != keep_model)
+                            ]
+                            if not rem:
+                                time.sleep(0.5)
+                                break
+                        time.sleep(0.35)
         except Exception as exc:
             logger.debug("Ollama model unload skipped: %s", exc)
         if not keep_model:
