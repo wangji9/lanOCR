@@ -104,7 +104,7 @@
 
       <div v-if="!doc" class="empty">暂无文档</div>
 
-      <div v-else-if="doc.status === 'processing' || doc.status === 'queued'" class="empty">
+      <div v-else-if="(doc.status === 'processing' || doc.status === 'queued') && !page" class="empty">
         <div class="progress-card">
           <h3>{{ doc.stage }}</h3>
           <div class="progress"><i :style="{ width: `${doc.progress}%` }" /></div>
@@ -119,8 +119,17 @@
         <span>{{ doc.error_message || '解析失败' }}</span>
       </div>
 
-      <!-- AI Summary Tab -->
-      <div v-else-if="store.resultTab === 'summary'" class="ai-panel">
+      <template v-else>
+        <div v-if="doc.status === 'processing' || doc.status === 'queued'" class="live-ocr-banner">
+          <div class="live-ocr-row">
+            <span>{{ doc.stage }}（已完成 {{ doc.processed_pages }}/{{ doc.page_count || '?' }} 页）</span>
+            <strong>{{ Math.round(doc.progress) }}%</strong>
+          </div>
+          <div class="progress mini-prog"><i :style="{ width: `${doc.progress}%` }" /></div>
+        </div>
+
+        <!-- AI Summary Tab -->
+        <div v-if="store.resultTab === 'summary'" class="ai-panel">
         <div class="ai-bar">
           <div class="seg">
             <button :class="{ on: store.summaryScope === 'document' }" @click="selectSummaryScope('document')">
@@ -340,6 +349,7 @@
           </template>
         </div>
       </article>
+      </template>
     </div>
   </section>
 </template>
@@ -699,6 +709,24 @@ async function copyAll() {
   flex-direction: column;
   gap: 6px;
   min-width: 220px;
+}
+.live-ocr-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: var(--c-accent-soft);
+  border: 1px solid var(--c-accent-line);
+  color: var(--c-accent);
+}
+.live-ocr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-weight: 600;
 }
 .mini-prog {
   height: 5px;

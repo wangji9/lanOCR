@@ -703,7 +703,16 @@ export const useOcrStore = defineStore('ocr', () => {
         } else if (ev.type === 'doc_summaries_ready') {
           loadDocumentExtras(active.id)
         } else {
+          const prevPages = active.processed_pages ?? 0
+          const nextPages = ev.document.processed_pages ?? 0
           Object.assign(active, ev.document)
+          if (nextPages > prevPages || (nextPages > 0 && !(active.pages?.length))) {
+            const now = Date.now()
+            if (now - lastPageTransSyncAt >= 2000) {
+              lastPageTransSyncAt = now
+              reloadActive()
+            }
+          }
         }
       }
     })

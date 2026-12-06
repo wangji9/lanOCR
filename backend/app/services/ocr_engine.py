@@ -380,7 +380,7 @@ class _LayoutWorkerHandle:
                     self.conn.send(None)
                 except Exception:
                     pass
-                self.proc.join(timeout=1.5)
+                self.proc.join(timeout=5.0)
             if self.proc.is_alive():
                 self.proc.terminate()
                 self.proc.join(timeout=2.0)
@@ -424,9 +424,9 @@ class PaddleOCRVLEngine:
         with self._init_lock:
             return [int(w.proc.pid) for w in self._all_workers if w.is_alive() and w.proc.pid]
 
-    def _vllm_root(self) -> str:
-        url = settings.vl_rec_server_url.rstrip("/")
-        return url[:-3] if url.endswith("/v1") else url
+    def _vllm_models_url(self) -> str:
+        base = settings.vl_rec_server_url.rstrip("/")
+        return base + "/models" if base.endswith("/v1") else base + "/v1/models"
 
     def is_vram_sleeping(self) -> bool:
         vllm_running = gpu_monitor.is_vllm_container_running()
@@ -434,11 +434,21 @@ class PaddleOCRVLEngine:
 
     def ensure_vllm_awake(self) -> None:
         self.touch()
-        root = self._vllm_root()
+        models_url = self._vllm_models_url()
+        # Lock-free fast path so parallel OCR workers never serialize when vLLM is already up
+        try:
+            with httpx.Client(timeout=2.0) as client:
+                r = client.get(models_url)
+                if r.status_code == 200:
+                    self._vllm_sleeping = False
+                    return
+        except Exception:
+            pass
+
         with self._wake_lock:
             try:
                 with httpx.Client(timeout=2.0) as client:
-                    r = client.get(f"{root}/models")
+                    r = client.get(models_url)
                     if r.status_code == 200:
                         self._vllm_sleeping = False
                         return
@@ -453,15 +463,15 @@ class PaddleOCRVLEngine:
             while time.monotonic() < deadline:
                 try:
                     with httpx.Client(timeout=3.0) as client:
-                        r = client.get(f"{root}/models")
+                        r = client.get(models_url)
                         if r.status_code == 200:
                             self._vllm_sleeping = False
                             logger.info("vLLM OCR engine is awake and ready.")
                             return
                 except Exception:
                     pass
-                time.sleep(1.5)
-            logger.warning("Timed out waiting for vLLM container to become ready")
+                time.sleep(1.0)
+            logger.warning("Timed out waiting for vLLM container to become ready (%s)", models_url)
 
     def release_vram(self, stop_vllm: bool = False) -> tuple[int, bool]:
         """Terminate Paddle layout subprocesses (freeing ~600MB CUDA ctx) and optionally stop vLLM (~6GB)."""
