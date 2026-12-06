@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
 
 from app.core.config import settings
 from app.core.database import db
 from app.core.log_buffer import log_buffer
 from app.models.schemas import AppPrefsUpdate, SystemLogsOut, SystemStatus, VramOverviewOut, VramReleaseOut
-from app.services import gpu_monitor
+from app.services import gpu_monitor, tunnel_manager
 from app.services.ai_service import ai_service
 from app.services.ocr_engine import is_paddle_cuda_available, ocr_engine
 from app.services.task_manager import task_manager
@@ -79,6 +80,27 @@ def wake_vllm() -> SystemStatus:
 def client_disconnect() -> dict[str, bool]:
     task_manager.schedule_disconnect_release(15.0)
     return {"scheduled": True}
+
+
+class TunnelUpdateRequest(BaseModel):
+    cf_tunnel_token: str | None = None
+    custom_domain: str | None = None
+
+
+@router.get("/tunnel")
+def get_tunnel() -> dict[str, object]:
+    return tunnel_manager.get_tunnel_status()
+
+
+@router.post("/tunnel")
+def update_tunnel(body: TunnelUpdateRequest) -> dict[str, object]:
+    try:
+        return tunnel_manager.reconfigure_tunnel(
+            cf_token=body.cf_tunnel_token,
+            custom_domain=body.custom_domain,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @router.get("/logs", response_model=SystemLogsOut)

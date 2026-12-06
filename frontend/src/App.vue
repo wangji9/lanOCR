@@ -1,5 +1,7 @@
 <template>
-  <div class="shell">
+  <main v-if="!store.authReady" class="boot-wait">正在验证访问权限...</main>
+  <LoginGate v-else-if="store.authRequired && !store.authenticated" />
+  <div v-else class="shell">
     <AppHeader />
 
     <div v-if="store.errorMessage" class="toast">
@@ -26,6 +28,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted } from 'vue'
 import AppHeader from '@/components/AppHeader.vue'
+import LoginGate from '@/components/LoginGate.vue'
 import SideNav from '@/components/SideNav.vue'
 import HomeUploadView from '@/components/HomeUploadView.vue'
 import LibraryView from '@/components/LibraryView.vue'
@@ -46,7 +49,7 @@ function onResize() {
 }
 
 function onPageHide() {
-  if (store.systemStatus?.auto_release_vram !== false && navigator.sendBeacon) {
+  if (store.authenticated && store.systemStatus?.auto_release_vram !== false && navigator.sendBeacon) {
     navigator.sendBeacon('/api/system/client-disconnect')
   }
 }
@@ -94,5 +97,14 @@ onUnmounted(() => {
   border: 1px solid var(--c-danger);
   color: var(--c-danger);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+}
+
+.boot-wait {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--c-text-2);
+  background: var(--c-bg);
 }
 </style>

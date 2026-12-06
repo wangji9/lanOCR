@@ -64,6 +64,16 @@
         <Icon name="sparkles" :size="17" />
         <span>全局智能问答</span>
       </button>
+
+      <button
+        v-if="store.authRequired && store.authenticated"
+        type="button"
+        class="btn header-ctrl-btn"
+        title="退出登录并锁定工作台"
+        @click="store.logout()"
+      >
+        退出
+      </button>
     </div>
   </header>
 </template>

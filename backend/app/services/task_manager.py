@@ -160,6 +160,9 @@ class OCRTaskManager:
         if not self._recovered_on_boot:
             self._recovered_on_boot = True
             self._recover_interrupted_jobs()
+            from app.services import tunnel_manager
+
+            threading.Thread(target=tunnel_manager.reconcile_on_boot, name="lanocr-tunnel-sync", daemon=True).start()
 
     def _recover_interrupted_jobs(self) -> None:
         """Deduplicate stale queued copies and resume interrupted OCR/translation/summary jobs on startup."""

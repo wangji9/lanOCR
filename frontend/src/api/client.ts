@@ -21,6 +21,11 @@ import type {
 } from '@/types/ocr'
 
 const API_BASE = '/api'
+let onUnauthorizedCb: (() => void) | null = null
+
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorizedCb = fn
+}
 
 async function consumeSseStream<TMessage>(
   url: string,
@@ -34,9 +39,13 @@ async function consumeSseStream<TMessage>(
 ): Promise<void> {
   const resp = await fetch(`${API_BASE}${url}`, {
     method: 'POST',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
+  if (resp.status === 401) {
+    onUnauthorizedCb?.()
+  }
   if (!resp.ok || !resp.body) {
     let msg = `请求失败 (${resp.status})`
     try {
@@ -85,7 +94,10 @@ async function consumeSseStream<TMessage>(
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(`${API_BASE}${url}`, init)
+  const resp = await fetch(`${API_BASE}${url}`, { credentials: 'same-origin', ...init })
+  if (resp.status === 401 && !url.startsWith('/auth/login')) {
+    onUnauthorizedCb?.()
+  }
   if (!resp.ok) {
     let msg = `请求失败 (${resp.status})`
     try {
@@ -100,6 +112,42 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const ocrApi = {
+  getAuthStatus(): Promise<import('@/types/ocr').AuthStatus> {
+    return request<import('@/types/ocr').AuthStatus>('/auth/status')
+  },
+
+  login(password: string): Promise<import('@/types/ocr').AuthStatus> {
+    return request<import('@/types/ocr').AuthStatus>('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    })
+  },
+
+  logout(): Promise<import('@/types/ocr').AuthStatus> {
+    return request<import('@/types/ocr').AuthStatus>('/auth/logout', { method: 'POST' })
+  },
+
+  changePassword(currentPassword: string, newPassword: string): Promise<{ updated: boolean }> {
+    return request<{ updated: boolean }>('/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    })
+  },
+
+  getTunnelStatus(): Promise<import('@/types/ocr').TunnelStatus> {
+    return request<import('@/types/ocr').TunnelStatus>('/system/tunnel')
+  },
+
+  updateTunnel(payload: { cf_tunnel_token?: string; custom_domain?: string }): Promise<import('@/types/ocr').TunnelStatus> {
+    return request<import('@/types/ocr').TunnelStatus>('/system/tunnel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
   getSystemHealth(): Promise<SystemStatus> {
     return request<SystemStatus>('/system/health')
   },

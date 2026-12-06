@@ -1,6 +1,98 @@
 <template>
   <main class="settings-view">
     <div class="settings-inner">
+      <!-- Public Tunnel & Access Password Security -->
+      <section class="section">
+        <div class="sec-head">
+          <h2>公网内网穿透与访问密码设置</h2>
+          <button class="btn" :disabled="tunnelLoading" @click="fetchTunnel">
+            <Icon name="refresh" :size="16" />
+            {{ tunnelLoading ? '刷新中...' : '刷新穿透状态' }}
+          </button>
+        </div>
+
+        <div class="pref-card">
+          <div class="pref-row">
+            <div>
+              <div class="row-title">
+                内网穿透状态：
+                <strong :class="{ 'ok-txt': tunnelInfo?.running }">
+                  {{ tunnelInfo?.running ? (tunnelInfo.mode === 'named' ? '已绑定正式域名隧道' : '临时公网隧道在线') : '未启动' }}
+                </strong>
+              </div>
+              <div class="row-sub">
+                当前公网地址：
+                <a
+                  v-if="tunnelInfo?.public_url"
+                  :href="tunnelInfo.public_url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="tunnel-link"
+                >
+                  {{ tunnelInfo.public_url }}
+                </a>
+                <span v-else>等待 Cloudflare 分配地址...</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <label class="f-col">
+              <span>目标域名（阿里云实名并接入 Cloudflare 后生效）</span>
+              <input v-model="tunnelForm.custom_domain" class="input" placeholder="humtextai.xyz" />
+            </label>
+            <label class="f-col">
+              <span>Cloudflare Tunnel Token（留空则使用临时快速隧道）</span>
+              <input
+                v-model="tunnelForm.cf_tunnel_token"
+                type="password"
+                class="input"
+                :placeholder="tunnelInfo?.has_token ? '已配置 Token，如需更换请粘贴新 Token...' : '在 Cloudflare Zero Trust 创建隧道后粘贴 Token...'"
+              />
+            </label>
+          </div>
+          <div class="form-foot">
+            <span v-if="tunnelMsg" class="sec-tip">{{ tunnelMsg }}</span>
+            <button
+              v-if="tunnelInfo?.has_token"
+              type="button"
+              class="btn"
+              :disabled="tunnelSaving"
+              @click="saveTunnel(true)"
+            >
+              切回临时隧道
+            </button>
+            <button type="button" class="btn btn-primary" :disabled="tunnelSaving" @click="saveTunnel(false)">
+              {{ tunnelSaving ? '正在应用隧道...' : '保存并切换穿透隧道' }}
+            </button>
+          </div>
+        </div>
+
+        <div class="pref-card">
+          <div class="row-title"><strong>修改工作台访问密码</strong></div>
+          <div class="form-grid">
+            <label v-if="store.authRequired" class="f-col">
+              <span>当前访问密码</span>
+              <input v-model="pwForm.current" type="password" class="input" placeholder="输入当前访问密码..." />
+            </label>
+            <label class="f-col">
+              <span>新访问密码（至少 4 位）</span>
+              <input v-model="pwForm.next" type="password" class="input" placeholder="设置新密码..." />
+            </label>
+            <label class="f-col">
+              <span>确认新密码</span>
+              <input v-model="pwForm.confirm" type="password" class="input" placeholder="再次输入新密码..." />
+            </label>
+          </div>
+          <div class="form-foot">
+            <span v-if="pwMsg" class="sec-tip" :class="{ err: pwErr }">{{ pwMsg }}</span>
+            <button type="button" class="btn btn-primary" :disabled="pwSaving" @click="submitChangePassword">
+              {{ pwSaving ? '保存中...' : '更新访问密码' }}
+            </button>
+          </div>
+        </div>
+      </section>
+
       <!-- ccswitch-style External AI API Switcher -->
       <section class="section">
         <div class="sec-head">
@@ -404,11 +496,29 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import Icon from './Icon.vue'
 import { ocrApi } from '@/api/client'
 import { useOcrStore } from '@/stores/ocrStore'
-import type { AIProfile, AIProfileTestResult, SystemLogEntry, TaskLogRecord, VramOverview } from '@/types/ocr'
+import type { AIProfile, AIProfileTestResult, SystemLogEntry, TaskLogRecord, TunnelStatus, VramOverview } from '@/types/ocr'
 
 const store = useOcrStore()
 
 const activeId = computed(() => store.systemStatus?.active_ai_profile_id || 'local')
+
+const tunnelInfo = ref<TunnelStatus | null>(null)
+const tunnelLoading = ref(false)
+const tunnelSaving = ref(false)
+const tunnelMsg = ref('')
+const tunnelForm = reactive({
+  custom_domain: 'humtextai.xyz',
+  cf_tunnel_token: '',
+})
+
+const pwForm = reactive({
+  current: '',
+  next: '',
+  confirm: '',
+})
+const pwSaving = ref(false)
+const pwMsg = ref('')
+const pwErr = ref(false)
 
 const showForm = ref(false)
 const editingId = ref<string | null>(null)
@@ -633,7 +743,69 @@ watch(autoRefreshLogs, (on) => {
   }
 })
 
+async function fetchTunnel() {
+  tunnelLoading.value = true
+  try {
+    const res = await ocrApi.getTunnelStatus()
+    tunnelInfo.value = res
+    if (res.custom_domain) tunnelForm.custom_domain = res.custom_domain
+  } catch {
+    // ignore
+  } finally {
+    tunnelLoading.value = false
+  }
+}
+
+async function saveTunnel(clearToken: boolean) {
+  tunnelSaving.value = true
+  tunnelMsg.value = ''
+  try {
+    const res = await ocrApi.updateTunnel({
+      custom_domain: tunnelForm.custom_domain,
+      cf_tunnel_token: clearToken ? '' : tunnelForm.cf_tunnel_token,
+    })
+    tunnelInfo.value = res
+    if (clearToken) tunnelForm.cf_tunnel_token = ''
+    tunnelMsg.value = res.mode === 'named' ? `已切换至正式域名隧道 (${res.custom_domain})` : `临时公网地址：${res.public_url || '启动中，请稍候刷新'}`
+  } catch (err: any) {
+    tunnelMsg.value = err?.message || '应用穿透配置失败'
+  } finally {
+    tunnelSaving.value = false
+  }
+}
+
+async function submitChangePassword() {
+  pwErr.value = false
+  pwMsg.value = ''
+  if (pwForm.next.trim().length < 4) {
+    pwErr.value = true
+    pwMsg.value = '新密码长度不能少于 4 位'
+    return
+  }
+  if (pwForm.next !== pwForm.confirm) {
+    pwErr.value = true
+    pwMsg.value = '两次输入的新密码不一致'
+    return
+  }
+  pwSaving.value = true
+  try {
+    await ocrApi.changePassword(pwForm.current, pwForm.next.trim())
+    pwForm.current = ''
+    pwForm.next = ''
+    pwForm.confirm = ''
+    store.authRequired = true
+    store.authenticated = true
+    pwMsg.value = '访问密码已更新并重新签发会话'
+  } catch (err: any) {
+    pwErr.value = true
+    pwMsg.value = err?.message || '密码更新失败'
+  } finally {
+    pwSaving.value = false
+  }
+}
+
 onMounted(() => {
+  fetchTunnel()
   fetchVram()
   fetchLogs()
   if (autoRefreshLogs.value) {
@@ -1096,5 +1268,18 @@ onUnmounted(() => {
   min-width: 78px;
   text-align: right;
   color: var(--c-text);
+}
+.tunnel-link {
+  color: var(--c-accent);
+  font-weight: 600;
+  word-break: break-all;
+}
+.sec-tip {
+  margin-right: auto;
+  color: #15803d;
+  font-weight: 600;
+}
+.sec-tip.err {
+  color: var(--c-danger);
 }
 </style>

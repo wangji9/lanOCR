@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     max_pages_per_doc: int = 200
     max_upload_mb: int = 150
 
+    # Access password & Cloudflare tunnel
+    access_password: str = ""
+    cf_tunnel_token: str = ""
+
     def ensure_dirs(self) -> None:
         for path in (self.data_dir, self.upload_dir, self.work_dir, self.export_dir):
             path.mkdir(parents=True, exist_ok=True)

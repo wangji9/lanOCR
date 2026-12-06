@@ -252,6 +252,20 @@ export interface VramOverview {
   processes: GpuProcessInfo[]
 }
 
+export interface AuthStatus {
+  auth_required: boolean
+  authenticated: boolean
+}
+
+export interface TunnelStatus {
+  running: boolean
+  mode: 'quick' | 'named' | string
+  has_token: boolean
+  custom_domain: string
+  quick_url: string
+  public_url: string
+}
+
 export interface SystemLogEntry {
   seq: number
   timestamp: string

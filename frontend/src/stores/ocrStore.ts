@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { ocrApi } from '@/api/client'
+import { ocrApi, setUnauthorizedHandler } from '@/api/client'
 import type {
   AIProfile,
   AIProfileTestResult,
@@ -30,6 +30,12 @@ export interface ReaderSettings {
 export type WorkspaceTab = 'doc' | 'translate' | 'json' | 'edit' | 'summary' | 'chat'
 
 export const useOcrStore = defineStore('ocr', () => {
+  const authReady = ref(false)
+  const authRequired = ref(false)
+  const authenticated = ref(false)
+  const authLoading = ref(false)
+  const authError = ref('')
+
   const systemStatus = ref<SystemStatus | null>(null)
   const documents = ref<DocumentSummary[]>([])
   const activeDocument = ref<DocumentDetail | null>(null)
@@ -673,6 +679,7 @@ export const useOcrStore = defineStore('ocr', () => {
 
   function connectEvents() {
     if (eventSource) return
+    if (authRequired.value && !authenticated.value) return
     eventSource = ocrApi.subscribeEvents((ev) => {
       if (ev?.type === 'tasks_paused' || ev?.type === 'tasks_resumed') {
         loadDocuments()
@@ -703,14 +710,79 @@ export const useOcrStore = defineStore('ocr', () => {
     eventSource.onerror = () => {
       eventSource?.close()
       eventSource = null
-      window.setTimeout(connectEvents, 3000)
+      if (!authRequired.value || authenticated.value) {
+        window.setTimeout(connectEvents, 3000)
+      }
     }
   }
 
-  async function init() {
+  function disconnectLive() {
+    if (eventSource) {
+      eventSource.close()
+      eventSource = null
+    }
+    if (healthTimer) {
+      window.clearInterval(healthTimer)
+      healthTimer = null
+    }
+  }
+
+  async function bootstrapWorkspace() {
     await Promise.all([refreshHealth(), loadDocuments(), loadAiProfiles(), loadRagHistory()])
     connectEvents()
     if (!healthTimer) healthTimer = window.setInterval(refreshHealth, 15000)
+  }
+
+  async function init() {
+    setUnauthorizedHandler(() => {
+      if (authRequired.value) {
+        authenticated.value = false
+        disconnectLive()
+      }
+    })
+    try {
+      const st = await ocrApi.getAuthStatus()
+      authRequired.value = st.auth_required
+      authenticated.value = st.authenticated
+    } catch {
+      authRequired.value = false
+      authenticated.value = true
+    } finally {
+      authReady.value = true
+    }
+    if (!authRequired.value || authenticated.value) {
+      await bootstrapWorkspace()
+    }
+  }
+
+  async function login(password: string): Promise<boolean> {
+    authLoading.value = true
+    authError.value = ''
+    try {
+      const st = await ocrApi.login(password)
+      authRequired.value = st.auth_required
+      authenticated.value = st.authenticated
+      if (authenticated.value) {
+        await bootstrapWorkspace()
+      }
+      return true
+    } catch (err: any) {
+      authError.value = err?.message || '登录失败'
+      return false
+    } finally {
+      authLoading.value = false
+    }
+  }
+
+  async function logout() {
+    disconnectLive()
+    try {
+      const st = await ocrApi.logout()
+      authRequired.value = st.auth_required
+      authenticated.value = st.authenticated
+    } catch {
+      authenticated.value = false
+    }
   }
 
   async function updateDocMeta(
@@ -876,6 +948,13 @@ export const useOcrStore = defineStore('ocr', () => {
 
   return {
     systemStatus,
+    authReady,
+    authRequired,
+    authenticated,
+    authLoading,
+    authError,
+    login,
+    logout,
     documents,
     filteredSidebarDocs,
     filteredLibraryDocs,

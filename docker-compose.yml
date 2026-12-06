@@ -100,6 +100,8 @@ services:
       - VRAM_IDLE_RELEASE_SECONDS=${VRAM_IDLE_RELEASE_SECONDS:-180}
       - AUTO_TRANSLATE_ZH=${AUTO_TRANSLATE_ZH:-true}
       - TRANSLATE_WORKERS=${TRANSLATE_WORKERS:-6}
+      - ACCESS_PASSWORD=${ACCESS_PASSWORD:-}
+      - CF_TUNNEL_TOKEN=${CF_TUNNEL_TOKEN:-}
       - USE_LAYOUT_DEFORM=false
       - USE_SEAL_RECOGNITION=true
       - USE_DOC_ORIENTATION_CLASSIFY=false
@@ -116,7 +118,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - /usr/share/fonts/opentype/noto:/usr/local/share/fonts/noto-otf:ro
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/system/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/auth/status || exit 1"]
       interval: 15s
       timeout: 8s
       retries: 10
@@ -139,3 +141,19 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
+
+  lanocr-tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: lanocr-tunnel
+    restart: unless-stopped
+    depends_on:
+      - lanocr-frontend
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --protocol
+      - http2
+      - --metrics
+      - 0.0.0.0:2000
+      - --url
+      - http://lanocr-frontend:80
