@@ -1170,7 +1170,7 @@ class PaddleAIService:
         """Decompose user query into agent sub-queries, explicit reasoning, and cross-lingual keywords."""
         lang_desc = "、".join(f"{k}({v}篇)" for k, v in list(lang_counts.items())[:8]) or "多语种文献"
         lang_rule = (
-            '2. "cross_lingual_terms" 列出 zh/en/ru/de/fr 五个语种各自 4~8 个精准具体检索词（如实词、下位词、历史术语，不含停用词）；\n'
+            '2. "cross_lingual_terms" 列出 zh/en/ru/de/fr 五个语种各自 5~8 个简洁单词级核心词汇（优先单词而非长短语，如风/雨/雷/电/cloud/rain/thunder/ветер/regen，不含停用词）；\n'
             if cross_lingual_expand
             else '2. "cross_lingual_terms" 可返回空对象 {}；\n'
         )
@@ -1212,7 +1212,7 @@ class PaddleAIService:
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.15,
-                max_tokens=560,
+                max_tokens=1100,
                 task_type="general",
             )
             m = re.search(r"\{[\s\S]*\}", raw)
@@ -1225,9 +1225,19 @@ class PaddleAIService:
                         for lang in ("zh", "en", "ru", "de", "fr", "km"):
                             vals = raw_ct.get(lang)
                             if isinstance(vals, list):
-                                cleaned = [str(v).strip().lower() for v in vals if str(v).strip()]
+                                cleaned: list[str] = []
+                                for v in vals:
+                                    sv = str(v).strip().lower()
+                                    if not sv:
+                                        continue
+                                    cleaned.append(sv)
+                                    # Split multi-word foreign phrases into atomic >=3-char tokens too
+                                    if lang != "zh" and " " in sv:
+                                        for part in sv.split():
+                                            if len(part) >= 3:
+                                                cleaned.append(part)
                                 if cleaned:
-                                    cross_out[lang] = list(dict.fromkeys(cleaned[:10]))
+                                    cross_out[lang] = list(dict.fromkeys(cleaned[:14]))
                     raw_subs = data.get("sub_queries") or []
                     subs_out: list[dict[str, Any]] = []
                     if isinstance(raw_subs, list):
