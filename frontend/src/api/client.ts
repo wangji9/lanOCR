@@ -133,11 +133,29 @@ export const ocrApi = {
     })
   },
 
-  register(username: string, password: string, displayName = ''): Promise<import('@/types/ocr').AuthStatus> {
+  getCaptcha(): Promise<{ captcha_id: string; image_data_url: string; expires_in: number }> {
+    return request<{ captcha_id: string; image_data_url: string; expires_in: number }>('/auth/captcha')
+  },
+
+  register(
+    username: string,
+    password: string,
+    displayName = '',
+    captchaId = '',
+    captchaCode = '',
+    agreedTerms = false
+  ): Promise<import('@/types/ocr').AuthStatus> {
     return request<import('@/types/ocr').AuthStatus>('/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, display_name: displayName }),
+      body: JSON.stringify({
+        username,
+        password,
+        display_name: displayName,
+        captcha_id: captchaId,
+        captcha_code: captchaCode,
+        agreed_terms: agreedTerms,
+      }),
     })
   },
 

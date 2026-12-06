@@ -70,6 +70,7 @@ class Database:
                     role TEXT NOT NULL DEFAULT 'user',
                     display_name TEXT NOT NULL DEFAULT '',
                     is_active INTEGER NOT NULL DEFAULT 1,
+                    terms_accepted_at TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -253,6 +254,7 @@ class Database:
             self._ensure_column(conn, "rag_messages", "rag_trace_json", "TEXT NOT NULL DEFAULT '{}'")
             self._ensure_column(conn, "rag_messages", "session_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "rag_messages", "attachments_json", "TEXT NOT NULL DEFAULT '[]'")
+            self._ensure_column(conn, "users", "terms_accepted_at", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "batches", "owner_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "documents", "owner_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "rag_sessions", "owner_id", "TEXT NOT NULL DEFAULT ''")
@@ -350,18 +352,20 @@ class Database:
         password: str,
         role: str = "user",
         display_name: str = "",
+        terms_accepted: bool = False,
     ) -> dict[str, Any]:
         clean_uname = (username or "").strip().lower()
         now = utc_now()
         pw_hash = hash_password(password)
         disp = (display_name or clean_uname).strip()[:40]
+        accepted_at = now if terms_accepted else ""
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO users (id, username, password_hash, role, display_name, is_active, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                INSERT INTO users (id, username, password_hash, role, display_name, is_active, terms_accepted_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
                 """,
-                (user_id, clean_uname, pw_hash, role if role in ("admin", "user") else "user", disp, now, now),
+                (user_id, clean_uname, pw_hash, role if role in ("admin", "user") else "user", disp, accepted_at, now, now),
             )
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             assert row is not None

@@ -7,6 +7,7 @@ import json
 import secrets
 import threading
 import time
+import uuid
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
@@ -19,6 +20,11 @@ SESSION_TTL_SECONDS = 7 * 24 * 3600
 _rate_lock = threading.Lock()
 _login_failures: dict[str, list[float]] = {}
 _register_attempts: dict[str, list[float]] = {}
+_captcha_lock = threading.Lock()
+_captchas: dict[str, tuple[str, float]] = {}
+_captcha_fetches: dict[str, list[float]] = {}
+CAPTCHA_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+CAPTCHA_TTL_SECONDS = 300
 
 
 def _get_signing_secret() -> bytes:
@@ -167,6 +173,94 @@ def record_register_attempt(client_ip: str) -> None:
         _register_attempts[client_ip] = hist
 
 
+def check_captcha_rate_limit(client_ip: str) -> bool:
+    now = time.monotonic()
+    with _rate_lock:
+        hist = [ts for ts in _captcha_fetches.get(client_ip, []) if now - ts < 60.0]
+        if len(hist) >= 30:
+            _captcha_fetches[client_ip] = hist
+            return False
+        hist.append(now)
+        _captcha_fetches[client_ip] = hist
+        return True
+
+
+def create_captcha() -> tuple[str, str, int]:
+    """Generate a single-use 5-char alphanumeric distorted SVG captcha."""
+    code = "".join(secrets.choice(CAPTCHA_ALPHABET) for _ in range(5))
+    cid = str(uuid.uuid4())
+    now = time.monotonic()
+    with _captcha_lock:
+        expired = [k for k, (_v, exp) in _captchas.items() if exp <= now]
+        for k in expired:
+            _captchas.pop(k, None)
+        if len(_captchas) > 2000:
+            _captchas.clear()
+        _captchas[cid] = (code, now + CAPTCHA_TTL_SECONDS)
+
+    palette = ["#1e3a8a", "#312e81", "#0f766e", "#1d4ed8", "#4338ca", "#7c2d12"]
+    chars_svg: list[str] = []
+    for idx, ch in enumerate(code):
+        x = 18 + idx * 27 + secrets.randbelow(5) - 2
+        y = 32 + secrets.randbelow(7) - 3
+        rot = secrets.randbelow(36) - 18
+        col = secrets.choice(palette)
+        chars_svg.append(
+            f'<text x="{x}" y="{y}" fill="{col}" font-family="monospace, sans-serif" '
+            f'font-size="24" font-weight="800" transform="rotate({rot} {x} {y})">{ch}</text>'
+        )
+
+    lines_svg: list[str] = []
+    for _ in range(5):
+        x1 = secrets.randbelow(30)
+        y1 = secrets.randbelow(48)
+        cx = 40 + secrets.randbelow(76)
+        cy = secrets.randbelow(48)
+        x2 = 126 + secrets.randbelow(30)
+        y2 = secrets.randbelow(48)
+        col = secrets.choice(["#94a3b8", "#64748b", "#93c5fd", "#a5b4fc"])
+        lines_svg.append(
+            f'<path d="M {x1} {y1} Q {cx} {cy} {x2} {y2}" stroke="{col}" stroke-width="1.4" fill="none" opacity="0.65"/>'
+        )
+
+    dots_svg: list[str] = []
+    for _ in range(22):
+        dx = secrets.randbelow(152) + 2
+        dy = secrets.randbelow(44) + 2
+        dr = 1 + secrets.randbelow(2)
+        col = secrets.choice(["#94a3b8", "#cbd5e1", "#818cf8"])
+        dots_svg.append(f'<circle cx="{dx}" cy="{dy}" r="{dr}" fill="{col}" opacity="0.7"/>')
+
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="156" height="48" viewBox="0 0 156 48">'
+        '<defs><linearGradient id="cg" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0%" stop-color="#f8fafc"/><stop offset="100%" stop-color="#e2e8f0"/></linearGradient></defs>'
+        '<rect width="156" height="48" rx="8" fill="url(#cg)"/>'
+        + "".join(dots_svg)
+        + "".join(lines_svg)
+        + "".join(chars_svg)
+        + "</svg>"
+    )
+    b64_svg = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+    return cid, f"data:image/svg+xml;base64,{b64_svg}", CAPTCHA_TTL_SECONDS
+
+
+def verify_and_consume_captcha(captcha_id: str, code: str) -> bool:
+    cid = (captcha_id or "").strip()
+    cand = (code or "").strip().upper()
+    if not cid or not cand:
+        return False
+    now = time.monotonic()
+    with _captcha_lock:
+        entry = _captchas.pop(cid, None)
+    if not entry:
+        return False
+    expected, exp = entry
+    if exp <= now:
+        return False
+    return hmac.compare_digest(cand, expected)
+
+
 __all__ = [
     "SESSION_COOKIE_NAME",
     "SESSION_TTL_SECONDS",
@@ -186,4 +280,7 @@ __all__ = [
     "clear_login_failures",
     "check_register_rate_limit",
     "record_register_attempt",
+    "check_captcha_rate_limit",
+    "create_captcha",
+    "verify_and_consume_captcha",
 ]

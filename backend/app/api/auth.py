@@ -10,9 +10,11 @@ from pydantic import BaseModel
 from app.core.auth import (
     SESSION_COOKIE_NAME,
     SESSION_TTL_SECONDS,
+    check_captcha_rate_limit,
     check_rate_limit,
     check_register_rate_limit,
     clear_login_failures,
+    create_captcha,
     create_session_token,
     get_client_ip,
     get_request_user,
@@ -22,6 +24,7 @@ from app.core.auth import (
     record_register_attempt,
     require_admin_user,
     require_current_user,
+    verify_and_consume_captcha,
 )
 from app.core.database import db
 
@@ -40,6 +43,9 @@ class RegisterRequest(BaseModel):
     username: str
     password: str
     display_name: str = ""
+    captcha_id: str = ""
+    captcha_code: str = ""
+    agreed_terms: bool = False
 
 
 class ChangePasswordRequest(BaseModel):
@@ -98,11 +104,24 @@ def login(body: LoginRequest, request: Request, response: Response) -> dict[str,
     }
 
 
+@router.get("/captcha")
+def get_register_captcha(request: Request) -> dict[str, Any]:
+    client_ip = get_client_ip(request)
+    if not check_captcha_rate_limit(client_ip):
+        raise HTTPException(status_code=429, detail="验证码获取过于频繁，请稍后再试")
+    cid, data_url, ttl = create_captcha()
+    return {"captcha_id": cid, "image_data_url": data_url, "expires_in": ttl}
+
+
 @router.post("/register")
 def register(body: RegisterRequest, request: Request, response: Response) -> dict[str, Any]:
     client_ip = get_client_ip(request)
     if not check_register_rate_limit(client_ip):
         raise HTTPException(status_code=429, detail="注册过于频繁，请稍后再试")
+    if not body.agreed_terms:
+        raise HTTPException(status_code=400, detail="请先阅读并同意《用户服务协议》《隐私政策》及《数据安全声明》")
+    if not verify_and_consume_captcha(body.captcha_id, body.captcha_code):
+        raise HTTPException(status_code=400, detail="图形验证码错误或已过期，请点击图片刷新重试")
 
     uname = (body.username or "").strip().lower()
     if not USERNAME_RE.match(uname):
@@ -123,6 +142,7 @@ def register(body: RegisterRequest, request: Request, response: Response) -> dic
         password=pw,
         role="user",
         display_name=(body.display_name or uname).strip()[:40],
+        terms_accepted=True,
     )
     full_user = db.get_user_by_id(uid)
     assert full_user is not None

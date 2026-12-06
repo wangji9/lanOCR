@@ -41,6 +41,7 @@ app = FastAPI(
 _PUBLIC_AUTH_PATHS = {
     f"{settings.api_prefix}/auth/status",
     f"{settings.api_prefix}/auth/login",
+    f"{settings.api_prefix}/auth/captcha",
     f"{settings.api_prefix}/auth/register",
     f"{settings.api_prefix}/auth/logout",
 }

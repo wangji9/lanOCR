@@ -840,11 +840,18 @@ export const useOcrStore = defineStore('ocr', () => {
     }
   }
 
-  async function register(username: string, password: string, displayName = ''): Promise<boolean> {
+  async function register(
+    username: string,
+    password: string,
+    displayName = '',
+    captchaId = '',
+    captchaCode = '',
+    agreedTerms = false
+  ): Promise<boolean> {
     authLoading.value = true
     authError.value = ''
     try {
-      const st = await ocrApi.register(username, password, displayName)
+      const st = await ocrApi.register(username, password, displayName, captchaId, captchaCode, agreedTerms)
       authRequired.value = st.auth_required
       authenticated.value = st.authenticated
       currentUser.value = st.user ?? null
