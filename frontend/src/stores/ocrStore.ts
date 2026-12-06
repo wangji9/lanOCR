@@ -57,7 +57,7 @@ export const useOcrStore = defineStore('ocr', () => {
   const configDrawerOpen = ref(false)
   const mobilePane = ref<'source' | 'result' | 'translate'>('source')
 
-  const imageKind = ref<'preprocessed' | 'original'>('preprocessed')
+  const imageKind = ref<'original' | 'preprocessed'>('original')
   const resultTab = ref<WorkspaceTab>('doc')
   const reader = ref<ReaderSettings>({
     fontPreset: 'sans',

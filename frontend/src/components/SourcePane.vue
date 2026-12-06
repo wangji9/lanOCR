@@ -2,25 +2,68 @@
   <section class="source-pane">
     <div class="pane-bar">
       <div class="bar-left">
-        <div class="seg">
-          <button
-            :class="{ on: store.imageKind === 'preprocessed' }"
-            @click="store.imageKind = 'preprocessed'"
-          >
-            预处理图
-          </button>
-          <button
-            :class="{ on: store.imageKind === 'original' }"
-            @click="store.imageKind = 'original'"
-          >
-            原图
-          </button>
-        </div>
+        <span class="orig-badge">文档原图</span>
         <span class="doc-name" :title="doc?.filename">{{ doc?.filename }}</span>
+      </div>
+
+      <div v-if="doc && doc.pages.length" class="bar-pager">
+        <button
+          type="button"
+          class="icon-btn bar-flip-btn"
+          :disabled="store.activePageIndex <= 0"
+          title="上一页（← / PageUp）"
+          @click="goPage(store.activePageIndex - 1)"
+        >
+          <Icon name="chevronLeft" :size="18" />
+        </button>
+        <button
+          type="button"
+          class="page-jump-btn bar-page-btn"
+          title="点击快速选页或输入页码"
+          @click="togglePagePicker"
+        >
+          {{ store.activePageIndex + 1 }} / {{ doc.pages.length }}
+        </button>
+        <button
+          type="button"
+          class="icon-btn bar-flip-btn"
+          :disabled="store.activePageIndex >= doc.pages.length - 1"
+          title="下一页（→ / PageDown）"
+          @click="goPage(store.activePageIndex + 1)"
+        >
+          <Icon name="chevronRight" :size="18" />
+        </button>
       </div>
     </div>
 
-    <div ref="canvasRef" class="canvas-area" @scroll="onCanvasScroll">
+    <div class="source-body">
+      <!-- Floating Left / Right Quick-Flip Side Buttons for Rapid Page Turning -->
+      <button
+        v-if="doc && doc.pages.length > 1 && store.activePageIndex > 0"
+        type="button"
+        class="side-flip-btn side-prev"
+        title="上一页（←）"
+        @click="goPage(store.activePageIndex - 1)"
+      >
+        <Icon name="chevronLeft" :size="22" />
+      </button>
+      <button
+        v-if="doc && doc.pages.length > 1 && store.activePageIndex < doc.pages.length - 1"
+        type="button"
+        class="side-flip-btn side-next"
+        title="下一页（→）"
+        @click="goPage(store.activePageIndex + 1)"
+      >
+        <Icon name="chevronRight" :size="22" />
+      </button>
+
+      <div
+        ref="canvasRef"
+        class="canvas-area"
+        @scroll="onCanvasScroll"
+        @touchstart.passive="onTouchStart"
+        @touchend.passive="onTouchEnd"
+      >
       <div v-if="!page" class="empty">
         <template v-if="doc && (doc.status === 'processing' || doc.status === 'queued')">
           <div class="progress-card">
@@ -151,11 +194,12 @@
         </button>
       </div>
     </div>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { useOcrStore } from '@/stores/ocrStore'
 import { BLOCK_LABEL_ZH, type BlockItem } from '@/types/ocr'
@@ -165,25 +209,88 @@ const canvasRef = ref<HTMLElement | null>(null)
 const copiedId = ref<string | null>(null)
 const pagePickerOpen = ref(false)
 const jumpNum = ref<number>(1)
+const preloadedUrls = new Set<string>()
 let suppressScroll = false
+let touchStartX = 0
+let touchStartY = 0
 
 const doc = computed(() => store.activeDocument)
 const page = computed(() => store.currentPage)
 
 const imageUrl = computed(() => {
   if (!page.value) return ''
-  return store.imageKind === 'original'
-    ? page.value.original_image_url
-    : page.value.preprocessed_image_url
+  return page.value.original_image_url || page.value.preprocessed_image_url
 })
 
+function preloadNeighborPages(centerIdx: number) {
+  const pages = doc.value?.pages
+  if (!pages?.length) return
+  for (const offset of [-1, 1, 2, 3]) {
+    const p = pages[centerIdx + offset]
+    const url = p?.original_image_url || p?.preprocessed_image_url
+    if (url && !preloadedUrls.has(url)) {
+      preloadedUrls.add(url)
+      const img = new window.Image()
+      img.decoding = 'async'
+      img.src = url
+    }
+  }
+}
+
 watch(
-  () => store.activePageIndex,
-  (idx) => {
+  () => [store.activePageIndex, doc.value?.id] as const,
+  ([idx]) => {
     jumpNum.value = idx + 1
+    preloadNeighborPages(idx)
   },
   { immediate: true }
 )
+
+function onKeyDown(ev: KeyboardEvent) {
+  if (store.view !== 'workspace' || !doc.value?.pages?.length) return
+  const target = ev.target as HTMLElement | null
+  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+    return
+  }
+  if (ev.key === 'ArrowLeft' || ev.key === 'PageUp') {
+    if (store.activePageIndex > 0) {
+      ev.preventDefault()
+      goPage(store.activePageIndex - 1)
+    }
+  } else if (ev.key === 'ArrowRight' || ev.key === 'PageDown') {
+    if (store.activePageIndex < doc.value.pages.length - 1) {
+      ev.preventDefault()
+      goPage(store.activePageIndex + 1)
+    }
+  }
+}
+
+function onTouchStart(ev: TouchEvent) {
+  if (ev.touches.length !== 1) return
+  touchStartX = ev.touches[0].clientX
+  touchStartY = ev.touches[0].clientY
+}
+
+function onTouchEnd(ev: TouchEvent) {
+  if (!doc.value?.pages?.length || store.workspaceZoom > 1.05 || ev.changedTouches.length !== 1) return
+  const dx = ev.changedTouches[0].clientX - touchStartX
+  const dy = ev.changedTouches[0].clientY - touchStartY
+  if (Math.abs(dx) >= 64 && Math.abs(dy) <= 44) {
+    if (dx < 0) {
+      goPage(store.activePageIndex + 1)
+    } else {
+      goPage(store.activePageIndex - 1)
+    }
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeyDown)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeyDown)
+})
 
 watch(
   () => store.scrollSyncState.seq,
@@ -239,8 +346,12 @@ function togglePagePicker() {
 
 function goPage(idx: number) {
   if (!doc.value) return
-  store.activePageIndex = Math.max(0, Math.min(doc.value.pages.length - 1, idx))
+  const nextIdx = Math.max(0, Math.min(doc.value.pages.length - 1, idx))
+  store.activePageIndex = nextIdx
   pagePickerOpen.value = false
+  if (canvasRef.value) {
+    canvasRef.value.scrollTop = 0
+  }
 }
 
 function selectPage(idx: number) {
@@ -303,6 +414,81 @@ async function copyBlock(blk: BlockItem) {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.orig-badge {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border-radius: 7px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.bar-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.bar-flip-btn {
+  width: 30px;
+  height: 30px;
+}
+
+.bar-page-btn {
+  height: 30px;
+  padding: 0 9px;
+  font-size: 13px;
+}
+
+.source-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.side-flip-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 12;
+  width: 38px;
+  height: 52px;
+  border: 1px solid var(--c-border-strong);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(6px);
+  color: var(--c-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+  opacity: 0.72;
+  transition: opacity 0.18s var(--ease), background-color 0.18s var(--ease), color 0.18s var(--ease),
+    transform 0.18s var(--ease);
+}
+
+.side-flip-btn:hover {
+  opacity: 1;
+  background: var(--c-panel);
+  color: var(--c-accent);
+  border-color: var(--c-accent-line);
+  transform: translateY(-50%) scale(1.04);
+}
+
+.side-prev {
+  left: 10px;
+}
+
+.side-next {
+  right: 14px;
 }
 
 .canvas-area {
@@ -541,6 +727,17 @@ async function copyBlock(blk: BlockItem) {
   }
   .divider {
     margin: 0 2px;
+  }
+  .side-flip-btn {
+    width: 32px;
+    height: 44px;
+    opacity: 0.82;
+  }
+  .side-prev {
+    left: 6px;
+  }
+  .side-next {
+    right: 6px;
   }
 }
 </style>
