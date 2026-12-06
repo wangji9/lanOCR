@@ -37,6 +37,14 @@
         <h3>全局 RAG 图书馆问答</h3>
       </div>
       <div class="head-actions" @mousedown.stop>
+        <button
+          class="icon-btn"
+          :class="{ on: settingsOpen }"
+          title="RAG 检索与大模型参数设置"
+          @click="settingsOpen = !settingsOpen"
+        >
+          <Icon name="sliders" :size="17" />
+        </button>
         <button class="icon-btn" :title="expanded ? '恢复标准大小' : '放大窗口'" @click="toggleExpand">
           <Icon :name="expanded ? 'shrink' : 'expand'" :size="17" />
         </button>
@@ -60,9 +68,103 @@
             {{ p.name }}（{{ p.model_name }}）
           </option>
         </select>
-        <button class="btn ctrl-btn" title="新增或诊断 API" @click="openApiSettings">
-          API 设置
+        <button class="btn ctrl-btn" :class="{ 'btn-primary': settingsOpen }" @click="settingsOpen = !settingsOpen">
+          {{ settingsOpen ? '收起参数' : 'RAG/模型设置' }}
         </button>
+        <button class="btn ctrl-btn" title="新增或诊断 API" @click="openApiSettings">
+          API 管理
+        </button>
+      </div>
+
+      <!-- Inline RAG & LLM Settings Panel -->
+      <div v-if="settingsOpen" class="rag-settings-panel">
+        <div class="rs-grid">
+          <label class="rs-field">
+            <span>输出上限 (Max Tokens)</span>
+            <select v-model.number="store.ragSettings.max_tokens" class="select rs-select">
+              <option :value="1024">1024（约 600~1000 字）</option>
+              <option :value="2048">2048（约 1400~2000 字）</option>
+              <option :value="3072">3072（详尽 · 推荐）</option>
+              <option :value="4096">4096（超长综述）</option>
+              <option :value="6144">6144（深度长文·需外部API）</option>
+              <option :value="8192">8192（极限长文·需外部API）</option>
+            </select>
+          </label>
+
+          <label class="rs-field">
+            <span>回答详细风格</span>
+            <select v-model="store.ragSettings.detail_level" class="select rs-select">
+              <option value="comprehensive">全面详尽（推荐）</option>
+              <option value="academic">学术研究综述</option>
+              <option value="standard">标准精炼分点</option>
+            </select>
+          </label>
+
+          <label class="rs-field">
+            <span>召回片段总数 (Top-K)</span>
+            <select v-model.number="store.ragSettings.top_k" class="select rs-select">
+              <option :value="12">Top 12 片段</option>
+              <option :value="24">Top 24 片段（推荐）</option>
+              <option :value="36">Top 36 片段（广覆盖）</option>
+              <option :value="48">Top 48 片段（全库深扫）</option>
+            </select>
+          </label>
+
+          <label class="rs-field">
+            <span>单文档最多片段</span>
+            <select v-model.number="store.ragSettings.max_per_doc" class="select rs-select">
+              <option :value="2">每篇最多 2 条</option>
+              <option :value="3">每篇最多 3 条（推荐）</option>
+              <option :value="5">每篇最多 5 条</option>
+              <option :value="8">每篇最多 8 条</option>
+            </select>
+          </label>
+
+          <label class="rs-field">
+            <span>最低相似度过滤</span>
+            <select v-model.number="store.ragSettings.min_similarity" class="select rs-select">
+              <option :value="0">不设下限 (0%)</option>
+              <option :value="0.08">8%（跨语种宽容）</option>
+              <option :value="0.15">15%（均衡）</option>
+              <option :value="0.25">25%（高精度）</option>
+            </select>
+          </label>
+
+          <label class="rs-field">
+            <span>生成温度 ({{ Number(store.ragSettings.temperature).toFixed(2) }})</span>
+            <input
+              v-model.number="store.ragSettings.temperature"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              class="rs-range"
+            />
+          </label>
+        </div>
+
+        <div class="rs-checks">
+          <label class="rs-chk">
+            <input v-model="store.ragSettings.cross_lingual_expand" type="checkbox" />
+            <span>跨语种扩展检索词（自动扩展中/英/俄/德/法词）</span>
+          </label>
+          <label class="rs-chk">
+            <input v-model="store.ragSettings.include_bilingual_evidence" type="checkbox" />
+            <span>注入原语种+中文双语对照证据</span>
+          </label>
+          <label class="rs-chk">
+            <input v-model="store.ragSettings.show_evidence_process" type="checkbox" />
+            <span>展示检索过程、片段内容与相似度明细</span>
+          </label>
+        </div>
+
+        <div class="rs-foot">
+          <span v-if="settingsSavedTip" class="rs-tip">{{ settingsSavedTip }}</span>
+          <button type="button" class="btn picker-mini" @click="resetRagSettings">恢复默认</button>
+          <button type="button" class="btn btn-primary picker-mini" :disabled="savingSettings" @click="persistRagSettings">
+            {{ savingSettings ? '保存中...' : '保存参数设置' }}
+          </button>
+        </div>
       </div>
 
       <div class="scope-row">
@@ -95,6 +197,10 @@
         >
           {{ pickerOpen ? '完成选择' : '勾选文档' }}
         </button>
+
+        <span class="param-summary-chip" title="当前 RAG 检索与输出参数">
+          Top-{{ store.ragSettings.top_k }} · 单篇≤{{ store.ragSettings.max_per_doc }} · 输出≤{{ store.ragSettings.max_tokens }} tok
+        </span>
       </div>
 
       <!-- Multi-document RAG Checklist Picker -->
@@ -135,26 +241,94 @@
       </div>
 
       <div
-        v-for="m in store.ragMessages"
+        v-for="(m, idx) in store.ragMessages"
         :key="m.id"
         class="rag-msg"
         :class="m.role"
       >
         <div class="rag-bubble">
           <template v-if="m.content">{{ m.content }}</template>
-          <span v-else class="wait-txt">正在跨文档检索依据并生成回答...</span>
+          <span v-else class="wait-txt">正在跨语种检索依据并生成详尽回答...</span>
           <span v-if="store.ragSending && store.streamingRagId === m.id" class="stream-cursor" />
+        </div>
+
+        <!-- RAG Retrieval Process & Retrieved Snippets Inspector -->
+        <div
+          v-if="m.role === 'assistant' && ((m.rag_trace && m.rag_trace.corpus_docs) || m.citations?.length)"
+          class="evidence-box"
+        >
+          <div class="evidence-head" @click="toggleEvidence(m.id)">
+            <span class="ev-summary">
+              <template v-if="m.rag_trace?.corpus_docs">
+                检索依据：扫描 {{ m.rag_trace.corpus_docs }} 篇 / {{ m.rag_trace.corpus_blocks }} 块 →
+                召回 {{ m.rag_trace.selected_count ?? m.citations.length }} 条（跨 {{ m.rag_trace.unique_docs_hit ?? 0 }} 篇 · 最高相似度 {{ m.rag_trace.top_similarity ?? 0 }}% · {{ m.rag_trace.retrieval_ms ?? 0 }} ms）
+              </template>
+              <template v-else>
+                命中 {{ m.citations.length }} 条原文依据片段
+              </template>
+            </span>
+            <button type="button" class="ev-toggle-btn">
+              {{ isEvidenceOpen(m.id, idx === store.ragMessages.length - 1) ? '收起过程与片段 ▲' : `展开过程与片段 (${m.citations?.length || 0}) ▼` }}
+            </button>
+          </div>
+
+          <div v-if="isEvidenceOpen(m.id, idx === store.ragMessages.length - 1)" class="evidence-detail">
+            <div v-if="hasCrossLingualTerms(m.rag_trace)" class="ev-terms-block">
+              <div class="ev-sub-title">跨语种扩展检索关键词：</div>
+              <div class="ev-terms-rows">
+                <span v-for="(words, lang) in m.rag_trace?.cross_lingual_terms" :key="lang" class="ev-lang-chip">
+                  <strong>{{ LANG_LABEL[lang] || lang }}：</strong>{{ words.join(' / ') }}
+                </span>
+              </div>
+            </div>
+
+            <div v-if="m.citations?.length" class="ev-snippets">
+              <article
+                v-for="(c, cIdx) in m.citations"
+                :key="c.document_id + c.block_id + cIdx"
+                class="ev-snippet-card"
+              >
+                <div class="ev-snip-top">
+                  <div class="ev-snip-meta">
+                    <span class="sim-badge" :class="simClass(c.similarity)">
+                      {{ c.similarity != null ? `相似度 ${c.similarity}%` : '相关依据' }}
+                    </span>
+                    <span v-if="c.language_name" class="lang-mini-badge">{{ c.language_name }}</span>
+                    <strong class="ev-doc-name">#{{ c.rank || cIdx + 1 }} 《{{ c.filename }}》 第 {{ c.page_number }} 页</strong>
+                  </div>
+                  <button
+                    type="button"
+                    class="ev-jump-btn"
+                    @click="jumpToSource(c.document_id, c.page_index, c.block_id)"
+                  >
+                    定位原文 ↗
+                  </button>
+                </div>
+
+                <div v-if="c.matched_terms?.length" class="ev-matched-line">
+                  命中词：{{ c.matched_terms.join('、') }}
+                </div>
+
+                <div v-if="c.zh_excerpt || c.excerpt" class="ev-snip-zh">
+                  {{ c.zh_excerpt || c.excerpt }}
+                </div>
+                <div v-if="c.orig_excerpt && c.orig_excerpt !== c.zh_excerpt" class="ev-snip-orig">
+                  原文：{{ c.orig_excerpt }}
+                </div>
+              </article>
+            </div>
+          </div>
         </div>
 
         <div v-if="m.citations?.length" class="cite-list">
           <button
-            v-for="(c, idx) in m.citations"
-            :key="c.document_id + c.block_id + idx"
+            v-for="(c, cIdx) in m.citations"
+            :key="c.document_id + c.block_id + cIdx"
             class="cite-pill"
             :title="c.excerpt"
             @click="jumpToSource(c.document_id, c.page_index, c.block_id)"
           >
-            {{ c.filename }} · 第 {{ c.page_number }} 页
+            #{{ c.rank || cIdx + 1 }} {{ c.filename }} · p.{{ c.page_number }}<template v-if="c.similarity != null"> ({{ c.similarity }}%)</template>
           </button>
         </div>
       </div>
@@ -184,16 +358,88 @@ import Icon from './Icon.vue'
 import { useOcrStore } from '@/stores/ocrStore'
 
 const store = useOcrStore()
-const panelW = ref(470)
-const panelH = ref(600)
-const posX = ref(typeof window !== 'undefined' ? Math.max(16, window.innerWidth - 494) : 400)
-const posY = ref(typeof window !== 'undefined' ? Math.max(16, window.innerHeight - 624) : 100)
+const panelW = ref(580)
+const panelH = ref(700)
+const posX = ref(typeof window !== 'undefined' ? Math.max(16, window.innerWidth - 604) : 400)
+const posY = ref(typeof window !== 'undefined' ? Math.max(16, window.innerHeight - 724) : 80)
 const fabX = ref<number | null>(null)
 const fabY = ref<number | null>(null)
 const isDragging = ref(false)
 const pickerOpen = ref(false)
+const settingsOpen = ref(false)
+const savingSettings = ref(false)
+const settingsSavedTip = ref('')
+const evidenceExpandedMap = ref<Record<string, boolean>>({})
 const inputText = ref('')
 const msgListRef = ref<HTMLElement | null>(null)
+
+const LANG_LABEL: Record<string, string> = {
+  zh: '中文扩展',
+  en: '英语',
+  ru: '俄语',
+  de: '德语',
+  fr: '法语',
+  km: '高棉语',
+}
+
+function isEvidenceOpen(msgId: string, isLatest: boolean): boolean {
+  if (msgId in evidenceExpandedMap.value) {
+    return evidenceExpandedMap.value[msgId]
+  }
+  return isLatest
+}
+
+function toggleEvidence(msgId: string) {
+  const cur = evidenceExpandedMap.value[msgId]
+  evidenceExpandedMap.value = {
+    ...evidenceExpandedMap.value,
+    [msgId]: cur === undefined ? false : !cur,
+  }
+}
+
+function hasCrossLingualTerms(trace?: { cross_lingual_terms?: Record<string, string[]> }): boolean {
+  const ct = trace?.cross_lingual_terms
+  return Boolean(ct && Object.keys(ct).length > 0)
+}
+
+function simClass(sim?: number): string {
+  if (!sim) return 'sim-mid'
+  if (sim >= 70) return 'sim-high'
+  if (sim >= 40) return 'sim-mid'
+  return 'sim-low'
+}
+
+async function persistRagSettings() {
+  savingSettings.value = true
+  settingsSavedTip.value = ''
+  try {
+    await store.saveRagSettings()
+    settingsSavedTip.value = '参数已保存并立即生效'
+    window.setTimeout(() => {
+      settingsSavedTip.value = ''
+    }, 2500)
+  } finally {
+    savingSettings.value = false
+  }
+}
+
+async function resetRagSettings() {
+  await store.saveRagSettings({
+    top_k: 24,
+    max_per_doc: 3,
+    min_similarity: 0.08,
+    max_tokens: 3072,
+    temperature: 0.25,
+    detail_level: 'comprehensive',
+    cross_lingual_expand: true,
+    include_bilingual_evidence: true,
+    show_evidence_process: true,
+  })
+  settingsSavedTip.value = '已恢复默认参数'
+  window.setTimeout(() => {
+    settingsSavedTip.value = ''
+  }, 2000)
+}
 
 const activeProfileId = computed(() => store.systemStatus?.active_ai_profile_id || 'local')
 const expanded = computed(() => panelW.value >= 720)
@@ -235,11 +481,11 @@ watch(
 
 function toggleExpand() {
   if (expanded.value) {
-    panelW.value = 470
-    panelH.value = 600
+    panelW.value = 580
+    panelH.value = 700
   } else {
-    panelW.value = Math.min(860, window.innerWidth - 40)
-    panelH.value = Math.min(760, window.innerHeight - 80)
+    panelW.value = Math.min(980, window.innerWidth - 40)
+    panelH.value = Math.min(820, window.innerHeight - 72)
   }
   clampPanelPos()
 }
@@ -689,6 +935,258 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
   color: #fff;
 }
 
+.param-summary-chip {
+  font-size: 11.5px;
+  color: var(--c-text-muted);
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+
+.rag-settings-panel {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--c-border);
+  background: var(--c-panel-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 310px;
+  overflow-y: auto;
+}
+.rs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.rs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--c-text);
+}
+.rs-field label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 500;
+  color: var(--c-text-muted);
+}
+.rs-field label strong {
+  color: var(--c-accent);
+  font-weight: 600;
+}
+.rs-select {
+  width: 100%;
+  padding: 5px 8px;
+  font-size: 12.5px;
+  border-radius: 7px;
+  border: 1px solid var(--c-border);
+  background: var(--c-panel);
+  color: var(--c-text);
+}
+.rs-range {
+  width: 100%;
+  accent-color: var(--c-accent);
+  cursor: pointer;
+}
+.rs-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.rs-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--c-text);
+  cursor: pointer;
+}
+.rs-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px dashed var(--c-border);
+}
+.rs-tip {
+  font-size: 11.5px;
+  color: var(--c-text-muted);
+}
+
+.evidence-box {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--c-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.evidence-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ev-summary {
+  font-size: 11.5px;
+  color: var(--c-text-muted);
+}
+.ev-toggle-btn {
+  padding: 3px 9px;
+  font-size: 11.5px;
+  border-radius: 6px;
+  border: 1px solid var(--c-border);
+  background: var(--c-panel);
+  color: var(--c-accent);
+  cursor: pointer;
+  font-weight: 500;
+}
+.ev-toggle-btn:hover {
+  background: var(--c-accent-soft);
+  border-color: var(--c-accent-line);
+}
+.evidence-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ev-terms-block {
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ev-sub-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--c-text-muted);
+}
+.ev-terms-rows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ev-lang-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  color: var(--c-text);
+}
+.ev-snippets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.ev-snippet-card {
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ev-snip-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ev-snip-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+.sim-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.sim-high {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+.sim-mid {
+  background: rgba(59, 130, 246, 0.12);
+  color: #1d4ed8;
+  border: 1px solid rgba(59, 130, 246, 0.3);
+}
+.sim-low {
+  background: rgba(107, 114, 128, 0.12);
+  color: #4b5563;
+  border: 1px solid rgba(107, 114, 128, 0.25);
+}
+.lang-mini-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  color: var(--c-text-muted);
+  white-space: nowrap;
+}
+.ev-doc-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 280px;
+}
+.ev-jump-btn {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--c-accent-line);
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ev-jump-btn:hover {
+  background: var(--c-accent);
+  color: #fff;
+}
+.ev-matched-line {
+  font-size: 11px;
+  color: var(--c-text-muted);
+}
+.ev-snip-zh {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--c-text);
+}
+.ev-snip-orig {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--c-text-muted);
+  padding-top: 3px;
+  border-top: 1px dotted var(--c-border);
+}
+
 .rag-input-bar {
   padding: 10px 14px;
   border-top: 1px solid var(--c-border);
@@ -727,6 +1225,17 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
   }
   .ctrl-select {
     flex: 1 1 100%;
+  }
+  .rag-settings-panel {
+    padding: 10px 12px;
+    max-height: 240px;
+  }
+  .rs-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .ev-doc-name {
+    max-width: 170px;
   }
   .rag-msgs {
     padding: 12px;

@@ -31,6 +31,7 @@ async function consumeSseStream<TMessage>(
   url: string,
   payload: Record<string, unknown>,
   handlers: {
+    onTrace?: (trace: import('@/types/ocr').RagTrace) => void
     onCitations?: (citations: any[]) => void
     onDelta?: (delta: string) => void
     onDone?: (msg: TMessage) => void
@@ -68,7 +69,9 @@ async function consumeSseStream<TMessage>(
     if (!jsonStr) return
     try {
       const ev = JSON.parse(jsonStr)
-      if (ev.type === 'citations' && ev.citations) {
+      if (ev.type === 'rag_trace' && ev.trace) {
+        handlers.onTrace?.(ev.trace)
+      } else if (ev.type === 'citations' && ev.citations) {
         handlers.onCitations?.(ev.citations)
       } else if (ev.type === 'delta' && ev.content) {
         handlers.onDelta?.(String(ev.content))
@@ -438,6 +441,18 @@ export const ocrApi = {
     return request<AIProfileTestResult>(`/ai/profiles/${profileId}/test`, { method: 'POST' })
   },
 
+  getRagSettings(): Promise<import('@/types/ocr').RagSettings> {
+    return request<import('@/types/ocr').RagSettings>('/ai/rag/settings')
+  },
+
+  updateRagSettings(payload: import('@/types/ocr').RagSettings): Promise<import('@/types/ocr').RagSettings> {
+    return request<import('@/types/ocr').RagSettings>('/ai/rag/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
   getRagHistory(): Promise<GlobalRagMessage[]> {
     return request<GlobalRagMessage[]>('/ai/rag/history')
   },
@@ -447,8 +462,14 @@ export const ocrApi = {
   },
 
   streamGlobalRag(
-    payload: { question: string; scope_mode: 'all' | 'selected' | 'current'; document_ids: string[] },
+    payload: {
+      question: string
+      scope_mode: 'all' | 'selected' | 'current'
+      document_ids: string[]
+      rag_settings?: import('@/types/ocr').RagSettings
+    },
     handlers: {
+      onTrace?: (trace: import('@/types/ocr').RagTrace) => void
       onCitations?: (citations: GlobalRagMessage['citations']) => void
       onDelta?: (delta: string) => void
       onDone?: (msg: GlobalRagMessage) => void

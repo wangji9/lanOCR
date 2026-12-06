@@ -3,6 +3,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import logging
+import math
 import re
 import socket
 import ssl
@@ -977,8 +978,14 @@ class PaddleAIService:
         messages: list[dict[str, str]],
         citations: list[dict[str, Any]],
         on_save: Callable[[str, str], dict[str, Any]],
+        max_tokens: int | None = None,
+        temperature: float = 0.2,
+        char_limit_override: int | None = None,
+        rag_trace: dict[str, Any] | None = None,
     ) -> Iterator[str]:
         """Shared OpenAI-compatible SSE token streamer used by both per-doc chat and global RAG."""
+        if rag_trace is not None:
+            yield f"data: {json.dumps({'type': 'rag_trace', 'trace': rag_trace}, ensure_ascii=False)}\n\n"
         yield f"data: {json.dumps({'type': 'citations', 'citations': citations}, ensure_ascii=False)}\n\n"
 
         runtime = self.resolve_runtime_llm("general")
@@ -986,7 +993,13 @@ class PaddleAIService:
             self.touch()
         url = runtime["base_url"] + "/chat/completions"
         headers = {"Authorization": f"Bearer {runtime['api_key']}"}
-        char_limit = 4400 if runtime["is_local"] else 16000
+        out_tokens = int(max_tokens or (2400 if runtime["is_local"] else 4096))
+        if runtime["is_local"]:
+            out_tokens = max(512, min(out_tokens, 4096))
+        else:
+            out_tokens = max(512, min(out_tokens, 16384))
+        default_limit = 11000 if runtime["is_local"] else 32000
+        char_limit = int(char_limit_override or default_limit)
         work_msgs = self._cap_messages_chars(messages, max_user_chars=char_limit)
 
         chunks: list[str] = []
@@ -995,13 +1008,13 @@ class PaddleAIService:
 
         try:
             with model_scheduler.llm_phase(runtime["model"], is_local=runtime["is_local"], urgent=True):
-                with httpx.Client(timeout=120.0) as client:
+                with httpx.Client(timeout=180.0) as client:
                     for attempt in range(2):
                         payload = {
                             "model": runtime["model"],
                             "messages": work_msgs,
-                            "temperature": 0.2,
-                            "max_tokens": 1200 if runtime["is_local"] else 1800,
+                            "temperature": float(temperature),
+                            "max_tokens": out_tokens,
                             "stream": True,
                         }
                         with client.stream("POST", url, json=payload, headers=headers) as resp:
@@ -1082,14 +1095,105 @@ class PaddleAIService:
             lambda ans, _lbl: db.add_chat_message(str(uuid.uuid4()), doc_id, "assistant", ans, citations),
         )
 
+    @staticmethod
+    def _tokenize_multilingual(text: str) -> tuple[list[str], list[str], list[str]]:
+        """Extract strong multilingual terms, CJK n-grams, and non-stop single CJK chars."""
+        raw_tokens = [
+            t.lower()
+            for t in re.findall(
+                r"[\u4e00-\u9fff]+|[\u0400-\u04ff]{2,}|[\u1780-\u17ff]{2,}|[a-zA-ZÀ-ÖØ-öø-ÿ0-9]{2,}",
+                text or "",
+            )
+        ]
+        stop_cjk = set("的了是在有和与及或中里上下面些个这那什么哪些谁怎么如何请问能可以依据文档内容出现描写描述总结对比分析")
+        strong: list[str] = []
+        bigrams: list[str] = []
+        cjk_chars: list[str] = []
+        for t in raw_tokens:
+            if re.match(r"^[\u4e00-\u9fff]+$", t):
+                cleaned_parts = [p for p in re.split(f"[{''.join(stop_cjk)}]+", t) if p]
+                for p in cleaned_parts:
+                    if len(p) >= 2:
+                        strong.append(p)
+                    if len(p) >= 3:
+                        bigrams.extend(p[i : i + 2] for i in range(len(p) - 1))
+                    for ch in p:
+                        cjk_chars.append(ch)
+            else:
+                strong.append(t)
+        return (
+            list(dict.fromkeys(strong)),
+            list(dict.fromkeys(bigrams)),
+            list(dict.fromkeys(cjk_chars)),
+        )
+
+    def _expand_cross_lingual_query(self, question: str) -> dict[str, list[str]]:
+        """Expand a query into Chinese synonyms + English/Russian/German/French retrieval keywords."""
+        prompt = (
+            "你是跨语种文献检索词扩展专家。针对用户关于多语种馆藏文献（含中文、英文、俄语、德语、法语、高棉语等）的提问，"
+            "请提取核心检索概念，并给出最有助于全文检索的跨语种关键词。\n"
+            "严格只输出一行合法 JSON（不要 markdown 代码块），格式如下：\n"
+            '{"zh":["词1","词2"],"en":["word1","word2"],"ru":["слово1"],"de":["wort1"],"fr":["mot1"]}\n'
+            "要求：\n"
+            "1. 每个语种列出 4~10 个最精准的具体名词、实体、同义词或下位具体词汇（例如问'自然现象'应包含风云雨雪雷电雾霾日月星辰洪水等对应各国词汇）；\n"
+            "2. 词汇简洁，勿含空泛停用词。\n\n"
+            f"用户问题：{question}"
+        )
+        try:
+            raw = self._chat_completion(
+                [
+                    {"role": "system", "content": "只输出严格合法的单行 JSON 跨语种检索词词典。"},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.1,
+                max_tokens=320,
+                task_type="general",
+            )
+            m = re.search(r"\{[\s\S]*\}", raw)
+            if m:
+                data = json.loads(m.group(0))
+                if isinstance(data, dict):
+                    out: dict[str, list[str]] = {}
+                    for lang in ("zh", "en", "ru", "de", "fr", "km"):
+                        vals = data.get(lang)
+                        if isinstance(vals, list):
+                            cleaned = [str(v).strip().lower() for v in vals if str(v).strip() and len(str(v).strip()) >= 1]
+                            if cleaned:
+                                out[lang] = list(dict.fromkeys(cleaned[:12]))
+                    return out
+        except Exception as exc:
+            logger.debug("Cross-lingual query expansion skipped: %s", exc)
+        return {}
+
     def stream_global_rag(
-        self, question: str, scope_mode: str = "all", document_ids: list[str] | None = None
+        self,
+        question: str,
+        scope_mode: str = "all",
+        document_ids: list[str] | None = None,
+        rag_overrides: dict[str, Any] | None = None,
     ) -> Iterator[str]:
-        """Cross-library multi-document RAG retrieval + SSE streaming answer with verified source citations."""
+        """Cross-lingual multi-document BM25+IDF RAG retrieval + transparent evidence & SSE streaming."""
         q = (question or "").strip()
         if not q:
             yield f"data: {json.dumps({'type': 'error', 'message': '请输入检索或提问内容'}, ensure_ascii=False)}\n\n"
             return
+
+        t_start = time.perf_counter()
+        cfg = db.get_rag_settings()
+        if rag_overrides:
+            for k, v in rag_overrides.items():
+                if v is not None and k in cfg:
+                    cfg[k] = v
+
+        top_k = max(4, min(60, int(cfg.get("top_k", 24))))
+        max_per_doc = max(1, min(12, int(cfg.get("max_per_doc", 3))))
+        min_sim = max(0.0, min(0.95, float(cfg.get("min_similarity", 0.08))))
+        max_tokens = max(512, min(16384, int(cfg.get("max_tokens", 3072))))
+        temperature = max(0.0, min(1.5, float(cfg.get("temperature", 0.25))))
+        detail_level = str(cfg.get("detail_level", "comprehensive"))
+        cross_lingual_expand = bool(cfg.get("cross_lingual_expand", True))
+        include_bilingual = bool(cfg.get("include_bilingual_evidence", True))
+        show_process = bool(cfg.get("show_evidence_process", True))
 
         target_ids = document_ids if (scope_mode in ("selected", "current") and document_ids) else None
         docs, blocks = db.query_rag_corpus(target_ids)
@@ -1103,115 +1207,273 @@ class PaddleAIService:
 
         from app.services.language_detector import get_language_meta
 
-        tokens = [t.lower() for t in re.findall(r"[\u4e00-\u9fff]+|[a-zA-Z0-9\u1780-\u17ff]{2,}", q)]
-        bigrams: list[str] = []
-        cjk_chars: list[str] = []
-        stop_cjk = set("的了是在有和与及或中里上下面些个这那什么哪些谁怎么如何请问能可以依据文档内容")
-        for t in tokens:
-            if re.match(r"^[\u4e00-\u9fff]+$", t):
-                if len(t) >= 2:
-                    bigrams.extend(t[i : i + 2] for i in range(len(t) - 1))
-                cjk_chars.extend(ch for ch in t if ch not in stop_cjk)
-        strong_terms = list(dict.fromkeys(tokens + bigrams))
-        weak_chars = list(dict.fromkeys(cjk_chars))
+        # Step 1: Multilingual tokenization + optional cross-lingual LLM query expansion
+        base_strong, base_bigrams, base_chars = self._tokenize_multilingual(q)
+        cross_map: dict[str, list[str]] = {}
+        if cross_lingual_expand:
+            cross_map = self._expand_cross_lingual_query(q)
 
-        # Precompute rich doc metadata string (filename + country + language name)
+        # Build weighted term table: (term, weight, is_core)
+        weighted_terms: dict[str, tuple[float, bool]] = {}
+        for t in base_strong:
+            weighted_terms[t] = (3.2, True)
+        for t in base_bigrams:
+            weighted_terms.setdefault(t, (1.8, True))
+        for terms_list in cross_map.values():
+            for t in terms_list:
+                if len(t) >= 2:
+                    weighted_terms.setdefault(t, (2.2, False))
+                elif re.match(r"^[\u4e00-\u9fff]$", t):
+                    weighted_terms.setdefault(t, (0.9, False))
+        for ch in base_chars:
+            weighted_terms.setdefault(ch, (0.6, False))
+
+        # Precompute rich doc metadata
         doc_meta_text: dict[str, str] = {}
-        doc_catalog_lines: list[str] = []
-        for idx_d, d in enumerate(docs, 1):
+        doc_lang_label: dict[str, str] = {}
+        for d in docs:
             pcode = d.get("primary_language") or ""
             lang_label = get_language_meta(pcode)[0] if pcode else ""
-            meta_s = " / ".join(x for x in [lang_label, d.get("country", "")] if x)
-            doc_meta_text[d["id"]] = f"{d.get('filename', '')} {meta_s}".lower()
-            doc_catalog_lines.append(
-                f"{idx_d}. 《{d['filename']}》" + (f"（{meta_s}，{d.get('page_count', 0)}页）" if meta_s else f"（{d.get('page_count', 0)}页）")
+            doc_lang_label[d["id"]] = lang_label
+            meta_s = " / ".join(
+                x for x in [d.get("filename", ""), lang_label, d.get("country", ""), d.get("category", ""), d.get("notes", "")] if x
             )
+            doc_meta_text[d["id"]] = meta_s.lower()
 
-        scored: list[tuple[int, dict[str, Any]]] = []
+        # Step 2: Prepare searchable entries & compute corpus-wide IDF
+        entries: list[dict[str, Any]] = []
         for b in blocks:
             orig = (b.get("edited_content") or b.get("content") or "").strip()
             zh = (b.get("translated_content") or "").strip()
             if not orig and not zh:
                 continue
             d_meta = doc_map.get(b["document_id"], {})
-            fname = d_meta.get("filename", "")
-            meta_str = doc_meta_text.get(b["document_id"], "")
-            hay = f"{meta_str}\n{orig}\n{zh}".lower()
-            score = sum(hay.count(term) * 4 for term in strong_terms)
-            score += sum(hay.count(ch) for ch in weak_chars)
-            if any(term in meta_str for term in strong_terms):
-                score += 6
-            scored.append(
-                (
-                    score,
-                    {
-                        "document_id": b["document_id"],
-                        "filename": fname,
-                        "page_index": b["page_index"],
-                        "block_id": b["id"],
-                        "orig": orig,
-                        "zh": zh,
-                    },
-                )
+            hay = f"{doc_meta_text.get(b['document_id'], '')}\n{orig}\n{zh}".lower()
+            entries.append(
+                {
+                    "document_id": b["document_id"],
+                    "filename": d_meta.get("filename", ""),
+                    "page_index": b["page_index"],
+                    "block_id": b["id"],
+                    "language_name": b.get("language_name") or doc_lang_label.get(b["document_id"], "") or "未知语种",
+                    "orig": orig,
+                    "zh": zh,
+                    "hay": hay,
+                    "meta_hay": doc_meta_text.get(b["document_id"], ""),
+                    "len": max(40, len(orig) + len(zh)),
+                }
             )
 
+        num_blocks = max(1, len(entries))
+        term_list = list(weighted_terms.items())
+        df_map: dict[str, int] = {term: 0 for term, _ in term_list}
+        for ent in entries:
+            h = ent["hay"]
+            for term, _ in term_list:
+                if term in h:
+                    df_map[term] += 1
+
+        idf_map: dict[str, float] = {
+            term: math.log((num_blocks + 1.0) / (df_map[term] + 1.0)) + 1.0
+            for term, _ in term_list
+        }
+        avg_len = sum(e["len"] for e in entries) / num_blocks if entries else 300.0
+
+        # Step 3: BM25-like scoring + normalized similarity percentage
+        scored: list[tuple[float, float, list[str], dict[str, Any]]] = []
+        max_possible_weight = max(1.0, sum(w * min(3.5, idf_map[t]) for t, (w, _) in term_list[:14]))
+        for ent in entries:
+            h = ent["hay"]
+            m_hay = ent["meta_hay"]
+            dl_norm = 0.75 + 0.25 * min(2.5, ent["len"] / max(60.0, avg_len))
+            raw_score = 0.0
+            matched: list[tuple[float, str]] = []
+            for term, (base_w, _is_core) in term_list:
+                cnt = h.count(term)
+                if cnt <= 0:
+                    continue
+                tf = min(3.0, float(cnt))
+                term_contrib = (base_w * idf_map[term] * tf) / dl_norm
+                if term in m_hay:
+                    term_contrib += 1.4 * idf_map[term]
+                raw_score += term_contrib
+                matched.append((term_contrib, term))
+            if raw_score <= 0:
+                continue
+            matched.sort(key=lambda x: x[0], reverse=True)
+            matched_terms = [t for _, t in matched[:8]]
+            cov_ratio = min(1.0, len(matched) / max(1.0, min(6.0, len(term_list) * 0.45)))
+            bm25_sat = 1.0 - math.exp(-raw_score / max(6.0, max_possible_weight * 0.48))
+            similarity = min(0.99, max(0.05, round(0.45 * cov_ratio + 0.55 * bm25_sat, 3)))
+            scored.append((raw_score, similarity, matched_terms, ent))
+
         scored.sort(key=lambda x: x[0], reverse=True)
-        has_positive = bool(scored and scored[0][0] > 0)
+        filtered = [row for row in scored if row[1] >= min_sim]
+        if not filtered and scored:
+            filtered = scored[: min(6, top_k)]
+
         picked: list[dict[str, Any]] = []
         per_doc_cnt: dict[str, int] = {}
-        for sc, item in scored:
-            if has_positive and sc <= 0:
-                break
-            if not has_positive and len(picked) >= 6:
-                break
-            did = item["document_id"]
-            if per_doc_cnt.get(did, 0) >= 2:
+        seen_block_text: set[str] = set()
+        for raw_sc, sim, m_terms, ent in filtered:
+            did = ent["document_id"]
+            if per_doc_cnt.get(did, 0) >= max_per_doc:
                 continue
-            picked.append(item)
+            dedup_sig = (ent["zh"] or ent["orig"])[:80]
+            if dedup_sig in seen_block_text:
+                continue
+            seen_block_text.add(dedup_sig)
+            picked.append({**ent, "raw_score": round(raw_sc, 2), "similarity": sim, "matched_terms": m_terms})
             per_doc_cnt[did] = per_doc_cnt.get(did, 0) + 1
-            if len(picked) >= 12:
+            if len(picked) >= top_k:
                 break
 
+        if not picked and entries:
+            seen_d: set[str] = set()
+            for ent in entries:
+                did = ent["document_id"]
+                if did in seen_d:
+                    continue
+                seen_d.add(did)
+                picked.append({**ent, "raw_score": 0.0, "similarity": 0.15, "matched_terms": []})
+                if len(picked) >= min(top_k, 12):
+                    break
+
+        retrieval_ms = round((time.perf_counter() - t_start) * 1000)
+
+        # Build structured evidence snippets & rich citations
         context_lines: list[str] = []
         citations: list[dict[str, Any]] = []
-        seen_cite: set[tuple[str, int]] = set()
-        for item in picked:
-            pnum = item["page_index"] + 1
-            body = item["zh"] or item["orig"]
-            if item["zh"] and item["orig"] and item["zh"] != item["orig"]:
-                body = f"{item['zh']}（原文：{item['orig'][:180]}）"
-            context_lines.append(f"[《{item['filename']}》 第 {pnum} 页] {body[:650]}")
-            ckey = (item["document_id"], item["page_index"])
-            if ckey not in seen_cite:
-                seen_cite.add(ckey)
-                citations.append(
-                    {
-                        "document_id": item["document_id"],
-                        "filename": item["filename"],
-                        "page_index": item["page_index"],
-                        "page_number": pnum,
-                        "block_id": item["block_id"],
-                        "excerpt": (item["zh"] or item["orig"])[:120],
-                    }
-                )
+        matched_doc_ids = list(dict.fromkeys(item["document_id"] for item in picked))
+        matched_summaries: list[str] = []
+        for did in matched_doc_ids[:10]:
+            d_obj = doc_map.get(did, {})
+            dsum = (d_obj.get("doc_summary") or "").strip()
+            if dsum:
+                matched_summaries.append(f"- 《{d_obj.get('filename', '')}》摘要：{dsum[:260]}")
 
-        catalog_str = "\n".join(doc_catalog_lines[:20])
+        for rank, item in enumerate(picked, 1):
+            pnum = item["page_index"] + 1
+            sim_pct = int(round(item["similarity"] * 100))
+            zh_txt = item["zh"]
+            orig_txt = item["orig"]
+            if include_bilingual and zh_txt and orig_txt and zh_txt != orig_txt:
+                body = f"中文译文：{zh_txt[:520]}\n原语种文本（{item['language_name']}）：{orig_txt[:340]}"
+            else:
+                body = (zh_txt or orig_txt)[:720]
+            terms_str = "、".join(item["matched_terms"][:5]) if item["matched_terms"] else "语境相关"
+            context_lines.append(
+                f"[依据#{rank} | 相似度 {sim_pct}% | 命中词：{terms_str}] 《{item['filename']}》 第 {pnum} 页：\n{body}"
+            )
+            citations.append(
+                {
+                    "rank": rank,
+                    "document_id": item["document_id"],
+                    "filename": item["filename"],
+                    "page_index": item["page_index"],
+                    "page_number": pnum,
+                    "block_id": item["block_id"],
+                    "similarity": sim_pct,
+                    "score": item["raw_score"],
+                    "language_name": item["language_name"],
+                    "matched_terms": item["matched_terms"],
+                    "zh_excerpt": (zh_txt or "")[:300],
+                    "orig_excerpt": (orig_txt or "")[:300],
+                    "excerpt": (zh_txt or orig_txt)[:160],
+                }
+            )
+
+        doc_catalog_lines: list[str] = []
+        for d in docs[:40]:
+            lang_lbl = doc_lang_label.get(d["id"], "")
+            meta_tag = " / ".join(x for x in [lang_lbl, d.get("country", "")] if x)
+            doc_catalog_lines.append(f"《{d['filename']}》({meta_tag or '未知'}, {d.get('page_count', 0)}页)")
+
+        detail_instruction = {
+            "comprehensive": (
+                "请进行**全面、详尽、条理清晰**的深度回答：\n"
+                "1. 先给出总体综述与覆盖文献概况；\n"
+                "2. 按核心维度/主题或具体类别分条展开，**尽量覆盖全部命中文献与证据片段**（不要只挑一两篇敷衍了事，也不要无故忽略相关片段）；\n"
+                "3. 结合原语种与中文译文核对语义，严格区分“直接描写/实指”与“间接语境提及”；\n"
+                "4. 每条结论与细节必须明确标注依据来源 `[#编号 · 《文件名》 第 N 页]`；\n"
+                "5. 内容务必丰富翔实、逻辑严谨，充分利用输出长度完整阐释。"
+            ),
+            "academic": (
+                "请采用**学术研究综述**风格作答：\n"
+                "1. 从文献学/跨文化视角归纳异同，对比不同语种版本与著者记述差异；\n"
+                "2. 引用关键原文术语与对应中文译文进行互证，逐条标注 `[#编号 · 《文件名》 第 N 页]`；\n"
+                "3. 最后给出跨文献综合研判与检索覆盖盲区说明。"
+            ),
+            "standard": (
+                "请结构化、完整地分点回答问题，覆盖检索到的关键文献，每条结论标注 `[#编号 · 《文件名》 第 N 页]`。"
+            ),
+        }.get(detail_level, "请全面、详尽地综合全部检索依据作答并标注出处。")
+
+        summary_block = ("\n相关命中文档全局摘要：\n" + "\n".join(matched_summaries) + "\n") if matched_summaries else ""
+        expanded_preview = {k: v for k, v in cross_map.items() if v}
+        rag_trace = {
+            "corpus_docs": len(docs),
+            "corpus_blocks": len(blocks),
+            "candidate_hits": len(scored),
+            "qualified_hits": len(filtered),
+            "selected_count": len(picked),
+            "unique_docs_hit": len(matched_doc_ids),
+            "top_similarity": citations[0]["similarity"] if citations else 0,
+            "retrieval_ms": retrieval_ms,
+            "base_terms": base_strong[:10],
+            "cross_lingual_terms": expanded_preview,
+            "settings": {
+                "top_k": top_k,
+                "max_per_doc": max_per_doc,
+                "min_similarity": min_sim,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "detail_level": detail_level,
+                "cross_lingual_expand": cross_lingual_expand,
+                "show_evidence_process": show_process,
+            },
+        }
+
+        catalog_str = "；".join(doc_catalog_lines)
+        if len(docs) > len(doc_catalog_lines):
+            catalog_str += f"……（共计 {len(docs)} 篇）"
+
         prompt = (
-            f"当前检索范围内的馆藏文档：\n{catalog_str}\n\n"
-            "请严格基于上述文档元数据及以下检索命中的文档片段用简体中文回答用户问题。"
-            "回答中请明确标注依据来源（如 [《文件名》 第 N 页]），不得编造未出现在片段中的事实。\n\n"
+            f"检索范围概览：共扫描 {len(docs)} 篇馆藏文献、{len(blocks)} 个文本区块，跨语种召回 {len(picked)} 条高相关依据（覆盖 {len(matched_doc_ids)} 篇文献）。\n"
+            f"馆藏文献样例：{catalog_str}\n"
+            f"{summary_block}\n"
+            f"作答要求：\n{detail_instruction}\n\n"
+            "以下是按相关度排序的跨语种检索依据片段（含编号、相似度、文件名、页码与双语文本）：\n\n"
             + "\n\n".join(context_lines)
             + f"\n\n用户问题：{q}"
         )
         messages = [
-            {"role": "system", "content": "你是文澜智析个人图书馆全局 RAG 检索问答助手，所有回答必须有明确文本依据。"},
+            {
+                "role": "system",
+                "content": "你是文澜智析跨语种多文档智能检索研究助手。你必须严格依据提供的双语检索片段回答，做到全面、深入、准确、可追溯。",
+            },
             {"role": "user", "content": prompt},
         ]
 
+        runtime_info = self.resolve_runtime_llm("general")
+        char_limit = (11500 if max_tokens <= 3072 else 9500) if runtime_info["is_local"] else 34000
         yield from self._stream_sse_chat(
             messages,
             citations,
-            lambda ans, lbl: db.add_rag_message(str(uuid.uuid4()), "assistant", ans, scope_mode, resolved_ids, citations, lbl),
+            lambda ans, lbl: db.add_rag_message(
+                str(uuid.uuid4()),
+                "assistant",
+                ans,
+                scope_mode,
+                resolved_ids,
+                citations,
+                lbl,
+                rag_trace=rag_trace,
+            ),
+            max_tokens=max_tokens,
+            temperature=temperature,
+            char_limit_override=char_limit,
+            rag_trace=rag_trace if show_process else None,
         )
 
 

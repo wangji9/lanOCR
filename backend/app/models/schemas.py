@@ -243,10 +243,23 @@ class AIProfileTestResult(BaseModel):
     available_models: list[str] = Field(default_factory=list)
 
 
+class RagSettingsPayload(BaseModel):
+    top_k: int = Field(default=24, ge=4, le=60)
+    max_per_doc: int = Field(default=3, ge=1, le=12)
+    min_similarity: float = Field(default=0.08, ge=0.0, le=0.95)
+    max_tokens: int = Field(default=3072, ge=512, le=16384)
+    temperature: float = Field(default=0.25, ge=0.0, le=1.5)
+    detail_level: Literal["comprehensive", "standard", "academic"] = "comprehensive"
+    cross_lingual_expand: bool = True
+    include_bilingual_evidence: bool = True
+    show_evidence_process: bool = True
+
+
 class GlobalRagRequest(BaseModel):
     question: str
     scope_mode: Literal["all", "selected", "current"] = "all"
     document_ids: list[str] = Field(default_factory=list)
+    rag_settings: RagSettingsPayload | None = None
 
 
 class GlobalRagMessageOut(BaseModel):
@@ -256,6 +269,7 @@ class GlobalRagMessageOut(BaseModel):
     scope_mode: str = "all"
     document_ids: list[str] = Field(default_factory=list)
     citations: list[dict[str, Any]] = Field(default_factory=list)
+    rag_trace: dict[str, Any] = Field(default_factory=dict)
     model_label: str = ""
     created_at: str
 

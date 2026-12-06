@@ -11,6 +11,7 @@ import type {
   DocumentSummary,
   GlobalRagMessage,
   PreprocessMode,
+  RagSettings,
   SearchHit,
   SummaryItem,
   SummaryScope,
@@ -115,6 +116,17 @@ export const useOcrStore = defineStore('ocr', () => {
   const ragMessages = ref<GlobalRagMessage[]>([])
   const ragSending = ref(false)
   const streamingRagId = ref<string | null>(null)
+  const ragSettings = ref<RagSettings>({
+    top_k: 24,
+    max_per_doc: 3,
+    min_similarity: 0.08,
+    max_tokens: 3072,
+    temperature: 0.25,
+    detail_level: 'comprehensive',
+    cross_lingual_expand: true,
+    include_bilingual_evidence: true,
+    show_evidence_process: true,
+  })
 
   const exportOpen = ref(false)
   const exportTargetIds = ref<string[]>([])
@@ -737,7 +749,7 @@ export const useOcrStore = defineStore('ocr', () => {
   }
 
   async function bootstrapWorkspace() {
-    await Promise.all([refreshHealth(), loadDocuments(), loadAiProfiles(), loadRagHistory()])
+    await Promise.all([refreshHealth(), loadDocuments(), loadAiProfiles(), loadRagHistory(), loadRagSettings()])
     connectEvents()
     if (!healthTimer) healthTimer = window.setInterval(refreshHealth, 15000)
   }
@@ -861,6 +873,20 @@ export const useOcrStore = defineStore('ocr', () => {
     }
   }
 
+  async function loadRagSettings() {
+    try {
+      ragSettings.value = await ocrApi.getRagSettings()
+    } catch {
+      // ignore
+    }
+  }
+
+  async function saveRagSettings(next?: Partial<RagSettings>) {
+    const merged: RagSettings = { ...ragSettings.value, ...(next || {}) }
+    ragSettings.value = await ocrApi.updateRagSettings(merged)
+    return ragSettings.value
+  }
+
   function openGlobalRag(scope?: 'all' | 'selected' | 'current', docIds?: string[]) {
     if (scope) ragScopeMode.value = scope
     if (docIds) ragSelectedDocIds.value = docIds
@@ -906,8 +932,12 @@ export const useOcrStore = defineStore('ocr', () => {
     const findBot = () => ragMessages.value.find((m) => m.id === botId)
     try {
       await ocrApi.streamGlobalRag(
-        { question: q, scope_mode: ragScopeMode.value, document_ids: docIds },
+        { question: q, scope_mode: ragScopeMode.value, document_ids: docIds, rag_settings: ragSettings.value },
         {
+          onTrace(trace) {
+            const bot = findBot()
+            if (bot) bot.rag_trace = trace
+          },
           onCitations(cites) {
             const bot = findBot()
             if (bot) bot.citations = cites
@@ -979,12 +1009,15 @@ export const useOcrStore = defineStore('ocr', () => {
     ragMessages,
     ragSending,
     streamingRagId,
+    ragSettings,
     loadAiProfiles,
     saveAiProfile,
     deleteAiProfile,
     activateAiProfile,
     testAiProfile,
     loadRagHistory,
+    loadRagSettings,
+    saveRagSettings,
     openGlobalRag,
     sendGlobalRag,
     clearGlobalRag,

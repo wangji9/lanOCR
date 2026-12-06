@@ -14,6 +14,7 @@ from app.models.schemas import (
     AIProfileTestResult,
     GlobalRagMessageOut,
     GlobalRagRequest,
+    RagSettingsPayload,
 )
 from app.services.ai_service import ai_service
 
@@ -98,6 +99,16 @@ def test_saved_profile(profile_id: str) -> dict[str, Any]:
     return res
 
 
+@router.get("/rag/settings", response_model=RagSettingsPayload)
+def get_rag_settings() -> dict[str, Any]:
+    return db.get_rag_settings()
+
+
+@router.put("/rag/settings", response_model=RagSettingsPayload)
+def update_rag_settings(body: RagSettingsPayload) -> dict[str, Any]:
+    return db.save_rag_settings(body.model_dump())
+
+
 @router.get("/rag/history", response_model=list[GlobalRagMessageOut])
 def get_rag_history() -> list[dict[str, Any]]:
     return db.list_rag_messages()
@@ -113,11 +124,13 @@ def clear_rag_history() -> dict[str, bool]:
 def stream_rag_chat(body: GlobalRagRequest) -> StreamingResponse:
     if not body.question.strip():
         raise HTTPException(status_code=400, detail="请输入检索或提问内容")
+    overrides = body.rag_settings.model_dump() if body.rag_settings is not None else None
     return StreamingResponse(
         ai_service.stream_global_rag(
             question=body.question,
             scope_mode=body.scope_mode,
             document_ids=body.document_ids,
+            rag_overrides=overrides,
         ),
         media_type="text/event-stream",
         headers={

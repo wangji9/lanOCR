@@ -202,12 +202,45 @@ export interface AIProfileTestResult {
 }
 
 export interface RagCitation {
+  rank?: number
   document_id: string
   filename: string
   page_index: number
   page_number: number
   block_id: string
+  similarity?: number
+  score?: number
+  language_name?: string
+  matched_terms?: string[]
+  zh_excerpt?: string
+  orig_excerpt?: string
   excerpt: string
+}
+
+export interface RagSettings {
+  top_k: number
+  max_per_doc: number
+  min_similarity: number
+  max_tokens: number
+  temperature: number
+  detail_level: 'comprehensive' | 'standard' | 'academic'
+  cross_lingual_expand: boolean
+  include_bilingual_evidence: boolean
+  show_evidence_process: boolean
+}
+
+export interface RagTrace {
+  corpus_docs?: number
+  corpus_blocks?: number
+  candidate_hits?: number
+  qualified_hits?: number
+  selected_count?: number
+  unique_docs_hit?: number
+  top_similarity?: number
+  retrieval_ms?: number
+  base_terms?: string[]
+  cross_lingual_terms?: Record<string, string[]>
+  settings?: Partial<RagSettings>
 }
 
 export interface GlobalRagMessage {
@@ -217,6 +250,7 @@ export interface GlobalRagMessage {
   scope_mode: 'all' | 'selected' | 'current' | string
   document_ids: string[]
   citations: RagCitation[]
+  rag_trace?: RagTrace
   model_label: string
   created_at: string
 }
