@@ -199,6 +199,7 @@ h3 {
 .input {
   height: 38px;
   padding: 0 12px;
+  line-height: normal;
   border: 1px solid var(--c-border-strong);
   border-radius: var(--radius);
   background: var(--c-panel);

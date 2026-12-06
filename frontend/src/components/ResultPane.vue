@@ -641,15 +641,27 @@ async function copyAll() {
 
 @container (max-width: 560px) {
   .pane-bar {
-    gap: 4px;
-    padding: 0 8px;
+    height: auto;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 8px;
+  }
+  .pane-bar .pill-tabs {
+    flex: 1 1 100%;
+    justify-content: space-between;
   }
   .pane-bar .pill-tabs button {
     padding: 0 6px;
+    height: 30px;
+    font-size: 13px;
   }
   .bar-actions {
-    padding-left: 4px;
-    gap: 1px;
+    width: 100%;
+    padding: 4px 0 0;
+    border-left: none;
+    border-top: 1px solid var(--c-border);
+    justify-content: flex-end;
+    gap: 6px;
   }
   .bar-actions .icon-btn {
     width: 30px;
