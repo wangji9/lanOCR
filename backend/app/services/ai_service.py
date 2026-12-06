@@ -1217,7 +1217,22 @@ class PaddleAIService:
             )
             m = re.search(r"\{[\s\S]*\}", raw)
             if m:
-                data = json.loads(m.group(0))
+                raw_json = m.group(0)
+                data = None
+                try:
+                    data = json.loads(raw_json)
+                except json.JSONDecodeError:
+                    # Repair common Chinese-LLM JSON glitches (e.g. stray `、` between string elements or trailing commas)
+                    repaired = raw_json
+                    repaired = re.sub(r'",\s*、\s*"', '", "', repaired)
+                    repaired = re.sub(r'"\s*、\s*"', '", "', repaired)
+                    repaired = re.sub(r'([\]}"\d])\s*、\s*', r'\1, ', repaired)
+                    repaired = re.sub(r',\s*、\s*', ', ', repaired)
+                    repaired = re.sub(r',\s*([\]}])', r'\1', repaired)
+                    try:
+                        data = json.loads(repaired)
+                    except json.JSONDecodeError:
+                        data = None
                 if isinstance(data, dict):
                     cross_out: dict[str, list[str]] = {}
                     raw_ct = data.get("cross_lingual_terms") or {}
