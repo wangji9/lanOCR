@@ -96,13 +96,23 @@ def _build_tunnel_cmd(cf_token: str) -> list[str]:
     ]
 
 
+def _extract_tunnel_token(raw: str) -> str:
+    txt = (raw or "").strip()
+    if not txt:
+        return ""
+    m = re.search(r"(eyJ[A-Za-z0-9_=-]{30,})", txt)
+    if m:
+        return m.group(1)
+    return txt
+
+
 def reconfigure_tunnel(cf_token: str | None = None, custom_domain: str | None = None) -> dict[str, Any]:
     with _tunnel_lock:
         if custom_domain is not None:
             cleaned_dom = custom_domain.strip().removeprefix("https://").removeprefix("http://").strip("/")
             db.set_setting("tunnel_custom_domain", cleaned_dom or "humtextai.xyz")
         if cf_token is not None:
-            db.set_setting("cf_tunnel_token", cf_token.strip())
+            db.set_setting("cf_tunnel_token", _extract_tunnel_token(cf_token))
 
         effective_tok = _get_effective_token()
         desired_cmd = _build_tunnel_cmd(effective_tok)
