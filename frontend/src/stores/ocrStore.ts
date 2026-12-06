@@ -120,12 +120,14 @@ export const useOcrStore = defineStore('ocr', () => {
     top_k: 24,
     max_per_doc: 3,
     min_similarity: 0.08,
-    max_tokens: 3072,
+    max_tokens: 6144,
     temperature: 0.25,
     detail_level: 'comprehensive',
     cross_lingual_expand: true,
     include_bilingual_evidence: true,
     show_evidence_process: true,
+    show_agent_thinking: true,
+    agent_multi_round: true,
   })
 
   const exportOpen = ref(false)
@@ -915,16 +917,17 @@ export const useOcrStore = defineStore('ocr', () => {
         model_label: '',
         created_at: new Date().toISOString(),
       },
-      {
-        id: botId,
-        role: 'assistant',
-        content: '',
-        scope_mode: ragScopeMode.value,
-        document_ids: docIds,
-        citations: [],
-        model_label: systemStatus.value?.active_ai_label || '',
-        created_at: new Date().toISOString(),
-      }
+        {
+          id: botId,
+          role: 'assistant',
+          content: '',
+          scope_mode: ragScopeMode.value,
+          document_ids: docIds,
+          citations: [],
+          rag_trace: { agent_steps: [] },
+          model_label: systemStatus.value?.active_ai_label || '',
+          created_at: new Date().toISOString(),
+        }
     )
     ragSending.value = true
     streamingRagId.value = botId
@@ -934,6 +937,18 @@ export const useOcrStore = defineStore('ocr', () => {
       await ocrApi.streamGlobalRag(
         { question: q, scope_mode: ragScopeMode.value, document_ids: docIds, rag_settings: ragSettings.value },
         {
+          onAgentStep(step) {
+            const bot = findBot()
+            if (!bot) return
+            const curTrace = { ...(bot.rag_trace || {}) }
+            const steps = [...(curTrace.agent_steps || [])]
+            const idx = steps.findIndex((s) => s.step === step.step)
+            if (idx >= 0) steps[idx] = step
+            else steps.push(step)
+            curTrace.agent_steps = steps
+            if (step.intent) curTrace.agent_intent = step.intent
+            bot.rag_trace = curTrace
+          },
           onTrace(trace) {
             const bot = findBot()
             if (bot) bot.rag_trace = trace

@@ -1020,12 +1020,14 @@ class Database:
             "top_k": 24,
             "max_per_doc": 3,
             "min_similarity": 0.08,
-            "max_tokens": 3072,
+            "max_tokens": 6144,
             "temperature": 0.25,
             "detail_level": "comprehensive",
             "cross_lingual_expand": True,
             "include_bilingual_evidence": True,
             "show_evidence_process": True,
+            "show_agent_thinking": True,
+            "agent_multi_round": True,
         }
         raw = self.get_setting("rag_settings_json", "")
         if raw:

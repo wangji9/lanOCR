@@ -31,6 +31,7 @@ async function consumeSseStream<TMessage>(
   url: string,
   payload: Record<string, unknown>,
   handlers: {
+    onAgentStep?: (step: import('@/types/ocr').AgentStep) => void
     onTrace?: (trace: import('@/types/ocr').RagTrace) => void
     onCitations?: (citations: any[]) => void
     onDelta?: (delta: string) => void
@@ -69,7 +70,9 @@ async function consumeSseStream<TMessage>(
     if (!jsonStr) return
     try {
       const ev = JSON.parse(jsonStr)
-      if (ev.type === 'rag_trace' && ev.trace) {
+      if (ev.type === 'agent_step' && ev.step) {
+        handlers.onAgentStep?.(ev.step)
+      } else if (ev.type === 'rag_trace' && ev.trace) {
         handlers.onTrace?.(ev.trace)
       } else if (ev.type === 'citations' && ev.citations) {
         handlers.onCitations?.(ev.citations)
@@ -469,6 +472,7 @@ export const ocrApi = {
       rag_settings?: import('@/types/ocr').RagSettings
     },
     handlers: {
+      onAgentStep?: (step: import('@/types/ocr').AgentStep) => void
       onTrace?: (trace: import('@/types/ocr').RagTrace) => void
       onCitations?: (citations: GlobalRagMessage['citations']) => void
       onDelta?: (delta: string) => void

@@ -982,33 +982,37 @@ class PaddleAIService:
         temperature: float = 0.2,
         char_limit_override: int | None = None,
         rag_trace: dict[str, Any] | None = None,
+        emit_citations_after: bool = False,
+        synth_step_base: dict[str, Any] | None = None,
     ) -> Iterator[str]:
         """Shared OpenAI-compatible SSE token streamer used by both per-doc chat and global RAG."""
-        if rag_trace is not None:
-            yield f"data: {json.dumps({'type': 'rag_trace', 'trace': rag_trace}, ensure_ascii=False)}\n\n"
-        yield f"data: {json.dumps({'type': 'citations', 'citations': citations}, ensure_ascii=False)}\n\n"
+        if not emit_citations_after:
+            if rag_trace is not None:
+                yield f"data: {json.dumps({'type': 'rag_trace', 'trace': rag_trace}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'citations', 'citations': citations}, ensure_ascii=False)}\n\n"
 
         runtime = self.resolve_runtime_llm("general")
         if runtime["is_local"]:
             self.touch()
         url = runtime["base_url"] + "/chat/completions"
         headers = {"Authorization": f"Bearer {runtime['api_key']}"}
-        out_tokens = int(max_tokens or (2400 if runtime["is_local"] else 4096))
+        out_tokens = int(max_tokens or (4096 if runtime["is_local"] else 6144))
         if runtime["is_local"]:
-            out_tokens = max(512, min(out_tokens, 4096))
+            out_tokens = max(512, min(out_tokens, 8192))
         else:
             out_tokens = max(512, min(out_tokens, 16384))
-        default_limit = 11000 if runtime["is_local"] else 32000
+        default_limit = 16000 if runtime["is_local"] else 38000
         char_limit = int(char_limit_override or default_limit)
         work_msgs = self._cap_messages_chars(messages, max_user_chars=char_limit)
 
         chunks: list[str] = []
         in_think = False
         pending_buf = ""
+        synth_t0 = time.perf_counter()
 
         try:
             with model_scheduler.llm_phase(runtime["model"], is_local=runtime["is_local"], urgent=True):
-                with httpx.Client(timeout=180.0) as client:
+                with httpx.Client(timeout=240.0) as client:
                     for attempt in range(2):
                         payload = {
                             "model": runtime["model"],
@@ -1025,7 +1029,7 @@ class PaddleAIService:
                                         (len(m.get("content") or "") for m in work_msgs if m.get("role") == "user"),
                                         default=3000,
                                     )
-                                    work_msgs = self._cap_messages_chars(work_msgs, max_user_chars=max(1200, int(cur_max * 0.55)))
+                                    work_msgs = self._cap_messages_chars(work_msgs, max_user_chars=max(1200, int(cur_max * 0.6)))
                                     continue
                             resp.raise_for_status()
                             for raw_line in resp.iter_lines():
@@ -1078,6 +1082,30 @@ class PaddleAIService:
                 return
 
         full_answer = _strip_think_tags("".join(chunks)).strip() or "未能生成有效回复，请重试。"
+        synth_ms = round((time.perf_counter() - synth_t0) * 1000)
+
+        if synth_step_base is not None:
+            done_synth = {
+                **synth_step_base,
+                "status": "done",
+                "duration_ms": synth_ms,
+                "thought": (
+                    f"{synth_step_base.get('thought', '')}\n"
+                    f"已完成 {len(full_answer)} 字结构化报告撰写（模型：{runtime['label']}，用时 {round(synth_ms / 1000, 1)}s），"
+                    "以下同步展开本次检索与核验的完整依据明细。"
+                ).strip(),
+            }
+            if rag_trace is not None:
+                steps_list = list(rag_trace.get("agent_steps") or [])
+                steps_list = [s for s in steps_list if s.get("step") != "synthesize"] + [done_synth]
+                rag_trace["agent_steps"] = steps_list
+            yield f"data: {json.dumps({'type': 'agent_step', 'step': done_synth}, ensure_ascii=False)}\n\n"
+
+        if emit_citations_after:
+            if rag_trace is not None:
+                yield f"data: {json.dumps({'type': 'rag_trace', 'trace': rag_trace}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'citations', 'citations': citations}, ensure_ascii=False)}\n\n"
+
         saved_msg = on_save(full_answer, runtime["label"])
         yield f"data: {json.dumps({'type': 'done', 'message': saved_msg}, ensure_ascii=False)}\n\n"
 
@@ -1129,41 +1157,138 @@ class PaddleAIService:
 
     def _expand_cross_lingual_query(self, question: str) -> dict[str, list[str]]:
         """Expand a query into Chinese synonyms + English/Russian/German/French retrieval keywords."""
+        plan = self._agent_plan_query(question, doc_count=0, lang_counts={}, cross_lingual_expand=True)
+        return plan.get("cross_lingual_terms", {})
+
+    def _agent_plan_query(
+        self,
+        question: str,
+        doc_count: int,
+        lang_counts: dict[str, int],
+        cross_lingual_expand: bool = True,
+    ) -> dict[str, Any]:
+        """Decompose user query into agent sub-queries, explicit reasoning, and cross-lingual keywords."""
+        lang_desc = "、".join(f"{k}({v}篇)" for k, v in list(lang_counts.items())[:8]) or "多语种文献"
+        lang_rule = (
+            '2. "cross_lingual_terms" 列出 zh/en/ru/de/fr 五个语种各自 4~8 个精准具体检索词（如实词、下位词、历史术语，不含停用词）；\n'
+            if cross_lingual_expand
+            else '2. "cross_lingual_terms" 可返回空对象 {}；\n'
+        )
         prompt = (
-            "你是跨语种文献检索词扩展专家。针对用户关于多语种馆藏文献（含中文、英文、俄语、德语、法语、高棉语等）的提问，"
-            "请提取核心检索概念，并给出最有助于全文检索的跨语种关键词。\n"
-            "严格只输出一行合法 JSON（不要 markdown 代码块），格式如下：\n"
-            '{"zh":["词1","词2"],"en":["word1","word2"],"ru":["слово1"],"de":["wort1"],"fr":["mot1"]}\n'
+            f"你是“文澜智析”多语种档案研究智能体的任务规划器。当前检索库包含 {doc_count} 篇文献（语种分布：{lang_desc}）。\n"
+            "请针对用户问题进行深度意图解析与多步检索规划，严格只输出一个合法 JSON 对象（不要 markdown 代码块），结构如下：\n"
+            "{\n"
+            '  "intent": "一句话概括问题类型与研究目标",\n'
+            '  "thinking": "2~3句智能体思考分析：阐明为何这样拆解、需跨哪些语种检索、以及如何避免遗漏间接/异名表达",\n'
+            '  "sub_queries": [\n'
+            '    {"title": "子任务1标题", "focus": "检索聚焦点", "keywords": ["关键词1", "关键词2"]},\n'
+            '    {"title": "子任务2标题", "focus": "检索聚焦点", "keywords": ["关键词3", "关键词4"]}\n'
+            "  ],\n"
+            '  "cross_lingual_terms": {"zh": [], "en": [], "ru": [], "de": [], "fr": []}\n'
+            "}\n"
             "要求：\n"
-            "1. 每个语种列出 4~10 个最精准的具体名词、实体、同义词或下位具体词汇（例如问'自然现象'应包含风云雨雪雷电雾霾日月星辰洪水等对应各国词汇）；\n"
-            "2. 词汇简洁，勿含空泛停用词。\n\n"
+            "1. sub_queries 拆解为 2~4 个互不重叠的分析维度或子问题；\n"
+            f"{lang_rule}"
+            "3. thinking 必须体现严谨的研究思路与多文档覆盖意识。\n\n"
             f"用户问题：{question}"
         )
+        base_strong, _, _ = self._tokenize_multilingual(question)
+        fallback = {
+            "intent": "跨语种多文档综合研究与溯源",
+            "thinking": (
+                f"用户问题涉及多维度文献梳理（当前范围共 {doc_count} 篇，语种：{lang_desc}）。"
+                "智能体将问题拆解为核心概念检索与跨文献对比分析两个子任务，并通过多语种同义词扩展与二轮补召回避免遗漏非中文原始记述。"
+            ),
+            "sub_queries": [
+                {"title": "核心概念与直接记述定位", "focus": question[:40], "keywords": base_strong[:6] or [question[:12]]},
+                {"title": "跨语种异名同义与对比综合", "focus": "不同语种文献中的关联描写与异同", "keywords": base_strong[:4]},
+            ],
+            "cross_lingual_terms": {},
+        }
         try:
             raw = self._chat_completion(
                 [
-                    {"role": "system", "content": "只输出严格合法的单行 JSON 跨语种检索词词典。"},
+                    {"role": "system", "content": "只输出严格合法的单 JSON 对象，用作智能体研究规划。"},
                     {"role": "user", "content": prompt},
                 ],
-                temperature=0.1,
-                max_tokens=320,
+                temperature=0.15,
+                max_tokens=560,
                 task_type="general",
             )
             m = re.search(r"\{[\s\S]*\}", raw)
             if m:
                 data = json.loads(m.group(0))
                 if isinstance(data, dict):
-                    out: dict[str, list[str]] = {}
-                    for lang in ("zh", "en", "ru", "de", "fr", "km"):
-                        vals = data.get(lang)
-                        if isinstance(vals, list):
-                            cleaned = [str(v).strip().lower() for v in vals if str(v).strip() and len(str(v).strip()) >= 1]
-                            if cleaned:
-                                out[lang] = list(dict.fromkeys(cleaned[:12]))
-                    return out
+                    cross_out: dict[str, list[str]] = {}
+                    raw_ct = data.get("cross_lingual_terms") or {}
+                    if isinstance(raw_ct, dict) and cross_lingual_expand:
+                        for lang in ("zh", "en", "ru", "de", "fr", "km"):
+                            vals = raw_ct.get(lang)
+                            if isinstance(vals, list):
+                                cleaned = [str(v).strip().lower() for v in vals if str(v).strip()]
+                                if cleaned:
+                                    cross_out[lang] = list(dict.fromkeys(cleaned[:10]))
+                    raw_subs = data.get("sub_queries") or []
+                    subs_out: list[dict[str, Any]] = []
+                    if isinstance(raw_subs, list):
+                        for sq in raw_subs[:4]:
+                            if isinstance(sq, dict) and str(sq.get("title") or "").strip():
+                                kws = [str(k).strip().lower() for k in (sq.get("keywords") or []) if str(k).strip()]
+                                subs_out.append(
+                                    {
+                                        "title": str(sq.get("title")).strip()[:48],
+                                        "focus": str(sq.get("focus") or "").strip()[:100],
+                                        "keywords": list(dict.fromkeys(kws[:8])),
+                                    }
+                                )
+                    return {
+                        "intent": str(data.get("intent") or fallback["intent"]).strip()[:80],
+                        "thinking": str(data.get("thinking") or fallback["thinking"]).strip()[:360],
+                        "sub_queries": subs_out or fallback["sub_queries"],
+                        "cross_lingual_terms": cross_out,
+                    }
         except Exception as exc:
-            logger.debug("Cross-lingual query expansion skipped: %s", exc)
-        return {}
+            logger.debug("Agent query planning fallback triggered: %s", exc)
+        return fallback
+
+    @staticmethod
+    def _score_rag_entries(
+        entries: list[dict[str, Any]],
+        weighted_terms: dict[str, tuple[float, bool]],
+        idf_map: dict[str, float],
+        avg_len: float,
+    ) -> list[tuple[float, float, list[str], dict[str, Any]]]:
+        """Compute BM25-like relevance scores and calibrated similarity percentages over entries."""
+        term_list = list(weighted_terms.items())
+        max_possible_weight = max(1.0, sum(w * min(3.5, idf_map.get(t, 1.0)) for t, (w, _) in term_list[:14]))
+        scored: list[tuple[float, float, list[str], dict[str, Any]]] = []
+        for ent in entries:
+            h = ent["hay"]
+            m_hay = ent["meta_hay"]
+            dl_norm = 0.75 + 0.25 * min(2.5, ent["len"] / max(60.0, avg_len))
+            raw_score = 0.0
+            matched: list[tuple[float, str]] = []
+            for term, (base_w, _is_core) in term_list:
+                cnt = h.count(term)
+                if cnt <= 0:
+                    continue
+                tf = min(3.0, float(cnt))
+                idf_v = idf_map.get(term, 1.0)
+                term_contrib = (base_w * idf_v * tf) / dl_norm
+                if term in m_hay:
+                    term_contrib += 1.4 * idf_v
+                raw_score += term_contrib
+                matched.append((term_contrib, term))
+            if raw_score <= 0:
+                continue
+            matched.sort(key=lambda x: x[0], reverse=True)
+            matched_terms = [t for _, t in matched[:8]]
+            cov_ratio = min(1.0, len(matched) / max(1.0, min(6.0, len(term_list) * 0.45)))
+            bm25_sat = 1.0 - math.exp(-raw_score / max(6.0, max_possible_weight * 0.48))
+            similarity = min(0.99, max(0.05, round(0.45 * cov_ratio + 0.55 * bm25_sat, 3)))
+            scored.append((raw_score, similarity, matched_terms, ent))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return scored
 
     def stream_global_rag(
         self,
@@ -1172,7 +1297,7 @@ class PaddleAIService:
         document_ids: list[str] | None = None,
         rag_overrides: dict[str, Any] | None = None,
     ) -> Iterator[str]:
-        """Cross-lingual multi-document BM25+IDF RAG retrieval + transparent evidence & SSE streaming."""
+        """Agentic cross-lingual multi-round RAG workflow: plan -> retrieve -> reflect -> answer-first -> evidence."""
         q = (question or "").strip()
         if not q:
             yield f"data: {json.dumps({'type': 'error', 'message': '请输入检索或提问内容'}, ensure_ascii=False)}\n\n"
@@ -1188,12 +1313,13 @@ class PaddleAIService:
         top_k = max(4, min(60, int(cfg.get("top_k", 24))))
         max_per_doc = max(1, min(12, int(cfg.get("max_per_doc", 3))))
         min_sim = max(0.0, min(0.95, float(cfg.get("min_similarity", 0.08))))
-        max_tokens = max(512, min(16384, int(cfg.get("max_tokens", 3072))))
+        max_tokens = max(512, min(16384, int(cfg.get("max_tokens", 6144))))
         temperature = max(0.0, min(1.5, float(cfg.get("temperature", 0.25))))
         detail_level = str(cfg.get("detail_level", "comprehensive"))
         cross_lingual_expand = bool(cfg.get("cross_lingual_expand", True))
         include_bilingual = bool(cfg.get("include_bilingual_evidence", True))
         show_process = bool(cfg.get("show_evidence_process", True))
+        agent_multi_round = bool(cfg.get("agent_multi_round", True))
 
         target_ids = document_ids if (scope_mode in ("selected", "current") and document_ids) else None
         docs, blocks = db.query_rag_corpus(target_ids)
@@ -1207,18 +1333,45 @@ class PaddleAIService:
 
         from app.services.language_detector import get_language_meta
 
-        # Step 1: Multilingual tokenization + optional cross-lingual LLM query expansion
-        base_strong, base_bigrams, base_chars = self._tokenize_multilingual(q)
-        cross_map: dict[str, list[str]] = {}
-        if cross_lingual_expand:
-            cross_map = self._expand_cross_lingual_query(q)
+        doc_meta_text: dict[str, str] = {}
+        doc_lang_label: dict[str, str] = {}
+        lang_counts: dict[str, int] = {}
+        for d in docs:
+            pcode = d.get("primary_language") or ""
+            lang_label = get_language_meta(pcode)[0] if pcode else "未知语种"
+            doc_lang_label[d["id"]] = lang_label
+            lang_counts[lang_label] = lang_counts.get(lang_label, 0) + 1
+            meta_s = " / ".join(
+                x for x in [d.get("filename", ""), lang_label, d.get("country", ""), d.get("category", ""), d.get("notes", "")] if x
+            )
+            doc_meta_text[d["id"]] = meta_s.lower()
 
-        # Build weighted term table: (term, weight, is_core)
+        agent_steps: list[dict[str, Any]] = []
+
+        # === Agent Step 1: Problem Parsing, Sub-task Decomposition & Cross-lingual Strategy ===
+        step1_t0 = time.perf_counter()
+        step1_running = {
+            "step": "plan",
+            "title": "问题解析与任务规划",
+            "status": "running",
+            "thought": f"正在分析问题意图、拆解研究维度，并针对馆藏 {len(docs)} 篇多语种文献规划跨语种检索词...",
+        }
+        yield f"data: {json.dumps({'type': 'agent_step', 'step': step1_running}, ensure_ascii=False)}\n\n"
+
+        base_strong, base_bigrams, base_chars = self._tokenize_multilingual(q)
+        plan = self._agent_plan_query(q, doc_count=len(docs), lang_counts=lang_counts, cross_lingual_expand=cross_lingual_expand)
+        cross_map: dict[str, list[str]] = plan.get("cross_lingual_terms") or {}
+        sub_queries: list[dict[str, Any]] = plan.get("sub_queries") or []
+
         weighted_terms: dict[str, tuple[float, bool]] = {}
         for t in base_strong:
             weighted_terms[t] = (3.2, True)
         for t in base_bigrams:
             weighted_terms.setdefault(t, (1.8, True))
+        for sq in sub_queries:
+            for kw in sq.get("keywords") or []:
+                if len(kw) >= 2:
+                    weighted_terms.setdefault(kw, (2.5, True))
         for terms_list in cross_map.values():
             for t in terms_list:
                 if len(t) >= 2:
@@ -1228,19 +1381,29 @@ class PaddleAIService:
         for ch in base_chars:
             weighted_terms.setdefault(ch, (0.6, False))
 
-        # Precompute rich doc metadata
-        doc_meta_text: dict[str, str] = {}
-        doc_lang_label: dict[str, str] = {}
-        for d in docs:
-            pcode = d.get("primary_language") or ""
-            lang_label = get_language_meta(pcode)[0] if pcode else ""
-            doc_lang_label[d["id"]] = lang_label
-            meta_s = " / ".join(
-                x for x in [d.get("filename", ""), lang_label, d.get("country", ""), d.get("category", ""), d.get("notes", "")] if x
-            )
-            doc_meta_text[d["id"]] = meta_s.lower()
+        step1_done = {
+            "step": "plan",
+            "title": "问题解析与任务规划",
+            "status": "done",
+            "duration_ms": round((time.perf_counter() - step1_t0) * 1000),
+            "intent": plan.get("intent", ""),
+            "thought": plan.get("thinking", ""),
+            "sub_queries": [sq["title"] for sq in sub_queries],
+            "badges": [f"子任务 {len(sub_queries)} 项", f"覆盖语种词表 {len([v for v in cross_map.values() if v])} 种"],
+        }
+        agent_steps.append(step1_done)
+        yield f"data: {json.dumps({'type': 'agent_step', 'step': step1_done}, ensure_ascii=False)}\n\n"
 
-        # Step 2: Prepare searchable entries & compute corpus-wide IDF
+        # === Agent Step 2: Multi-Lingual Corpus Scan & Initial Retrieval ===
+        step2_t0 = time.perf_counter()
+        step2_running = {
+            "step": "retrieve",
+            "title": "跨语种全库并发召回",
+            "status": "running",
+            "thought": f"正在扫描 {len(docs)} 篇文献中的文本区块，执行跨语种 BM25+IDF 打分与文档多样性排序...",
+        }
+        yield f"data: {json.dumps({'type': 'agent_step', 'step': step2_running}, ensure_ascii=False)}\n\n"
+
         entries: list[dict[str, Any]] = []
         for b in blocks:
             orig = (b.get("edited_content") or b.get("content") or "").strip()
@@ -1279,42 +1442,15 @@ class PaddleAIService:
         }
         avg_len = sum(e["len"] for e in entries) / num_blocks if entries else 300.0
 
-        # Step 3: BM25-like scoring + normalized similarity percentage
-        scored: list[tuple[float, float, list[str], dict[str, Any]]] = []
-        max_possible_weight = max(1.0, sum(w * min(3.5, idf_map[t]) for t, (w, _) in term_list[:14]))
-        for ent in entries:
-            h = ent["hay"]
-            m_hay = ent["meta_hay"]
-            dl_norm = 0.75 + 0.25 * min(2.5, ent["len"] / max(60.0, avg_len))
-            raw_score = 0.0
-            matched: list[tuple[float, str]] = []
-            for term, (base_w, _is_core) in term_list:
-                cnt = h.count(term)
-                if cnt <= 0:
-                    continue
-                tf = min(3.0, float(cnt))
-                term_contrib = (base_w * idf_map[term] * tf) / dl_norm
-                if term in m_hay:
-                    term_contrib += 1.4 * idf_map[term]
-                raw_score += term_contrib
-                matched.append((term_contrib, term))
-            if raw_score <= 0:
-                continue
-            matched.sort(key=lambda x: x[0], reverse=True)
-            matched_terms = [t for _, t in matched[:8]]
-            cov_ratio = min(1.0, len(matched) / max(1.0, min(6.0, len(term_list) * 0.45)))
-            bm25_sat = 1.0 - math.exp(-raw_score / max(6.0, max_possible_weight * 0.48))
-            similarity = min(0.99, max(0.05, round(0.45 * cov_ratio + 0.55 * bm25_sat, 3)))
-            scored.append((raw_score, similarity, matched_terms, ent))
-
-        scored.sort(key=lambda x: x[0], reverse=True)
+        scored = self._score_rag_entries(entries, weighted_terms, idf_map, avg_len)
         filtered = [row for row in scored if row[1] >= min_sim]
         if not filtered and scored:
-            filtered = scored[: min(6, top_k)]
+            filtered = scored[: min(8, top_k)]
 
         picked: list[dict[str, Any]] = []
         per_doc_cnt: dict[str, int] = {}
         seen_block_text: set[str] = set()
+        round1_limit = top_k if not agent_multi_round else max(6, int(round(top_k * 0.78)))
         for raw_sc, sim, m_terms, ent in filtered:
             did = ent["document_id"]
             if per_doc_cnt.get(did, 0) >= max_per_doc:
@@ -1323,10 +1459,78 @@ class PaddleAIService:
             if dedup_sig in seen_block_text:
                 continue
             seen_block_text.add(dedup_sig)
-            picked.append({**ent, "raw_score": round(raw_sc, 2), "similarity": sim, "matched_terms": m_terms})
+            picked.append({**ent, "raw_score": round(raw_sc, 2), "similarity": sim, "matched_terms": m_terms, "round": 1})
             per_doc_cnt[did] = per_doc_cnt.get(did, 0) + 1
-            if len(picked) >= top_k:
+            if len(picked) >= round1_limit:
                 break
+
+        round1_langs: dict[str, int] = {}
+        for item in picked:
+            ln = item["language_name"]
+            round1_langs[ln] = round1_langs.get(ln, 0) + 1
+
+        step2_done = {
+            "step": "retrieve",
+            "title": "跨语种全库并发召回",
+            "status": "done",
+            "duration_ms": round((time.perf_counter() - step2_t0) * 1000),
+            "thought": (
+                f"首轮扫描 {len(docs)} 篇文献 / {len(entries)} 个有效文本块，初筛命中 {len(scored)} 条候选片段，"
+                f"去重均衡后优选 {len(picked)} 条进入核验池（语种覆盖：{'、'.join(f'{k}×{v}' for k, v in round1_langs.items()) or '暂无'}）。"
+            ),
+            "badges": [f"扫描 {len(entries)} 块", f"候选 {len(scored)} 条", f"首轮优选 {len(picked)} 条"],
+        }
+        agent_steps.append(step2_done)
+        yield f"data: {json.dumps({'type': 'agent_step', 'step': step2_done}, ensure_ascii=False)}\n\n"
+
+        # === Agent Step 3: Evidence Reflection, Blind-Spot Detection & Round-2 Gap-Fill ===
+        step3_t0 = time.perf_counter()
+        step3_running = {
+            "step": "reflect",
+            "title": "证据核验与缺口补召回",
+            "status": "running",
+            "thought": "正在核验首轮召回片段对各子问题及不同语种文献的覆盖情况，识别检索盲区并补充关键证据...",
+        }
+        yield f"data: {json.dumps({'type': 'agent_step', 'step': step3_running}, ensure_ascii=False)}\n\n"
+
+        second_round_added = 0
+        under_langs = [
+            ln for ln, cnt in lang_counts.items()
+            if cnt >= 2 and round1_langs.get(ln, 0) == 0 and ln != "未知语种"
+        ]
+        # Identify sub-queries weakly represented in Round 1
+        weak_sub_kws: set[str] = set()
+        for sq in sub_queries:
+            kws = [k for k in (sq.get("keywords") or []) if k]
+            if not kws:
+                continue
+            hit_sq = sum(1 for item in picked if any(kw in item["hay"] for kw in kws))
+            if hit_sq < 2:
+                weak_sub_kws.update(kws)
+
+        if agent_multi_round and len(picked) < top_k and filtered:
+            # First prioritize hits from under-represented languages or weak sub-queries from unseen docs
+            for pass_mode in ("gap_target", "diverse_fill"):
+                if len(picked) >= top_k:
+                    break
+                for raw_sc, sim, m_terms, ent in filtered:
+                    did = ent["document_id"]
+                    if per_doc_cnt.get(did, 0) >= max_per_doc:
+                        continue
+                    dedup_sig = (ent["zh"] or ent["orig"])[:80]
+                    if dedup_sig in seen_block_text:
+                        continue
+                    if pass_mode == "gap_target":
+                        in_under_lang = ent["language_name"] in under_langs
+                        hits_weak_sq = bool(weak_sub_kws) and any(kw in ent["hay"] for kw in weak_sub_kws)
+                        if not (in_under_lang or hits_weak_sq):
+                            continue
+                    seen_block_text.add(dedup_sig)
+                    picked.append({**ent, "raw_score": round(raw_sc, 2), "similarity": sim, "matched_terms": m_terms, "round": 2})
+                    per_doc_cnt[did] = per_doc_cnt.get(did, 0) + 1
+                    second_round_added += 1
+                    if len(picked) >= top_k:
+                        break
 
         if not picked and entries:
             seen_d: set[str] = set()
@@ -1335,22 +1539,52 @@ class PaddleAIService:
                 if did in seen_d:
                     continue
                 seen_d.add(did)
-                picked.append({**ent, "raw_score": 0.0, "similarity": 0.15, "matched_terms": []})
+                picked.append({**ent, "raw_score": 0.0, "similarity": 0.15, "matched_terms": [], "round": 1})
                 if len(picked) >= min(top_k, 12):
                     break
 
+        final_langs: dict[str, int] = {}
+        bilingual_pairs = 0
+        for item in picked:
+            ln = item["language_name"]
+            final_langs[ln] = final_langs.get(ln, 0) + 1
+            if item["zh"] and item["orig"] and item["zh"] != item["orig"]:
+                bilingual_pairs += 1
+
+        matched_doc_ids = list(dict.fromkeys(item["document_id"] for item in picked))
+        reflect_notes = [
+            f"共核验锁定 {len(picked)} 条依据，跨 {len(matched_doc_ids)} 篇独立文献（含 {bilingual_pairs} 条双语对照原文）。",
+            f"语种分布：{'、'.join(f'{k} {v}条' for k, v in final_langs.items())}。",
+        ]
+        if second_round_added > 0:
+            reflect_notes.append(f"针对弱覆盖维度/语种执行了二轮定向补召回，新增 {second_round_added} 条补充证据。")
+        if under_langs:
+            still_missing = [ln for ln in under_langs if final_langs.get(ln, 0) == 0]
+            if still_missing:
+                reflect_notes.append(f"盲区提示：{'、'.join(still_missing)} 文献中未检索到与当前关键词高度匹配的片段，报告中将如实说明。")
+
+        step3_done = {
+            "step": "reflect",
+            "title": "证据核验与缺口补召回",
+            "status": "done",
+            "duration_ms": round((time.perf_counter() - step3_t0) * 1000),
+            "thought": " ".join(reflect_notes),
+            "badges": [f"二轮补召回 +{second_round_added}", f"覆盖 {len(matched_doc_ids)} 篇文献", f"双语核对 {bilingual_pairs} 条"],
+        }
+        agent_steps.append(step3_done)
+        yield f"data: {json.dumps({'type': 'agent_step', 'step': step3_done}, ensure_ascii=False)}\n\n"
+
         retrieval_ms = round((time.perf_counter() - t_start) * 1000)
 
-        # Build structured evidence snippets & rich citations
+        # Build structured evidence snippets & rich citations (held until AFTER answer streams!)
         context_lines: list[str] = []
         citations: list[dict[str, Any]] = []
-        matched_doc_ids = list(dict.fromkeys(item["document_id"] for item in picked))
         matched_summaries: list[str] = []
-        for did in matched_doc_ids[:10]:
+        for did in matched_doc_ids[:12]:
             d_obj = doc_map.get(did, {})
             dsum = (d_obj.get("doc_summary") or "").strip()
             if dsum:
-                matched_summaries.append(f"- 《{d_obj.get('filename', '')}》摘要：{dsum[:260]}")
+                matched_summaries.append(f"- 《{d_obj.get('filename', '')}》摘要：{dsum[:200]}")
 
         for rank, item in enumerate(picked, 1):
             pnum = item["page_index"] + 1
@@ -1358,12 +1592,12 @@ class PaddleAIService:
             zh_txt = item["zh"]
             orig_txt = item["orig"]
             if include_bilingual and zh_txt and orig_txt and zh_txt != orig_txt:
-                body = f"中文译文：{zh_txt[:520]}\n原语种文本（{item['language_name']}）：{orig_txt[:340]}"
+                body = f"中文译文：{zh_txt[:420]}\n原语种文本（{item['language_name']}）：{orig_txt[:260]}"
             else:
-                body = (zh_txt or orig_txt)[:720]
+                body = (zh_txt or orig_txt)[:580]
             terms_str = "、".join(item["matched_terms"][:5]) if item["matched_terms"] else "语境相关"
             context_lines.append(
-                f"[依据#{rank} | 相似度 {sim_pct}% | 命中词：{terms_str}] 《{item['filename']}》 第 {pnum} 页：\n{body}"
+                f"[依据#{rank} | 相似度 {sim_pct}% | 语种：{item['language_name']} | 命中词：{terms_str}] 《{item['filename']}》 第 {pnum} 页：\n{body}"
             )
             citations.append(
                 {
@@ -1384,33 +1618,48 @@ class PaddleAIService:
             )
 
         doc_catalog_lines: list[str] = []
-        for d in docs[:40]:
+        for d in docs[:35]:
             lang_lbl = doc_lang_label.get(d["id"], "")
             meta_tag = " / ".join(x for x in [lang_lbl, d.get("country", "")] if x)
             doc_catalog_lines.append(f"《{d['filename']}》({meta_tag or '未知'}, {d.get('page_count', 0)}页)")
 
+        outline_str = "\n".join(
+            f"- 维度 {i + 1}：{sq['title']}（聚焦：{sq.get('focus') or '全面梳理'}）"
+            for i, sq in enumerate(sub_queries)
+        )
+
         detail_instruction = {
             "comprehensive": (
-                "请进行**全面、详尽、条理清晰**的深度回答：\n"
-                "1. 先给出总体综述与覆盖文献概况；\n"
-                "2. 按核心维度/主题或具体类别分条展开，**尽量覆盖全部命中文献与证据片段**（不要只挑一两篇敷衍了事，也不要无故忽略相关片段）；\n"
-                "3. 结合原语种与中文译文核对语义，严格区分“直接描写/实指”与“间接语境提及”；\n"
-                "4. 每条结论与细节必须明确标注依据来源 `[#编号 · 《文件名》 第 N 页]`；\n"
-                "5. 内容务必丰富翔实、逻辑严谨，充分利用输出长度完整阐释。"
+                "请按照规范 Markdown 格式输出**结构完整、逻辑严密、内容详实的长篇研究报告**：\n"
+                "1. 先用 `## 一、总体综述与覆盖文献清单` 总结全库检索成果，并**必须生成一个标准的 Markdown 对比表格**（`| 文献名称 | 语种 | 关键页码 | 核心涉及维度与结论 |`），汇总主要命中篇目；\n"
+                "2. 随后围绕智能体规划的各个维度，分设 `## 二、...`、`### ...` 章节展开深入论述，**逐一覆盖命中的多篇文献**，严格区分“直接/显性记述”与“间接/背景性提及”；\n"
+                "3. 关键原文片段请使用 `> 引用` 块给出中/外文互证，重点概念用 `**加粗**`，每处结论标注来源 `[#编号 · 《文件名》 第 N 页]`；\n"
+                "4. 最后给出 `## 结语与跨文献综合研判`（含检索覆盖与语种盲区说明），**务必完整收尾，禁止中途截断或使用“……略”**。"
             ),
             "academic": (
-                "请采用**学术研究综述**风格作答：\n"
-                "1. 从文献学/跨文化视角归纳异同，对比不同语种版本与著者记述差异；\n"
-                "2. 引用关键原文术语与对应中文译文进行互证，逐条标注 `[#编号 · 《文件名》 第 N 页]`；\n"
-                "3. 最后给出跨文献综合研判与检索覆盖盲区说明。"
+                "请采用**学术研究综述 Markdown 格式**完整作答：\n"
+                "1. 先列出总论与**Markdown 文献对比总表**；\n"
+                "2. 从文献学与跨文化视角逐维比对不同语种（如英文、德文、俄文、越南文、中文）记述差异与术语演变；\n"
+                "3. 结合 `>` 引文块和 `[#编号 · 《文件名》 第 N 页]` 完整收尾。"
             ),
             "standard": (
-                "请结构化、完整地分点回答问题，覆盖检索到的关键文献，每条结论标注 `[#编号 · 《文件名》 第 N 页]`。"
+                "请使用清晰的 Markdown 标题、加粗重点与汇总表格，完整覆盖检索到的核心文献并标注 `[#编号 · 《文件名》 第 N 页]`。"
             ),
-        }.get(detail_level, "请全面、详尽地综合全部检索依据作答并标注出处。")
+        }.get(detail_level, "请用规范 Markdown 格式全面作答并标注出处。")
 
-        summary_block = ("\n相关命中文档全局摘要：\n" + "\n".join(matched_summaries) + "\n") if matched_summaries else ""
+        summary_block = ("\n相关命中文档摘要参考：\n" + "\n".join(matched_summaries) + "\n") if matched_summaries else ""
         expanded_preview = {k: v for k, v in cross_map.items() if v}
+
+        step4_running = {
+            "step": "synthesize",
+            "title": "长篇 Markdown 综合撰写",
+            "status": "running",
+            "thought": f"规划、多轮检索与核验已全部完成（耗时 {retrieval_ms} ms），正在先流式输出完整回答正文（含 Markdown 表格与结构化分析），生成结束后自动呈现全部检索依据...",
+            "badges": [f"输出上限 {max_tokens} tokens", "Markdown 表格与引文"],
+        }
+        agent_steps.append(step4_running)
+        yield f"data: {json.dumps({'type': 'agent_step', 'step': step4_running}, ensure_ascii=False)}\n\n"
+
         rag_trace = {
             "corpus_docs": len(docs),
             "corpus_blocks": len(blocks),
@@ -1422,6 +1671,8 @@ class PaddleAIService:
             "retrieval_ms": retrieval_ms,
             "base_terms": base_strong[:10],
             "cross_lingual_terms": expanded_preview,
+            "agent_intent": plan.get("intent", ""),
+            "agent_steps": agent_steps,
             "settings": {
                 "top_k": top_k,
                 "max_per_doc": max_per_doc,
@@ -1431,6 +1682,7 @@ class PaddleAIService:
                 "detail_level": detail_level,
                 "cross_lingual_expand": cross_lingual_expand,
                 "show_evidence_process": show_process,
+                "agent_multi_round": agent_multi_round,
             },
         }
 
@@ -1439,24 +1691,28 @@ class PaddleAIService:
             catalog_str += f"……（共计 {len(docs)} 篇）"
 
         prompt = (
-            f"检索范围概览：共扫描 {len(docs)} 篇馆藏文献、{len(blocks)} 个文本区块，跨语种召回 {len(picked)} 条高相关依据（覆盖 {len(matched_doc_ids)} 篇文献）。\n"
-            f"馆藏文献样例：{catalog_str}\n"
+            f"【智能体检索概览】共扫描 {len(docs)} 篇馆藏文献、{len(entries)} 个有效文本块，经两轮跨语种召回锁定 {len(picked)} 条高相关依据（覆盖 {len(matched_doc_ids)} 篇文献）。\n"
+            f"【智能体研究大纲】目标：{plan.get('intent', '')}\n{outline_str}\n"
+            f"【馆藏文献样例】{catalog_str}\n"
             f"{summary_block}\n"
-            f"作答要求：\n{detail_instruction}\n\n"
-            "以下是按相关度排序的跨语种检索依据片段（含编号、相似度、文件名、页码与双语文本）：\n\n"
+            f"【输出规范与要求】\n{detail_instruction}\n\n"
+            "以下是按相关度排序的双语检索依据片段（含编号、相似度、语种、文件名、页码与双语文本）：\n\n"
             + "\n\n".join(context_lines)
             + f"\n\n用户问题：{q}"
         )
         messages = [
             {
                 "role": "system",
-                "content": "你是文澜智析跨语种多文档智能检索研究助手。你必须严格依据提供的双语检索片段回答，做到全面、深入、准确、可追溯。",
+                "content": (
+                    "你是“文澜智析”跨语种多文档研究智能体。请严格基于双语检索依据撰写规范的 Markdown 研究报告，"
+                    "善用标题层级、加粗重点、Markdown 对比表格与引文标注，做到全面详尽、逻辑自洽、完整收尾，绝不虚构原文不存在的内容。"
+                ),
             },
             {"role": "user", "content": prompt},
         ]
 
         runtime_info = self.resolve_runtime_llm("general")
-        char_limit = (11500 if max_tokens <= 3072 else 9500) if runtime_info["is_local"] else 34000
+        char_limit = 16000 if runtime_info["is_local"] else 38000
         yield from self._stream_sse_chat(
             messages,
             citations,
@@ -1473,7 +1729,9 @@ class PaddleAIService:
             max_tokens=max_tokens,
             temperature=temperature,
             char_limit_override=char_limit,
-            rag_trace=rag_trace if show_process else None,
+            rag_trace=rag_trace if show_process else {"agent_steps": agent_steps},
+            emit_citations_after=True,
+            synth_step_base=step4_running,
         )
 
 

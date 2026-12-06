@@ -34,7 +34,8 @@
     <header class="rag-head" :class="{ dragging: isDragging }" @mousedown.prevent="startDragPanel">
       <div class="head-left">
         <Icon name="sparkles" :size="19" class="head-ico" />
-        <h3>全局 RAG 图书馆问答</h3>
+        <h3>全局 RAG 智能体图书馆问答</h3>
+        <span class="agent-head-badge">Research Agent</span>
       </div>
       <div class="head-actions" @mousedown.stop>
         <button
@@ -82,12 +83,11 @@
           <label class="rs-field">
             <span>输出上限 (Max Tokens)</span>
             <select v-model.number="store.ragSettings.max_tokens" class="select rs-select">
-              <option :value="1024">1024（约 600~1000 字）</option>
               <option :value="2048">2048（约 1400~2000 字）</option>
-              <option :value="3072">3072（详尽 · 推荐）</option>
-              <option :value="4096">4096（超长综述）</option>
-              <option :value="6144">6144（深度长文·需外部API）</option>
-              <option :value="8192">8192（极限长文·需外部API）</option>
+              <option :value="4096">4096（约 2800~4000 字）</option>
+              <option :value="6144">6144（超长详尽 · 推荐）</option>
+              <option :value="8192">8192（极限长篇 · 本地可用）</option>
+              <option :value="12288">12288（深度长文 · 推荐外部API）</option>
             </select>
           </label>
 
@@ -154,7 +154,15 @@
           </label>
           <label class="rs-chk">
             <input v-model="store.ragSettings.show_evidence_process" type="checkbox" />
-            <span>展示检索过程、片段内容与相似度明细</span>
+            <span>先出答案再展示检索过程、片段与相似度明细</span>
+          </label>
+          <label class="rs-chk">
+            <input v-model="store.ragSettings.show_agent_thinking" type="checkbox" />
+            <span>展示智能体问题规划与思考推理过程</span>
+          </label>
+          <label class="rs-chk">
+            <input v-model="store.ragSettings.agent_multi_round" type="checkbox" />
+            <span>开启智能体缺口自省与二轮补召回</span>
           </label>
         </div>
 
@@ -229,13 +237,19 @@
     <!-- Streaming Messages & Source Evidence -->
     <div ref="msgListRef" class="rag-msgs">
       <div v-if="!store.ragMessages.length" class="rag-empty">
-        <h3>跨文档检索增强问答（RAG）</h3>
+        <h3>跨语种文献研究智能体（Agentic RAG）</h3>
+        <div class="agent-intro-chips">
+          <span class="agent-pill">1. 问题解析规划</span>
+          <span class="agent-pill">2. 跨语种并发检索</span>
+          <span class="agent-pill">3. 缺口自省补召回</span>
+          <span class="agent-pill">4. 长篇图表解答 → 溯源依据</span>
+        </div>
         <div class="starter-list">
-          <button class="btn" @click="askQuick('请对比并总结所选文档的核心主题与共同点。')">
+          <button class="btn" @click="askQuick('请对比并总结所选文档的核心主题、异同点与研究价值。')">
             对比总结核心主题
           </button>
-          <button class="btn" @click="askQuick('所选文档中涉及了哪些关键人物、地点与重要事件？')">
-            检索人物与事件依据
+          <button class="btn" @click="askQuick('馆藏文献中涉及了哪些关键人物、自然现象与重要事件？请分维度全面梳理。')">
+            多维度全景深度梳理
           </button>
         </div>
       </div>
@@ -246,15 +260,78 @@
         class="rag-msg"
         :class="m.role"
       >
-        <div class="rag-bubble">
-          <template v-if="m.content">{{ m.content }}</template>
-          <span v-else class="wait-txt">正在跨语种检索依据并生成详尽回答...</span>
-          <span v-if="store.ragSending && store.streamingRagId === m.id" class="stream-cursor" />
+        <!-- Agent Planning & Thinking Process Drawer -->
+        <div
+          v-if="m.role === 'assistant' && store.ragSettings.show_agent_thinking && m.rag_trace?.agent_steps?.length"
+          class="agent-thought-card"
+          :class="{ running: isAgentThinkingActive(m) }"
+        >
+          <button type="button" class="agent-thought-head" @click="toggleAgent(m.id)">
+            <span class="agent-thought-title">
+              <span class="agent-dot" :class="{ pulse: isAgentThinkingActive(m) }" />
+              <strong>
+                {{
+                  isAgentThinkingActive(m)
+                    ? `智能体正在思考与执行（${currentAgentLabel(m)}）...`
+                    : `智能体思考与规划过程 · 已完成 ${m.rag_trace.agent_steps.length} 步`
+                }}
+              </strong>
+              <span v-if="m.rag_trace.agent_intent" class="agent-intent-tag">
+                {{ m.rag_trace.agent_intent }}
+              </span>
+            </span>
+            <span class="agent-toggle-lbl">
+              {{ isAgentOpen(m.id, isAgentThinkingActive(m) || idx === store.ragMessages.length - 1) ? '收起思考 ▲' : '展开思考 ▼' }}
+            </span>
+          </button>
+
+          <div
+            v-if="isAgentOpen(m.id, isAgentThinkingActive(m) || idx === store.ragMessages.length - 1)"
+            class="agent-steps-list"
+          >
+            <div v-for="(st, sIdx) in m.rag_trace.agent_steps" :key="st.step + sIdx" class="agent-step-row">
+              <div class="agent-step-top">
+                <span class="step-state-badge" :class="st.status">
+                  {{ st.status === 'done' ? '✓ 完成' : '● 进行中' }}
+                </span>
+                <strong class="step-title">{{ sIdx + 1 }}. {{ st.title }}</strong>
+                <span v-if="st.duration_ms != null" class="step-dur">{{ st.duration_ms }} ms</span>
+              </div>
+              <div v-if="st.thought" class="step-thought">{{ st.thought }}</div>
+              <div v-if="st.sub_queries?.length" class="step-subqs">
+                <span class="subq-lbl">规划子任务：</span>
+                <span v-for="(sq, qIdx) in st.sub_queries" :key="qIdx" class="subq-chip">{{ sq }}</span>
+              </div>
+              <div v-if="st.badges?.length" class="step-badges">
+                <span v-for="(bd, bIdx) in st.badges" :key="bIdx" class="step-mini-badge">{{ bd }}</span>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <!-- RAG Retrieval Process & Retrieved Snippets Inspector -->
+        <!-- Answer Bubble FIRST (Markdown + Tables + KaTeX) -->
+        <div class="rag-bubble">
+          <template v-if="m.role === 'user'">{{ m.content }}</template>
+          <template v-else>
+            <div v-if="m.content" class="rag-md" v-html="renderMarkdown(m.content)" />
+            <span v-else class="wait-txt">
+              {{
+                isAgentThinkingActive(m)
+                  ? '智能体正在规划研究路径与跨语种检索，随后将优先输出完整答案...'
+                  : '正在生成结构化深度答案...'
+              }}
+            </span>
+            <span v-if="store.ragSending && store.streamingRagId === m.id" class="stream-cursor" />
+          </template>
+        </div>
+
+        <!-- Evidence & Citations Rendered Strictly AFTER Answer Finishes -->
         <div
-          v-if="m.role === 'assistant' && ((m.rag_trace && m.rag_trace.corpus_docs) || m.citations?.length)"
+          v-if="
+            m.role === 'assistant' &&
+            !(store.ragSending && store.streamingRagId === m.id) &&
+            ((m.rag_trace && m.rag_trace.corpus_docs) || m.citations?.length)
+          "
           class="evidence-box"
         >
           <div class="evidence-head" @click="toggleEvidence(m.id)">
@@ -320,7 +397,10 @@
           </div>
         </div>
 
-        <div v-if="m.citations?.length" class="cite-list">
+        <div
+          v-if="m.role === 'assistant' && !(store.ragSending && store.streamingRagId === m.id) && m.citations?.length"
+          class="cite-list"
+        >
           <button
             v-for="(c, cIdx) in m.citations"
             :key="c.document_id + c.block_id + cIdx"
@@ -356,6 +436,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { useOcrStore } from '@/stores/ocrStore'
+import { renderMarkdown } from '@/utils/markdown'
+import type { GlobalRagMessage } from '@/types/ocr'
 
 const store = useOcrStore()
 const panelW = ref(580)
@@ -370,6 +452,7 @@ const settingsOpen = ref(false)
 const savingSettings = ref(false)
 const settingsSavedTip = ref('')
 const evidenceExpandedMap = ref<Record<string, boolean>>({})
+const agentExpandedMap = ref<Record<string, boolean>>({})
 const inputText = ref('')
 const msgListRef = ref<HTMLElement | null>(null)
 
@@ -395,6 +478,34 @@ function toggleEvidence(msgId: string) {
     ...evidenceExpandedMap.value,
     [msgId]: cur === undefined ? false : !cur,
   }
+}
+
+function isAgentOpen(msgId: string, defaultOpen: boolean): boolean {
+  if (msgId in agentExpandedMap.value) {
+    return agentExpandedMap.value[msgId]
+  }
+  return defaultOpen
+}
+
+function toggleAgent(msgId: string) {
+  const cur = agentExpandedMap.value[msgId]
+  agentExpandedMap.value = {
+    ...agentExpandedMap.value,
+    [msgId]: cur === undefined ? false : !cur,
+  }
+}
+
+function isAgentThinkingActive(msg: GlobalRagMessage): boolean {
+  if (!(store.ragSending && store.streamingRagId === msg.id)) return false
+  const steps = msg.rag_trace?.agent_steps || []
+  if (!steps.length) return true
+  return steps.some((s) => s.status !== 'done')
+}
+
+function currentAgentLabel(msg: GlobalRagMessage): string {
+  const steps = msg.rag_trace?.agent_steps || []
+  const running = [...steps].reverse().find((s) => s.status !== 'done')
+  return running?.title || steps[steps.length - 1]?.title || '任务规划'
 }
 
 function hasCrossLingualTerms(trace?: { cross_lingual_terms?: Record<string, string[]> }): boolean {
@@ -428,12 +539,14 @@ async function resetRagSettings() {
     top_k: 24,
     max_per_doc: 3,
     min_similarity: 0.08,
-    max_tokens: 3072,
+    max_tokens: 6144,
     temperature: 0.25,
     detail_level: 'comprehensive',
     cross_lingual_expand: true,
     include_bilingual_evidence: true,
     show_evidence_process: true,
+    show_agent_thinking: true,
+    agent_multi_round: true,
   })
   settingsSavedTip.value = '已恢复默认参数'
   window.setTimeout(() => {
@@ -887,18 +1000,320 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
   align-items: flex-start;
 }
 .rag-bubble {
-  max-width: 92%;
-  padding: 11px 14px;
+  max-width: 96%;
+  padding: 12px 15px;
   border-radius: 12px;
   background: var(--c-bg);
   border: 1px solid var(--c-border);
-  white-space: pre-wrap;
   word-break: break-word;
 }
 .rag-msg.user .rag-bubble {
+  max-width: 88%;
   background: var(--c-accent);
   border-color: var(--c-accent);
   color: #fff;
+  white-space: pre-wrap;
+}
+
+.agent-head-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  border: 1px solid var(--c-accent-line);
+}
+.agent-intro-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.agent-pill {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  color: var(--c-text-muted);
+}
+
+.agent-thought-card {
+  width: 96%;
+  border-radius: 10px;
+  border: 1px solid var(--c-border);
+  background: var(--c-panel-subtle, #f8fafc);
+  overflow: hidden;
+}
+.agent-thought-card.running {
+  border-color: var(--c-accent-line);
+  box-shadow: 0 0 0 2px var(--c-accent-soft);
+}
+.agent-thought-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--c-text);
+  font-size: 12px;
+  text-align: left;
+}
+.agent-thought-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.agent-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10b981;
+  flex-shrink: 0;
+}
+.agent-dot.pulse {
+  background: var(--c-accent);
+  animation: pulseAgent 1.1s ease-in-out infinite;
+}
+@keyframes pulseAgent {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.4); opacity: 0.55; }
+}
+.agent-intent-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  color: var(--c-text-muted);
+}
+.agent-toggle-lbl {
+  font-size: 11.5px;
+  color: var(--c-accent);
+  white-space: nowrap;
+}
+.agent-steps-list {
+  padding: 8px 12px 10px;
+  border-top: 1px dashed var(--c-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.agent-step-row {
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.agent-step-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.step-state-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.step-state-badge.done {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+.step-state-badge.running {
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+}
+.step-title {
+  font-size: 12px;
+  color: var(--c-text);
+}
+.step-dur {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--c-text-muted);
+}
+.step-thought {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--c-text-muted);
+  white-space: pre-wrap;
+}
+.step-subqs,
+.step-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.subq-lbl {
+  font-size: 11px;
+  color: var(--c-text-muted);
+}
+.subq-chip {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  border: 1px solid var(--c-accent-line);
+}
+.step-mini-badge {
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  color: var(--c-text-muted);
+}
+
+/* Rendered Markdown inside Assistant RAG Answer */
+.rag-md {
+  font-size: 13.5px;
+  line-height: 1.68;
+  color: var(--c-text);
+}
+.rag-md :deep(.md-h) {
+  margin: 14px 0 8px;
+  font-weight: 700;
+  color: var(--c-text);
+  line-height: 1.35;
+}
+.rag-md :deep(.md-h1) {
+  font-size: 17px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--c-border);
+  margin-top: 2px;
+}
+.rag-md :deep(.md-h2) {
+  font-size: 15.5px;
+  padding-left: 8px;
+  border-left: 3px solid var(--c-accent);
+}
+.rag-md :deep(.md-h3) {
+  font-size: 14px;
+  color: var(--c-accent);
+}
+.rag-md :deep(.md-h4) {
+  font-size: 13.5px;
+}
+.rag-md :deep(.md-p) {
+  margin: 6px 0;
+}
+.rag-md :deep(strong) {
+  font-weight: 700;
+  color: var(--c-text);
+}
+.rag-md :deep(.md-hr) {
+  border: none;
+  border-top: 1px solid var(--c-border);
+  margin: 12px 0;
+}
+.rag-md :deep(.md-quote) {
+  margin: 8px 0;
+  padding: 7px 12px;
+  border-left: 3px solid var(--c-accent);
+  background: var(--c-panel);
+  border-radius: 0 8px 8px 0;
+  color: var(--c-text-muted);
+  font-size: 12.8px;
+  line-height: 1.6;
+}
+.rag-md :deep(.md-list) {
+  margin: 6px 0 8px;
+  padding-left: 20px;
+}
+.rag-md :deep(.md-list li) {
+  margin: 4px 0;
+}
+.rag-md :deep(.md-li-sub) {
+  margin-left: 14px;
+}
+.rag-md :deep(.md-sub-line) {
+  margin-top: 3px;
+  padding-left: 8px;
+  color: var(--c-text-muted);
+  font-size: 12.8px;
+}
+.rag-md :deep(.md-table-wrap) {
+  width: 100%;
+  overflow-x: auto;
+  margin: 10px 0;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--c-panel);
+}
+.rag-md :deep(.md-table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.rag-md :deep(.md-table th),
+.rag-md :deep(.md-table td) {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--c-border);
+  border-right: 1px solid var(--c-border);
+  vertical-align: top;
+}
+.rag-md :deep(.md-table th:last-child),
+.rag-md :deep(.md-table td:last-child) {
+  border-right: none;
+}
+.rag-md :deep(.md-table tbody tr:last-child td) {
+  border-bottom: none;
+}
+.rag-md :deep(.md-table thead th) {
+  background: var(--c-panel-subtle, #f1f5f9);
+  font-weight: 600;
+  color: var(--c-text);
+  white-space: nowrap;
+}
+.rag-md :deep(.md-table tbody tr:nth-child(even)) {
+  background: rgba(148, 163, 184, 0.05);
+}
+.rag-md :deep(.md-inline-code) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.16);
+}
+.rag-md :deep(.md-pre) {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  overflow-x: auto;
+  font-size: 12px;
+}
+.rag-md :deep(.md-cite-chip) {
+  display: inline-block;
+  font-size: 11.5px;
+  padding: 1px 6px;
+  margin: 0 2px;
+  border-radius: 5px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  border: 1px solid var(--c-accent-line);
+  font-weight: 500;
+}
+.rag-md :deep(.md-link) {
+  color: var(--c-accent);
+  text-decoration: underline;
 }
 .wait-txt {
   color: var(--c-text-3);
@@ -1020,7 +1435,8 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
 }
 
 .evidence-box {
-  margin-top: 10px;
+  width: 96%;
+  margin-top: 8px;
   padding-top: 8px;
   border-top: 1px dashed var(--c-border);
   display: flex;
@@ -1236,6 +1652,15 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
   }
   .ev-doc-name {
     max-width: 170px;
+  }
+  .agent-thought-card,
+  .rag-bubble,
+  .evidence-box {
+    width: 100%;
+    max-width: 100%;
+  }
+  .agent-head-badge {
+    display: none;
   }
   .rag-msgs {
     padding: 12px;

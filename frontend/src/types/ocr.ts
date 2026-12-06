@@ -227,6 +227,19 @@ export interface RagSettings {
   cross_lingual_expand: boolean
   include_bilingual_evidence: boolean
   show_evidence_process: boolean
+  show_agent_thinking: boolean
+  agent_multi_round: boolean
+}
+
+export interface AgentStep {
+  step: 'plan' | 'retrieve' | 'reflect' | 'synthesize' | string
+  title: string
+  status: 'running' | 'done' | string
+  duration_ms?: number
+  intent?: string
+  thought?: string
+  sub_queries?: string[]
+  badges?: string[]
 }
 
 export interface RagTrace {
@@ -240,6 +253,8 @@ export interface RagTrace {
   retrieval_ms?: number
   base_terms?: string[]
   cross_lingual_terms?: Record<string, string[]>
+  agent_intent?: string
+  agent_steps?: AgentStep[]
   settings?: Partial<RagSettings>
 }
 
