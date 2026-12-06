@@ -458,14 +458,14 @@ class PaddleAIService:
             max_tokens=2048,
             task_type="translate",
         )
-        matches = list(re.finditer(r"<<<\s*B(\d+)\s*>>>", raw))
+        matches = list(re.finditer(r"(?:<<<|<|\[)\s*B(\d+)\s*(?:>>>|>|\])", raw))
         parsed: dict[str, str] = {}
         for idx, m in enumerate(matches):
             blk_idx = int(m.group(1))
             if not (0 <= blk_idx < len(items)):
                 continue
             end_pos = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw)
-            seg = re.sub(r"<<<\s*B\d+\s*>>>", "", raw[m.end() : end_pos]).strip()
+            seg = re.sub(r"(?:<<<|<|\[)\s*B\d+\s*(?:>>>|>|\])", "", raw[m.end() : end_pos]).strip()
             if seg:
                 parsed[items[blk_idx]["id"]] = seg
         return parsed
@@ -489,13 +489,13 @@ class PaddleAIService:
                 pending.append({"id": b["id"], "src": src, "lang": b.get("language_name", "")})
 
         if pending:
-            # Group blocks on the same page into <=1500 char / <=5 block packets so each response stays fast and bounded
+            # Pack blocks on the same page up to <=2400 chars / <=10 blocks to minimize round-trips and repeated prompt overhead
             batches: list[list[dict[str, Any]]] = []
             cur_batch: list[dict[str, Any]] = []
             cur_chars = 0
             for item in pending:
                 slen = len(item["src"])
-                if cur_batch and (cur_chars + slen > 1500 or len(cur_batch) >= 5):
+                if cur_batch and (cur_chars + slen > 2400 or len(cur_batch) >= 10):
                     batches.append(cur_batch)
                     cur_batch = [item]
                     cur_chars = slen

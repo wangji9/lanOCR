@@ -9,6 +9,7 @@ from typing import Iterator
 import httpx
 
 from app.core.config import settings
+from app.services import gpu_monitor
 from app.services.ocr_engine import ocr_engine
 
 logger = logging.getLogger("lanocr.scheduler")
@@ -76,27 +77,24 @@ class GPUModelScheduler:
         return unloaded
 
     def acquire_ocr(self, doc_id: str) -> None:
-        """Wait for any active local LLM phase to finish, unload idle Ollama models, then enter OCR phase."""
+        """Wait for active LLM phase, unload Ollama only if VRAM is tight (<7GB free), then enter OCR phase."""
         with self._phase_cond:
             while self._active_llm_users > 0 or self._urgent_llm_waiting > 0:
                 self._phase_cond.wait(timeout=1.0)
             first_ocr = len(self._ocr_active) == 0
             self._ocr_active.add(doc_id)
         if first_ocr:
-            if self.unload_ollama_models():
-                logger.info("GPU scheduler: unloaded Ollama LLMs before OCR phase")
+            free_mb = gpu_monitor.get_gpu_free_mb()
+            if 0 < free_mb < 7000 and self.unload_ollama_models():
+                logger.info("GPU scheduler: unloaded Ollama LLMs before OCR phase (free=%d MiB)", free_mb)
 
     def release_ocr(self, doc_id: str) -> None:
-        """Release PaddleOCR layout pipelines immediately once OCR jobs finish and wake waiting LLM phase."""
+        """Mark OCR job complete and wake waiting LLM phase (keeps layout worker warm until idle/close or tight VRAM)."""
         with self._phase_cond:
             self._ocr_active.discard(doc_id)
             idle_ocr = len(self._ocr_active) == 0
             if idle_ocr:
                 self._phase_cond.notify_all()
-        if idle_ocr:
-            freed, _ = ocr_engine.release_vram()
-            if freed:
-                logger.info("GPU scheduler: released %d Paddle layout pipeline(s) after OCR", freed)
 
     @contextmanager
     def llm_phase(self, target_model: str, is_local: bool = True, urgent: bool = False) -> Iterator[None]:
@@ -122,9 +120,11 @@ class GPUModelScheduler:
                     self._phase_cond.notify_all()
         try:
             if ocr_engine._created > 0:
-                freed, _ = ocr_engine.release_vram()
-                if freed:
-                    logger.info("GPU scheduler: freed %d idle Paddle layout pipeline(s) for %s", freed, target_model)
+                free_mb = gpu_monitor.get_gpu_free_mb()
+                if 0 < free_mb < 7500:
+                    freed, _ = ocr_engine.release_vram()
+                    if freed:
+                        logger.info("GPU scheduler: freed %d idle Paddle layout pipeline(s) for %s (free=%d MiB)", freed, target_model, free_mb)
             if need_switch:
                 self.unload_ollama_models(keep_model=target_model)
                 logger.info("GPU scheduler: switched local LLM %s -> %s", prev, target_model)
@@ -157,9 +157,11 @@ class GPUModelScheduler:
                     self._urgent_llm_waiting = max(0, self._urgent_llm_waiting - 1)
                     self._phase_cond.notify_all()
         if idle_ocr and ocr_engine._created > 0:
-            freed, _ = ocr_engine.release_vram()
-            if freed:
-                logger.info("GPU scheduler: freed %d idle Paddle layout pipeline(s) for %s", freed, target_model)
+            free_mb = gpu_monitor.get_gpu_free_mb()
+            if 0 < free_mb < 7500:
+                freed, _ = ocr_engine.release_vram()
+                if freed:
+                    logger.info("GPU scheduler: freed %d idle Paddle layout pipeline(s) for %s (free=%d MiB)", freed, target_model, free_mb)
         if need_switch:
             self.unload_ollama_models(keep_model=target_model)
             logger.info("GPU scheduler: switched local LLM %s -> %s", prev, target_model)
@@ -170,18 +172,12 @@ class GPUModelScheduler:
             self._translate_active.add(doc_id)
 
     def release_translation(self, doc_id: str, is_local: bool = True) -> bool:
-        """Release the local translation model once no translation jobs remain active."""
+        """Release active translation tracking (keeps model warm until next phase switch or idle GC)."""
         with self._lock:
             self._translate_active.discard(doc_id)
-            idle_trans = len(self._translate_active) == 0
-        if not is_local or not idle_trans:
-            return False
-        unloaded = self.unload_ollama_models()
         with self._phase_cond:
             self._phase_cond.notify_all()
-        if unloaded:
-            logger.info("GPU scheduler: released translation model after %s finished", doc_id)
-        return unloaded
+        return False
 
 
 model_scheduler = GPUModelScheduler()

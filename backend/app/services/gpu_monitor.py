@@ -85,6 +85,11 @@ def _local_gpu_overview() -> dict[str, Any]:
         return {}
 
 
+def get_gpu_free_mb() -> int:
+    """Return free GPU VRAM in MiB (or 0 if unavailable)."""
+    return int(_local_gpu_overview().get("gpu_free_mb") or 0)
+
+
 def _docker_container_inspect(name: str) -> dict[str, Any] | None:
     try:
         with _docker_client(timeout=5.0) as client:

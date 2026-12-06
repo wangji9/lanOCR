@@ -688,7 +688,7 @@ class OCRTaskManager:
 
             if pending_pre:
                 model_scheduler.acquire_ocr(doc_id)
-                batch_size = max(1, settings.ocr_batch_size)
+                batch_size = max(1, min(4, settings.ocr_batch_size))
                 chunks = [pending_pre[i : i + batch_size] for i in range(0, len(pending_pre), batch_size)]
                 assert self._page_ocr_pool is not None
                 window_size = max(1, settings.pipeline_pool_size)
