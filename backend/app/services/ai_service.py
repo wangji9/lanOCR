@@ -1697,6 +1697,7 @@ class PaddleAIService:
         document_ids: list[str] | None = None,
         attachments: list[dict[str, Any]] | None = None,
         rag_overrides: dict[str, Any] | None = None,
+        owner_id: str = "",
     ) -> Iterator[str]:
         """Agentic cross-lingual multi-round RAG with memory, attachments, image retrieval, and conditional KG."""
         q = (question or "").strip()
@@ -1706,7 +1707,7 @@ class PaddleAIService:
             return
 
         t_start = time.perf_counter()
-        cfg = db.get_rag_settings()
+        cfg = db.get_rag_settings(user_id=owner_id or None)
         if rag_overrides:
             for k, v in rag_overrides.items():
                 if v is not None and k in cfg:
@@ -1728,23 +1729,29 @@ class PaddleAIService:
         kg_mode = str(cfg.get("kg_mode", "auto"))
 
         target_ids = document_ids if (scope_mode in ("selected", "current") and document_ids) else None
-        docs, blocks = db.query_rag_corpus(target_ids)
+        docs, blocks = db.query_rag_corpus(target_ids, owner_id=owner_id or None)
         if not docs:
-            yield f"data: {json.dumps({'type': 'error', 'message': '所选范围内暂无已解析文档，请先上传或调整筛选范围'}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'message': '您的个人图书馆暂无已解析文档，请先上传或调整筛选范围'}, ensure_ascii=False)}\n\n"
             return
 
         # Resolve or create conversation session & load conversation memory BEFORE saving user turn
         sid = (session_id or "").strip()
         if not sid:
             sid = str(uuid.uuid4())
-            session_obj = db.create_rag_session(sid, title=(q or "附件分析对话")[:42], scope_mode=scope_mode, document_ids=document_ids)
+            session_obj = db.create_rag_session(
+                sid, title=(q or "附件分析对话")[:42], scope_mode=scope_mode, document_ids=document_ids, owner_id=owner_id
+            )
         else:
-            session_obj = db.get_rag_session(sid) or db.create_rag_session(
-                sid, title=(q or "附件分析对话")[:42], scope_mode=scope_mode, document_ids=document_ids
+            session_obj = db.get_rag_session(sid, owner_id=owner_id or None) or db.create_rag_session(
+                sid, title=(q or "附件分析对话")[:42], scope_mode=scope_mode, document_ids=document_ids, owner_id=owner_id
             )
         yield f"data: {json.dumps({'type': 'session', 'session': session_obj}, ensure_ascii=False)}\n\n"
 
-        prior_history = db.list_rag_messages(session_id=sid, limit=60) if (enable_memory and memory_turns > 0) else []
+        prior_history = (
+            db.list_rag_messages(session_id=sid, limit=60, owner_id=owner_id or None)
+            if (enable_memory and memory_turns > 0)
+            else []
+        )
         recent_history = [m for m in prior_history if (m.get("content") or "").strip()][-(memory_turns * 2) :]
         memory_summary_lines: list[str] = []
         for hm in recent_history[-6:]:
@@ -1764,6 +1771,7 @@ class PaddleAIService:
             "",
             session_id=sid,
             attachments=att_list,
+            owner_id=owner_id,
         )
 
         # Build attachment context & enriched query text for retrieval
@@ -2233,6 +2241,7 @@ class PaddleAIService:
                 lbl,
                 rag_trace=rag_trace,
                 session_id=sid,
+                owner_id=owner_id,
             ),
             max_tokens=max_tokens,
             temperature=temperature,

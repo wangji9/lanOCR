@@ -4,6 +4,7 @@ import { ocrApi, setUnauthorizedHandler } from '@/api/client'
 import type {
   AIProfile,
   AIProfileTestResult,
+  AuthUser,
   BlockItem,
   ChatMessage,
   DocumentDetail,
@@ -34,8 +35,10 @@ export type WorkspaceTab = 'doc' | 'translate' | 'json' | 'edit' | 'summary' | '
 
 export const useOcrStore = defineStore('ocr', () => {
   const authReady = ref(false)
-  const authRequired = ref(false)
+  const authRequired = ref(true)
   const authenticated = ref(false)
+  const currentUser = ref<AuthUser | null>(null)
+  const isAdmin = computed(() => currentUser.value?.role === 'admin')
   const authLoading = ref(false)
   const authError = ref('')
 
@@ -405,6 +408,10 @@ export const useOcrStore = defineStore('ocr', () => {
   }
 
   function openSettings() {
+    if (!isAdmin.value) {
+      showError('仅管理员可访问系统模型与显存设置')
+      return
+    }
     view.value = 'settings'
     configDrawerOpen.value = false
     if (window.innerWidth < 1100) sidebarOpen.value = false
@@ -758,47 +765,96 @@ export const useOcrStore = defineStore('ocr', () => {
     }
   }
 
+  function resetUserScopedState() {
+    documents.value = []
+    activeDocument.value = null
+    activePageIndex.value = 0
+    selectedIds.value = []
+    libSearchHits.value = []
+    docSearchHits.value = []
+    chatMessages.value = []
+    summariesByScope.value = { document: [], page: [], section: [] }
+    aiProfiles.value = []
+    ragSessions.value = []
+    activeRagSessionId.value = ''
+    ragMessages.value = []
+    ragSelectedDocIds.value = []
+    ragOpen.value = false
+    if (view.value === 'settings' || view.value === 'workspace') {
+      view.value = 'home'
+    }
+  }
+
   async function bootstrapWorkspace() {
-    await Promise.all([refreshHealth(), loadDocuments(), loadAiProfiles(), loadRagSessions(), loadRagSettings()])
+    const tasks: Array<Promise<unknown>> = [refreshHealth(), loadDocuments(), loadRagSessions(), loadRagSettings()]
+    if (isAdmin.value) {
+      tasks.push(loadAiProfiles())
+    }
+    await Promise.all(tasks)
     connectEvents()
     if (!healthTimer) healthTimer = window.setInterval(refreshHealth, 15000)
   }
 
   async function init() {
     setUnauthorizedHandler(() => {
-      if (authRequired.value) {
-        authenticated.value = false
-        disconnectLive()
-      }
+      authenticated.value = false
+      currentUser.value = null
+      disconnectLive()
+      resetUserScopedState()
     })
     try {
       const st = await ocrApi.getAuthStatus()
       authRequired.value = st.auth_required
       authenticated.value = st.authenticated
+      currentUser.value = st.user ?? null
     } catch {
-      authRequired.value = false
-      authenticated.value = true
+      authRequired.value = true
+      authenticated.value = false
+      currentUser.value = null
     } finally {
       authReady.value = true
     }
-    if (!authRequired.value || authenticated.value) {
+    if (authenticated.value) {
       await bootstrapWorkspace()
     }
   }
 
-  async function login(password: string): Promise<boolean> {
+  async function login(username: string, password: string): Promise<boolean> {
     authLoading.value = true
     authError.value = ''
     try {
-      const st = await ocrApi.login(password)
+      const st = await ocrApi.login(username, password)
       authRequired.value = st.auth_required
       authenticated.value = st.authenticated
+      currentUser.value = st.user ?? null
       if (authenticated.value) {
+        resetUserScopedState()
         await bootstrapWorkspace()
       }
       return true
     } catch (err: any) {
       authError.value = err?.message || '登录失败'
+      return false
+    } finally {
+      authLoading.value = false
+    }
+  }
+
+  async function register(username: string, password: string, displayName = ''): Promise<boolean> {
+    authLoading.value = true
+    authError.value = ''
+    try {
+      const st = await ocrApi.register(username, password, displayName)
+      authRequired.value = st.auth_required
+      authenticated.value = st.authenticated
+      currentUser.value = st.user ?? null
+      if (authenticated.value) {
+        resetUserScopedState()
+        await bootstrapWorkspace()
+      }
+      return true
+    } catch (err: any) {
+      authError.value = err?.message || '注册失败'
       return false
     } finally {
       authLoading.value = false
@@ -813,6 +869,9 @@ export const useOcrStore = defineStore('ocr', () => {
       authenticated.value = st.authenticated
     } catch {
       authenticated.value = false
+    } finally {
+      currentUser.value = null
+      resetUserScopedState()
     }
   }
 
@@ -1113,9 +1172,12 @@ export const useOcrStore = defineStore('ocr', () => {
     authReady,
     authRequired,
     authenticated,
+    currentUser,
+    isAdmin,
     authLoading,
     authError,
     login,
+    register,
     logout,
     documents,
     filteredSidebarDocs,

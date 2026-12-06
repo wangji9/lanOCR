@@ -370,9 +370,20 @@ export interface VramOverview {
   processes: GpuProcessInfo[]
 }
 
+export interface AuthUser {
+  id: string
+  username: string
+  role: 'admin' | 'user' | string
+  display_name: string
+  is_active: boolean
+  doc_count?: number
+  created_at?: string
+}
+
 export interface AuthStatus {
   auth_required: boolean
   authenticated: boolean
+  user?: AuthUser | null
 }
 
 export interface TunnelStatus {

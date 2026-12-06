@@ -154,6 +154,7 @@
         <div class="rag-controls">
           <div class="ctrl-row">
             <select
+              v-if="store.isAdmin"
               class="select ctrl-select"
               :value="activeProfileId"
               aria-label="选择模型"
@@ -178,7 +179,7 @@
             <button class="btn ctrl-btn" :class="{ 'btn-primary': settingsOpen }" @click="settingsOpen = !settingsOpen">
               {{ settingsOpen ? '收起参数' : '参数设置' }}
             </button>
-            <button class="btn ctrl-btn hide-sm" title="新增或诊断 API" @click="openApiSettings">
+            <button v-if="store.isAdmin" class="btn ctrl-btn hide-sm" title="新增或诊断 API" @click="openApiSettings">
               API
             </button>
           </div>
@@ -1152,6 +1153,7 @@ function startResize(dir: ResizeDir, ev: MouseEvent) {
 }
 
 function openApiSettings() {
+  if (!store.isAdmin) return
   store.ragOpen = false
   store.openSettings()
 }

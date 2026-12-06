@@ -5,9 +5,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
+from app.core.auth import require_admin_user, require_current_user
 from app.core.config import settings
 from app.core.database import db
 from app.models.schemas import (
@@ -27,13 +28,14 @@ from app.services.ai_service import ai_service
 router = APIRouter(prefix="/ai", tags=["ai"])
 
 
+# --- Admin-Only AI Engine Profiles ---
 @router.get("/profiles", response_model=list[AIProfileOut])
-def list_profiles() -> list[dict[str, Any]]:
+def list_profiles(_admin: dict[str, Any] = Depends(require_admin_user)) -> list[dict[str, Any]]:
     return db.list_ai_profiles()
 
 
 @router.post("/profiles", response_model=AIProfileOut)
-def create_profile(body: AIProfilePayload) -> dict[str, Any]:
+def create_profile(body: AIProfilePayload, _admin: dict[str, Any] = Depends(require_admin_user)) -> dict[str, Any]:
     if not body.name.strip() or not body.base_url.strip() or not body.model_name.strip():
         raise HTTPException(status_code=400, detail="请填写配置名称、Base URL 与模型名")
     pid = str(uuid.uuid4())
@@ -49,9 +51,12 @@ def create_profile(body: AIProfilePayload) -> dict[str, Any]:
 
 
 @router.put("/profiles/{profile_id}", response_model=AIProfileOut)
-def update_profile(profile_id: str, body: AIProfilePayload) -> dict[str, Any]:
-    existing = db.get_ai_profile_raw(profile_id)
-    if not existing:
+def update_profile(
+    profile_id: str,
+    body: AIProfilePayload,
+    _admin: dict[str, Any] = Depends(require_admin_user),
+) -> dict[str, Any]:
+    if not db.get_ai_profile_raw(profile_id):
         raise HTTPException(status_code=404, detail="API 配置不存在")
     return db.upsert_ai_profile(
         profile_id=profile_id,
@@ -65,37 +70,32 @@ def update_profile(profile_id: str, body: AIProfilePayload) -> dict[str, Any]:
 
 
 @router.delete("/profiles/{profile_id}")
-def delete_profile(profile_id: str) -> dict[str, bool]:
+def delete_profile(profile_id: str, _admin: dict[str, Any] = Depends(require_admin_user)) -> dict[str, str]:
     if not db.delete_ai_profile(profile_id):
         raise HTTPException(status_code=404, detail="API 配置不存在")
-    return {"deleted": True}
+    return {"deleted": profile_id}
 
 
 @router.post("/profiles/{profile_id}/activate")
-def activate_profile(profile_id: str) -> dict[str, str]:
-    if profile_id != "local":
-        prof = db.get_ai_profile_raw(profile_id)
-        if not prof:
-            raise HTTPException(status_code=404, detail="API 配置不存在")
+def activate_profile(profile_id: str, _admin: dict[str, Any] = Depends(require_admin_user)) -> dict[str, str]:
+    if profile_id != "local" and not db.get_ai_profile_raw(profile_id):
+        raise HTTPException(status_code=404, detail="API 配置不存在")
     db.set_setting("active_ai_profile_id", profile_id)
-    runtime = ai_service.resolve_runtime_llm("general")
-    return {"active_ai_profile_id": profile_id, "active_ai_label": runtime["label"]}
+    rt = ai_service.resolve_runtime_llm("general")
+    return {"active_ai_profile_id": rt["profile_id"], "active_ai_label": rt["label"]}
 
 
 @router.post("/profiles/test", response_model=AIProfileTestResult)
-def test_raw_profile(body: AIProfileTestRequest) -> dict[str, Any]:
-    return ai_service.test_api_profile(body.base_url, body.api_key, body.model_name)
+def test_profile_raw(body: AIProfileTestRequest, _admin: dict[str, Any] = Depends(require_admin_user)) -> dict[str, Any]:
+    return ai_service.test_external_connection(body.base_url, body.api_key, body.model_name)
 
 
 @router.post("/profiles/{profile_id}/test", response_model=AIProfileTestResult)
-def test_saved_profile(profile_id: str) -> dict[str, Any]:
-    if profile_id == "local":
-        runtime = ai_service.resolve_runtime_llm("general")
-        return ai_service.test_api_profile(runtime["base_url"], runtime["api_key"], runtime["model"])
-    prof = db.get_ai_profile_raw(profile_id)
-    if not prof:
+def test_profile_saved(profile_id: str, _admin: dict[str, Any] = Depends(require_admin_user)) -> dict[str, Any]:
+    raw = db.get_ai_profile_raw(profile_id)
+    if not raw:
         raise HTTPException(status_code=404, detail="API 配置不存在")
-    res = ai_service.test_api_profile(prof["base_url"], prof["api_key"], prof["model_name"])
+    res = ai_service.test_external_connection(raw["base_url"], raw["api_key"], raw["model_name"])
     db.update_ai_profile_test_status(
         profile_id,
         "ok" if res["ok"] else "error",
@@ -105,63 +105,79 @@ def test_saved_profile(profile_id: str) -> dict[str, Any]:
     return res
 
 
+# --- Per-User Isolated Global RAG Sessions, Attachments & Settings ---
 @router.get("/rag/settings", response_model=RagSettingsPayload)
-def get_rag_settings() -> dict[str, Any]:
-    return db.get_rag_settings()
+def get_rag_settings(user: dict[str, Any] = Depends(require_current_user)) -> dict[str, Any]:
+    return db.get_rag_settings(user_id=user["id"])
 
 
 @router.put("/rag/settings", response_model=RagSettingsPayload)
-def update_rag_settings(body: RagSettingsPayload) -> dict[str, Any]:
-    return db.save_rag_settings(body.model_dump())
+def update_rag_settings(
+    body: RagSettingsPayload,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    return db.save_rag_settings(body.model_dump(), user_id=user["id"])
 
 
 @router.get("/rag/sessions", response_model=list[RagSessionOut])
-def list_rag_sessions() -> list[dict[str, Any]]:
-    return db.list_rag_sessions()
+def list_rag_sessions(user: dict[str, Any] = Depends(require_current_user)) -> list[dict[str, Any]]:
+    return db.list_rag_sessions(owner_id=user["id"])
 
 
 @router.post("/rag/sessions", response_model=RagSessionOut)
-def create_rag_session(body: RagSessionCreate) -> dict[str, Any]:
+def create_rag_session(
+    body: RagSessionCreate,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
     sid = str(uuid.uuid4())
     return db.create_rag_session(
         session_id=sid,
         title=body.title or "新对话",
         scope_mode=body.scope_mode,
         document_ids=body.document_ids,
+        owner_id=user["id"],
     )
 
 
 @router.patch("/rag/sessions/{session_id}", response_model=RagSessionOut)
-def rename_rag_session(session_id: str, body: RagSessionUpdate) -> dict[str, Any]:
-    updated = db.rename_rag_session(session_id, body.title)
+def rename_rag_session(
+    session_id: str,
+    body: RagSessionUpdate,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    updated = db.rename_rag_session(session_id, body.title, owner_id=user["id"])
     if not updated:
         raise HTTPException(status_code=404, detail="对话不存在")
     return updated
 
 
 @router.delete("/rag/sessions/{session_id}")
-def delete_rag_session(session_id: str) -> dict[str, bool]:
-    att_root = settings.upload_dir / "_rag_attachments"
-    deleted = db.delete_rag_session(session_id)
+def delete_rag_session(session_id: str, user: dict[str, Any] = Depends(require_current_user)) -> dict[str, bool]:
+    deleted = db.delete_rag_session(session_id, owner_id=user["id"])
     if not deleted:
         raise HTTPException(status_code=404, detail="对话不存在")
     return {"deleted": True}
 
 
 @router.post("/rag/attachments")
-async def upload_rag_attachments(files: list[UploadFile] = File(...)) -> list[dict[str, Any]]:
+async def upload_rag_attachments(
+    files: list[UploadFile] = File(...),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> list[dict[str, Any]]:
     if not files:
         raise HTTPException(status_code=400, detail="请选择要上传的图片或文档")
-    att_root = settings.upload_dir / "_rag_attachments"
+    att_root = (settings.upload_dir / "_rag_attachments").resolve()
     att_root.mkdir(parents=True, exist_ok=True)
     max_bytes = min(40, settings.max_upload_mb) * 1024 * 1024
     results: list[dict[str, Any]] = []
     for f in files[:8]:
         orig_name = Path(f.filename or "attachment").name
         att_id = str(uuid.uuid4())
-        att_dir = att_root / att_id
+        att_dir = (att_root / att_id).resolve()
         att_dir.mkdir(parents=True, exist_ok=True)
-        dest = att_dir / orig_name
+        dest = (att_dir / orig_name).resolve()
+        if not dest.is_relative_to(att_dir):
+            raise HTTPException(status_code=400, detail="非法文件名")
         total = 0
         with dest.open("wb") as out:
             while True:
@@ -173,35 +189,49 @@ async def upload_rag_attachments(files: list[UploadFile] = File(...)) -> list[di
                     shutil.rmtree(att_dir, ignore_errors=True)
                     raise HTTPException(status_code=413, detail=f"附件过大: {orig_name}")
                 out.write(chunk)
+        db.register_rag_attachment(att_id, user["id"], orig_name, str(dest))
         meta = ai_service.process_rag_attachment(att_id, orig_name, dest, f.content_type or "")
         results.append(meta)
     return results
 
 
 @router.get("/rag/attachments/{att_id}/file")
-def get_rag_attachment_file(att_id: str) -> FileResponse:
-    att_dir = settings.upload_dir / "_rag_attachments" / att_id
-    if not att_dir.exists() or not att_dir.is_dir():
-        raise HTTPException(status_code=404, detail="附件不存在")
-    candidates = [p for p in att_dir.iterdir() if p.is_file()]
-    if not candidates:
+def get_rag_attachment_file(
+    att_id: str,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> FileResponse:
+    rec = db.get_rag_attachment(att_id, owner_id=user["id"])
+    if not rec:
+        raise HTTPException(status_code=404, detail="附件不存在或无权访问")
+    att_root = (settings.upload_dir / "_rag_attachments").resolve()
+    path = Path(rec["file_path"]).resolve()
+    if not path.is_relative_to(att_root) or not path.exists():
         raise HTTPException(status_code=404, detail="附件文件缺失")
-    return FileResponse(str(candidates[0]))
+    return FileResponse(str(path))
 
 
 @router.get("/rag/history", response_model=list[GlobalRagMessageOut])
-def get_rag_history(session_id: str | None = Query(default=None)) -> list[dict[str, Any]]:
-    return db.list_rag_messages(session_id=session_id or None)
+def get_rag_history(
+    session_id: str | None = Query(default=None),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> list[dict[str, Any]]:
+    return db.list_rag_messages(session_id=session_id or None, owner_id=user["id"])
 
 
 @router.delete("/rag/history")
-def clear_rag_history(session_id: str | None = Query(default=None)) -> dict[str, bool]:
-    db.clear_rag_messages(session_id=session_id or None)
+def clear_rag_history(
+    session_id: str | None = Query(default=None),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, bool]:
+    db.clear_rag_messages(session_id=session_id or None, owner_id=user["id"])
     return {"cleared": True}
 
 
 @router.post("/rag/chat/stream")
-def stream_rag_chat(body: GlobalRagRequest) -> StreamingResponse:
+def stream_rag_chat(
+    body: GlobalRagRequest,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> StreamingResponse:
     if not body.question.strip() and not body.attachments:
         raise HTTPException(status_code=400, detail="请输入提问内容或上传图片/文档附件")
     overrides = body.rag_settings.model_dump() if body.rag_settings is not None else None
@@ -213,6 +243,7 @@ def stream_rag_chat(body: GlobalRagRequest) -> StreamingResponse:
             document_ids=body.document_ids,
             attachments=body.attachments,
             rag_overrides=overrides,
+            owner_id=user["id"],
         ),
         media_type="text/event-stream",
         headers={

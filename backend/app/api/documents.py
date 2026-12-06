@@ -6,9 +6,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
+from app.core.auth import require_current_user
 from app.core.config import settings
 from app.core.database import db, utc_now
 from app.models.schemas import (
@@ -59,7 +60,9 @@ async def upload_documents(
     country: str = Form(""),
     batch_name: str = Form(""),
     skip_unsupported: bool = Form(True),
+    user: dict[str, Any] = Depends(require_current_user),
 ) -> dict[str, Any]:
+    owner_id = user["id"]
     if not files:
         raise HTTPException(status_code=400, detail="请至少选择一个文档文件")
 
@@ -114,7 +117,7 @@ async def upload_documents(
             continue
         seen_hashes_in_req.add(file_sha256)
 
-        existing = db.find_existing_document(file_sha256, orig_name, size)
+        existing = db.find_existing_document(file_sha256, orig_name, size, owner_id=owner_id)
         if existing:
             tmp_path.unlink(missing_ok=True)
             if not existing.get("file_sha256"):
@@ -175,7 +178,7 @@ async def upload_documents(
         }
 
     effective_batch_name = batch_name.strip() or f"{effective_category} · {len(staged_docs)} 份文档"
-    db.create_batch(batch_id, effective_batch_name, preprocess_mode, len(staged_docs))
+    db.create_batch(batch_id, effective_batch_name, preprocess_mode, len(staged_docs), owner_id=owner_id)
 
     for item in staged_docs:
         doc = db.create_document(
@@ -190,13 +193,14 @@ async def upload_documents(
             preprocess_mode=preprocess_mode,
             country=country.strip(),
             notes=item["notes"],
+            owner_id=owner_id,
         )
         created_docs.append(doc)
 
     for doc in created_docs:
         task_manager.submit_document(doc["id"])
 
-    batch = db.get_batch(batch_id)
+    batch = db.get_batch(batch_id, owner_id=owner_id)
     assert batch is not None
     batch["documents"] = created_docs + reused_docs
     batch["created_docs"] = len(created_docs)
@@ -206,18 +210,18 @@ async def upload_documents(
 
 
 @router.post("/tasks/pause-all")
-def pause_all_tasks() -> dict[str, int]:
-    return task_manager.pause_all_tasks()
+def pause_all_tasks(user: dict[str, Any] = Depends(require_current_user)) -> dict[str, int]:
+    return task_manager.pause_all_tasks(owner_id=user["id"])
 
 
 @router.post("/tasks/resume-all")
-def resume_all_tasks() -> dict[str, int]:
-    return task_manager.resume_all_tasks()
+def resume_all_tasks(user: dict[str, Any] = Depends(require_current_user)) -> dict[str, int]:
+    return task_manager.resume_all_tasks(owner_id=user["id"])
 
 
 @router.post("/deduplicate")
-def deduplicate_documents() -> dict[str, int]:
-    return db.deduplicate_queued_documents()
+def deduplicate_documents(user: dict[str, Any] = Depends(require_current_user)) -> dict[str, int]:
+    return db.deduplicate_queued_documents(owner_id=user["id"])
 
 
 @router.get("", response_model=list[DocumentSummary])
@@ -230,6 +234,7 @@ def list_documents(
     query: str | None = Query(None),
     date_from: str | None = Query(None),
     date_to: str | None = Query(None),
+    user: dict[str, Any] = Depends(require_current_user),
 ) -> list[dict[str, Any]]:
     return db.list_documents(
         batch_id=batch_id,
@@ -240,6 +245,7 @@ def list_documents(
         query=query,
         date_from=date_from,
         date_to=date_to,
+        owner_id=user["id"],
     )
 
 
@@ -250,6 +256,7 @@ def search_library(
     country: str | None = Query(None),
     date_from: str | None = Query(None),
     date_to: str | None = Query(None),
+    user: dict[str, Any] = Depends(require_current_user),
 ) -> list[dict[str, Any]]:
     return db.search_library(
         query=q,
@@ -257,13 +264,17 @@ def search_library(
         country=country,
         date_from=date_from,
         date_to=date_to,
+        owner_id=user["id"],
     )
 
 
 @router.get("/events")
-async def stream_all_events(batch_id: str | None = Query(None)) -> StreamingResponse:
+async def stream_all_events(
+    batch_id: str | None = Query(None),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> StreamingResponse:
     return StreamingResponse(
-        task_manager.events.stream(batch_id=batch_id),
+        task_manager.events.stream(batch_id=batch_id, owner_id=user["id"]),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -274,8 +285,8 @@ async def stream_all_events(batch_id: str | None = Query(None)) -> StreamingResp
 
 
 @router.get("/{doc_id}", response_model=DocumentDetail)
-def get_document_detail(doc_id: str) -> dict[str, Any]:
-    doc = db.get_document(doc_id)
+def get_document_detail(doc_id: str, user: dict[str, Any] = Depends(require_current_user)) -> dict[str, Any]:
+    doc = db.get_document(doc_id, owner_id=user["id"])
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     pages = db.get_document_pages_with_blocks(doc_id)
@@ -291,8 +302,12 @@ def get_document_detail(doc_id: str) -> dict[str, Any]:
 
 
 @router.get("/{doc_id}/search", response_model=list[DocumentSearchHit])
-def search_single_document(doc_id: str, q: str = Query(..., min_length=1)) -> list[dict[str, Any]]:
-    doc = db.get_document(doc_id)
+def search_single_document(
+    doc_id: str,
+    q: str = Query(..., min_length=1),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> list[dict[str, Any]]:
+    doc = db.get_document(doc_id, owner_id=user["id"])
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     return db.search_document(doc_id, q)
@@ -303,24 +318,27 @@ def get_page_image(
     doc_id: str,
     page_index: int,
     kind: str = Query("original", pattern="^(original|preprocessed)$"),
+    user: dict[str, Any] = Depends(require_current_user),
 ) -> FileResponse:
+    if not db.get_document(doc_id, owner_id=user["id"]):
+        raise HTTPException(status_code=404, detail="文档不存在")
     page = db.get_page(doc_id, page_index)
     if not page:
         raise HTTPException(status_code=404, detail="页面不存在")
     path_str = page["original_image_path"] if kind == "original" else page["preprocessed_image_path"]
-    path = Path(path_str)
-    if not path.exists():
+    path = Path(path_str).resolve()
+    if not path.is_relative_to(settings.work_dir.resolve()) or not path.exists():
         raise HTTPException(status_code=404, detail="页面图像文件缺失")
     return FileResponse(str(path), media_type="image/png")
 
 
 @router.get("/{doc_id}/thumbnail")
-def get_document_thumbnail(doc_id: str) -> FileResponse:
-    src_str = db.get_document_thumbnail_source(doc_id)
+def get_document_thumbnail(doc_id: str, user: dict[str, Any] = Depends(require_current_user)) -> FileResponse:
+    src_str = db.get_document_thumbnail_source(doc_id, owner_id=user["id"])
     if not src_str:
         raise HTTPException(status_code=404, detail="暂无缩略图")
-    src = Path(src_str)
-    if not src.exists():
+    src = Path(src_str).resolve()
+    if not (src.is_relative_to(settings.work_dir.resolve()) or src.is_relative_to(settings.upload_dir.resolve())) or not src.exists():
         raise HTTPException(status_code=404, detail="缩略图源文件缺失")
 
     thumb_dir = settings.work_dir / doc_id
@@ -341,19 +359,30 @@ def get_document_thumbnail(doc_id: str) -> FileResponse:
 
 
 @router.get("/{doc_id}/blocks/{block_id}/image")
-def get_block_image(doc_id: str, block_id: str) -> FileResponse:
+def get_block_image(
+    doc_id: str,
+    block_id: str,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> FileResponse:
+    if not db.get_document(doc_id, owner_id=user["id"]):
+        raise HTTPException(status_code=404, detail="文档不存在")
     blk = db.get_block(doc_id, block_id)
     if not blk or not blk.get("image_path"):
         raise HTTPException(status_code=404, detail="图像区域不存在")
-    path = Path(blk["image_path"])
-    if not path.exists():
+    path = Path(blk["image_path"]).resolve()
+    if not path.is_relative_to(settings.work_dir.resolve()) or not path.exists():
         raise HTTPException(status_code=404, detail="图像文件缺失")
     return FileResponse(str(path), media_type="image/png")
 
 
 @router.patch("/{doc_id}/blocks/{block_id}", response_model=BlockOut)
-def update_block(doc_id: str, block_id: str, body: UpdateBlockRequest) -> dict[str, Any]:
-    doc = db.get_document(doc_id)
+def update_block(
+    doc_id: str,
+    block_id: str,
+    body: UpdateBlockRequest,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    doc = db.get_document(doc_id, owner_id=user["id"])
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     updated = db.update_block_content(
@@ -369,7 +398,13 @@ def update_block(doc_id: str, block_id: str, body: UpdateBlockRequest) -> dict[s
 
 
 @router.patch("/{doc_id}/meta", response_model=DocumentSummary)
-def update_document_meta(doc_id: str, body: UpdateDocumentMetaRequest) -> dict[str, Any]:
+def update_document_meta(
+    doc_id: str,
+    body: UpdateDocumentMetaRequest,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    if not db.get_document(doc_id, owner_id=user["id"]):
+        raise HTTPException(status_code=404, detail="文档不存在")
     updates: dict[str, Any] = {}
     if body.filename is not None and body.filename.strip():
         updates["filename"] = _safe_filename(body.filename)
@@ -388,7 +423,9 @@ def update_document_meta(doc_id: str, body: UpdateDocumentMetaRequest) -> dict[s
 
 
 @router.post("/{doc_id}/pause", response_model=DocumentSummary)
-def pause_document_endpoint(doc_id: str) -> dict[str, Any]:
+def pause_document_endpoint(doc_id: str, user: dict[str, Any] = Depends(require_current_user)) -> dict[str, Any]:
+    if not db.get_document(doc_id, owner_id=user["id"]):
+        raise HTTPException(status_code=404, detail="文档不存在")
     doc = task_manager.pause_document(doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
@@ -396,7 +433,13 @@ def pause_document_endpoint(doc_id: str) -> dict[str, Any]:
 
 
 @router.post("/{doc_id}/resume", response_model=DocumentSummary)
-def resume_document_endpoint(doc_id: str, force_reocr: bool = Query(False)) -> dict[str, Any]:
+def resume_document_endpoint(
+    doc_id: str,
+    force_reocr: bool = Query(False),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    if not db.get_document(doc_id, owner_id=user["id"]):
+        raise HTTPException(status_code=404, detail="文档不存在")
     doc = task_manager.resume_document(doc_id, force_reocr=force_reocr)
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
@@ -408,8 +451,9 @@ def reprocess_document(
     doc_id: str,
     preprocess_mode: str | None = Query(None),
     force: bool = Query(True),
+    user: dict[str, Any] = Depends(require_current_user),
 ) -> dict[str, Any]:
-    doc = db.get_document(doc_id)
+    doc = db.get_document(doc_id, owner_id=user["id"])
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     updates: dict[str, Any] = {
@@ -440,8 +484,9 @@ def translate_document_endpoint(
     doc_id: str,
     force: bool = Query(False),
     async_mode: bool = Query(False),
+    user: dict[str, Any] = Depends(require_current_user),
 ) -> dict[str, Any]:
-    doc = db.get_document(doc_id)
+    doc = db.get_document(doc_id, owner_id=user["id"])
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     try:
@@ -467,16 +512,24 @@ def translate_document_endpoint(
 
 
 @router.get("/{doc_id}/summaries", response_model=list[SummaryOut])
-def get_summaries(doc_id: str, scope: str | None = Query(None)) -> list[dict[str, Any]]:
-    doc = db.get_document(doc_id)
+def get_summaries(
+    doc_id: str,
+    scope: str | None = Query(None),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> list[dict[str, Any]]:
+    doc = db.get_document(doc_id, owner_id=user["id"])
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     return db.list_summaries(doc_id, scope)
 
 
 @router.post("/{doc_id}/summaries", response_model=list[SummaryOut])
-def create_summaries(doc_id: str, body: SummaryRequest) -> list[dict[str, Any]]:
-    doc = db.get_document(doc_id)
+def create_summaries(
+    doc_id: str,
+    body: SummaryRequest,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> list[dict[str, Any]]:
+    doc = db.get_document(doc_id, owner_id=user["id"])
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     try:
@@ -486,16 +539,20 @@ def create_summaries(doc_id: str, body: SummaryRequest) -> list[dict[str, Any]]:
 
 
 @router.get("/{doc_id}/chat", response_model=list[ChatMessageOut])
-def get_chat_history(doc_id: str) -> list[dict[str, Any]]:
-    doc = db.get_document(doc_id)
+def get_chat_history(doc_id: str, user: dict[str, Any] = Depends(require_current_user)) -> list[dict[str, Any]]:
+    doc = db.get_document(doc_id, owner_id=user["id"])
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     return db.list_chat_messages(doc_id)
 
 
 @router.post("/{doc_id}/chat", response_model=ChatMessageOut)
-def send_chat_message(doc_id: str, body: ChatRequest) -> dict[str, Any]:
-    doc = db.get_document(doc_id)
+def send_chat_message(
+    doc_id: str,
+    body: ChatRequest,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    doc = db.get_document(doc_id, owner_id=user["id"])
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     try:
@@ -507,8 +564,12 @@ def send_chat_message(doc_id: str, body: ChatRequest) -> dict[str, Any]:
 
 
 @router.post("/{doc_id}/chat/stream")
-def stream_chat_message(doc_id: str, body: ChatRequest) -> StreamingResponse:
-    doc = db.get_document(doc_id)
+def stream_chat_message(
+    doc_id: str,
+    body: ChatRequest,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> StreamingResponse:
+    doc = db.get_document(doc_id, owner_id=user["id"])
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     if not body.question.strip():
@@ -525,14 +586,16 @@ def stream_chat_message(doc_id: str, body: ChatRequest) -> StreamingResponse:
 
 
 @router.delete("/{doc_id}/chat")
-def clear_chat(doc_id: str) -> dict[str, str]:
+def clear_chat(doc_id: str, user: dict[str, Any] = Depends(require_current_user)) -> dict[str, str]:
+    if not db.get_document(doc_id, owner_id=user["id"]):
+        raise HTTPException(status_code=404, detail="文档不存在")
     db.clear_chat_messages(doc_id)
     return {"cleared": doc_id}
 
 
 @router.delete("/{doc_id}")
-def delete_document(doc_id: str) -> dict[str, str]:
-    doc = db.delete_document(doc_id)
+def delete_document(doc_id: str, user: dict[str, Any] = Depends(require_current_user)) -> dict[str, str]:
+    doc = db.delete_document(doc_id, owner_id=user["id"])
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
     shutil.rmtree(settings.upload_dir / doc_id, ignore_errors=True)

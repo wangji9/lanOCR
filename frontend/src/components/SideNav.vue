@@ -13,7 +13,12 @@
           <span class="nav-count">{{ store.documents.length }}</span>
         </button>
 
-        <button class="btn btn-block nav-btn" :class="{ on: store.view === 'settings' }" @click="store.openSettings()">
+        <button
+          v-if="store.isAdmin"
+          class="btn btn-block nav-btn"
+          :class="{ on: store.view === 'settings' }"
+          @click="store.openSettings()"
+        >
           <Icon name="sliders" :size="18" />
           <span class="nav-lbl">模型与显存设置</span>
         </button>

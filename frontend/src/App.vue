@@ -1,6 +1,6 @@
 <template>
   <main v-if="!store.authReady" class="boot-wait">正在验证访问权限...</main>
-  <LoginGate v-else-if="store.authRequired && !store.authenticated" />
+  <LoginGate v-else-if="!store.authenticated" />
   <div v-else class="shell">
     <AppHeader />
 
@@ -15,7 +15,7 @@
       <SideNav />
       <HomeUploadView v-if="store.view === 'home'" />
       <LibraryView v-else-if="store.view === 'library'" />
-      <SystemSettingsView v-else-if="store.view === 'settings'" />
+      <SystemSettingsView v-else-if="store.view === 'settings' && store.isAdmin" />
       <WorkspaceView v-else />
     </div>
 

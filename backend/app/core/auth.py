@@ -7,17 +7,18 @@ import json
 import secrets
 import threading
 import time
+from typing import Any
 
-from fastapi import Request
+from fastapi import Depends, HTTPException, Request
 
-from app.core.config import settings
-from app.core.database import db
+from app.core.database import db, hash_password, verify_password_hash
 
 SESSION_COOKIE_NAME = "lanocr_session"
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 
 _rate_lock = threading.Lock()
 _login_failures: dict[str, list[float]] = {}
+_register_attempts: dict[str, list[float]] = {}
 
 
 def _get_signing_secret() -> bytes:
@@ -28,62 +29,53 @@ def _get_signing_secret() -> bytes:
     return sec.encode("utf-8")
 
 
-def hash_password(password: str, salt: str | None = None) -> str:
-    salt_val = salt or secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_val.encode("utf-8"), 120_000)
-    return f"pbkdf2_sha256${salt_val}${base64.urlsafe_b64encode(dk).decode('ascii')}"
-
-
-def verify_password_hash(password: str, stored: str) -> bool:
-    parts = (stored or "").split("$", 2)
-    if len(parts) != 3 or parts[0] != "pbkdf2_sha256":
-        return False
-    _, salt_val, expected = parts
-    computed = hash_password(password, salt=salt_val).split("$", 2)[2]
-    return hmac.compare_digest(computed, expected)
-
-
 def is_auth_required() -> bool:
-    if db.get_setting("auth_password_hash", ""):
-        return True
-    return bool((settings.access_password or "").strip())
+    return True
 
 
-def verify_access_password(candidate: str) -> bool:
-    if not candidate:
-        return False
-    stored_hash = db.get_setting("auth_password_hash", "")
-    if stored_hash:
-        return verify_password_hash(candidate, stored_hash)
-    env_pw = (settings.access_password or "").strip()
-    if not env_pw:
-        return True
-    return hmac.compare_digest(candidate, env_pw)
+def _pw_version_tag(user: dict[str, Any]) -> str:
+    pw_h = str(user.get("password_hash") or "")
+    return hashlib.sha256(pw_h.encode("utf-8")).hexdigest()[:12]
 
 
-def set_access_password(new_password: str) -> None:
-    db.set_setting("auth_password_hash", hash_password(new_password))
-
-
-def create_session_token() -> str:
-    payload = json.dumps({"exp": int(time.time()) + SESSION_TTL_SECONDS, "n": secrets.token_hex(8)}, separators=(",", ":"))
+def create_session_token(user: dict[str, Any]) -> str:
+    payload = json.dumps(
+        {
+            "uid": user["id"],
+            "role": user.get("role", "user"),
+            "ver": _pw_version_tag(user),
+            "exp": int(time.time()) + SESSION_TTL_SECONDS,
+            "n": secrets.token_hex(8),
+        },
+        separators=(",", ":"),
+    )
     b64 = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii")
     sig = hmac.new(_get_signing_secret(), b64.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{b64}.{sig}"
 
 
-def verify_session_token(token: str | None) -> bool:
+def verify_session_token(token: str | None) -> dict[str, Any] | None:
     if not token or "." not in token:
-        return False
+        return None
     b64, sig = token.rsplit(".", 1)
     expected = hmac.new(_get_signing_secret(), b64.encode("ascii"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(sig, expected):
-        return False
+        return None
     try:
         data = json.loads(base64.urlsafe_b64decode(b64.encode("ascii")).decode("utf-8"))
-        return int(data.get("exp", 0)) > int(time.time())
+        if int(data.get("exp", 0)) <= int(time.time()):
+            return None
+        uid = str(data.get("uid") or "")
+        if not uid:
+            return None
+        user = db.get_user_by_id(uid)
+        if not user or not bool(user.get("is_active", 1)):
+            return None
+        if not hmac.compare_digest(str(data.get("ver") or ""), _pw_version_tag(user)):
+            return None
+        return user
     except Exception:
-        return False
+        return None
 
 
 def extract_request_token(request: Request) -> str:
@@ -96,10 +88,46 @@ def extract_request_token(request: Request) -> str:
     return request.headers.get("X-Access-Token", "").strip()
 
 
+def get_request_user(request: Request) -> dict[str, Any] | None:
+    cached = getattr(request.state, "current_user", None)
+    if isinstance(cached, dict) and cached.get("id"):
+        return cached
+    user = verify_session_token(extract_request_token(request))
+    if user is not None:
+        request.state.current_user = user
+    return user
+
+
 def is_request_authenticated(request: Request) -> bool:
-    if not is_auth_required():
+    return get_request_user(request) is not None
+
+
+def require_current_user(request: Request) -> dict[str, Any]:
+    user = get_request_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="访问未授权，请先登录或注册账号")
+    return user
+
+
+def require_admin_user(user: dict[str, Any] = Depends(require_current_user)) -> dict[str, Any]:
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅系统管理员有权限访问或修改系统模型与显存设置")
+    return user
+
+
+def is_https_request(request: Request) -> bool:
+    proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    if proto == "https":
         return True
-    return verify_session_token(extract_request_token(request))
+    return request.url.scheme == "https"
+
+
+def get_client_ip(request: Request) -> str:
+    return (
+        request.headers.get("CF-Connecting-IP")
+        or request.headers.get("X-Real-IP")
+        or (request.client.host if request.client else "unknown")
+    )
 
 
 def check_rate_limit(client_ip: str) -> bool:
@@ -121,3 +149,41 @@ def record_login_failure(client_ip: str) -> None:
 def clear_login_failures(client_ip: str) -> None:
     with _rate_lock:
         _login_failures.pop(client_ip, None)
+
+
+def check_register_rate_limit(client_ip: str) -> bool:
+    now = time.monotonic()
+    with _rate_lock:
+        hist = [ts for ts in _register_attempts.get(client_ip, []) if now - ts < 600.0]
+        _register_attempts[client_ip] = hist
+        return len(hist) < 8
+
+
+def record_register_attempt(client_ip: str) -> None:
+    now = time.monotonic()
+    with _rate_lock:
+        hist = [ts for ts in _register_attempts.get(client_ip, []) if now - ts < 600.0]
+        hist.append(now)
+        _register_attempts[client_ip] = hist
+
+
+__all__ = [
+    "SESSION_COOKIE_NAME",
+    "SESSION_TTL_SECONDS",
+    "hash_password",
+    "verify_password_hash",
+    "is_auth_required",
+    "create_session_token",
+    "verify_session_token",
+    "get_request_user",
+    "is_request_authenticated",
+    "require_current_user",
+    "require_admin_user",
+    "is_https_request",
+    "get_client_ip",
+    "check_rate_limit",
+    "record_login_failure",
+    "clear_login_failures",
+    "check_register_rate_limit",
+    "record_register_attempt",
+]

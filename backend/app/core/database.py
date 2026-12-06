@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
+import secrets
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -13,6 +17,21 @@ from app.core.config import settings
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def hash_password(password: str, salt: str | None = None) -> str:
+    salt_val = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_val.encode("utf-8"), 120_000)
+    return f"pbkdf2_sha256${salt_val}${base64.urlsafe_b64encode(dk).decode('ascii')}"
+
+
+def verify_password_hash(password: str, stored: str) -> bool:
+    parts = (stored or "").split("$", 2)
+    if len(parts) != 3 or parts[0] != "pbkdf2_sha256":
+        return False
+    _, salt_val, expected = parts
+    computed = hash_password(password, salt=salt_val).split("$", 2)[2]
+    return hmac.compare_digest(computed, expected)
 
 
 class Database:
@@ -44,8 +63,28 @@ class Database:
         with self.connect() as conn:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'user',
+                    display_name TEXT NOT NULL DEFAULT '',
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS rag_attachments (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS batches (
                     id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL DEFAULT '',
                     name TEXT NOT NULL,
                     preprocess_mode TEXT NOT NULL DEFAULT 'auto',
                     status TEXT NOT NULL DEFAULT 'queued',
@@ -60,6 +99,7 @@ class Database:
                 CREATE TABLE IF NOT EXISTS documents (
                     id TEXT PRIMARY KEY,
                     batch_id TEXT NOT NULL,
+                    owner_id TEXT NOT NULL DEFAULT '',
                     filename TEXT NOT NULL,
                     file_ext TEXT NOT NULL,
                     file_size INTEGER NOT NULL,
@@ -176,6 +216,7 @@ class Database:
 
                 CREATE TABLE IF NOT EXISTS rag_sessions (
                     id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL DEFAULT '',
                     title TEXT NOT NULL DEFAULT '新对话',
                     scope_mode TEXT NOT NULL DEFAULT 'all',
                     doc_ids_json TEXT NOT NULL DEFAULT '[]',
@@ -186,6 +227,7 @@ class Database:
                 CREATE TABLE IF NOT EXISTS rag_messages (
                     id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL DEFAULT '',
+                    owner_id TEXT NOT NULL DEFAULT '',
                     role TEXT NOT NULL,
                     content TEXT NOT NULL,
                     scope_mode TEXT NOT NULL DEFAULT 'all',
@@ -211,21 +253,58 @@ class Database:
             self._ensure_column(conn, "rag_messages", "rag_trace_json", "TEXT NOT NULL DEFAULT '{}'")
             self._ensure_column(conn, "rag_messages", "session_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "rag_messages", "attachments_json", "TEXT NOT NULL DEFAULT '[]'")
+            self._ensure_column(conn, "batches", "owner_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "documents", "owner_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "rag_sessions", "owner_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "rag_messages", "owner_id", "TEXT NOT NULL DEFAULT ''")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_rag_msg_session ON rag_messages(session_id, created_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_batches_owner ON batches(owner_id, created_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_docs_owner ON documents(owner_id, created_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_rag_sess_owner ON rag_sessions(owner_id, updated_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_rag_msg_owner ON rag_messages(owner_id, created_at)")
+
+            # Seed default owner (`yinyuanyuan`) and administrator (`admin`) accounts safely
+            now = utc_now()
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO users (id, username, password_hash, role, display_name, is_active, created_at, updated_at)
+                VALUES ('user-yinyuanyuan', 'yinyuanyuan', ?, 'user', 'yinyuanyuan', 1, ?, ?)
+                """,
+                (hash_password("xyy@9999"), now, now),
+            )
+            existing_admin_pw_row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = 'auth_password_hash'"
+            ).fetchone()
+            admin_pw_hash = (
+                str(existing_admin_pw_row["value"])
+                if (existing_admin_pw_row and str(existing_admin_pw_row["value"]).startswith("pbkdf2_sha256$"))
+                else hash_password((settings.access_password or "").strip() or "lanocr@2026")
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO users (id, username, password_hash, role, display_name, is_active, created_at, updated_at)
+                VALUES ('user-admin', 'admin', ?, 'admin', '系统管理员', 1, ?, ?)
+                """,
+                (admin_pw_hash, now, now),
+            )
+
             # Attach legacy flat rag_messages to a default historical session once
             orphan_cnt = conn.execute(
                 "SELECT COUNT(*) AS c FROM rag_messages WHERE session_id = ''"
             ).fetchone()["c"]
             if orphan_cnt > 0:
-                now = utc_now()
                 conn.execute(
                     """
-                    INSERT OR IGNORE INTO rag_sessions (id, title, scope_mode, doc_ids_json, created_at, updated_at)
-                    VALUES ('legacy-default', '历史对话记录', 'all', '[]', ?, ?)
+                    INSERT OR IGNORE INTO rag_sessions (id, owner_id, title, scope_mode, doc_ids_json, created_at, updated_at)
+                    VALUES ('legacy-default', 'user-yinyuanyuan', '历史对话记录', 'all', '[]', ?, ?)
                     """,
                     (now, now),
                 )
                 conn.execute("UPDATE rag_messages SET session_id = 'legacy-default' WHERE session_id = ''")
+
+            # Migrate all pre-tenant existing library & chat data to yinyuanyuan's personal library
+            for tbl in ("batches", "documents", "rag_sessions", "rag_messages"):
+                conn.execute(f"UPDATE {tbl} SET owner_id = 'user-yinyuanyuan' WHERE COALESCE(owner_id, '') = ''")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_docs_sha ON documents(file_sha256)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_docs_name_size ON documents(filename, file_size)")
             # Backfill translated_pages for pre-migration completed translations
@@ -243,29 +322,149 @@ class Database:
         if col not in existing:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
 
+    # --- User Account & Ownership helpers ---
+    @staticmethod
+    def _public_user(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        d = dict(row)
+        d.pop("password_hash", None)
+        d["is_active"] = bool(d.get("is_active", 1))
+        return d
+
+    def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return dict(row) if row else None
+
+    def get_user_by_username(self, username: str) -> dict[str, Any] | None:
+        uname = (username or "").strip().lower()
+        if not uname:
+            return None
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE LOWER(username) = ?", (uname,)).fetchone()
+            return dict(row) if row else None
+
+    def create_user(
+        self,
+        user_id: str,
+        username: str,
+        password: str,
+        role: str = "user",
+        display_name: str = "",
+    ) -> dict[str, Any]:
+        clean_uname = (username or "").strip().lower()
+        now = utc_now()
+        pw_hash = hash_password(password)
+        disp = (display_name or clean_uname).strip()[:40]
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO users (id, username, password_hash, role, display_name, is_active, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (user_id, clean_uname, pw_hash, role if role in ("admin", "user") else "user", disp, now, now),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            assert row is not None
+            return self._public_user(row)
+
+    def verify_user_credentials(self, username: str, password: str) -> dict[str, Any] | None:
+        u = self.get_user_by_username(username)
+        if not u or not bool(u.get("is_active", 1)):
+            return None
+        if not verify_password_hash(password, str(u.get("password_hash", ""))):
+            return None
+        return u
+
+    def update_user_password(self, user_id: str, new_password: str) -> bool:
+        now = utc_now()
+        pw_hash = hash_password(new_password)
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                (pw_hash, now, user_id),
+            )
+        return cur.rowcount > 0
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT u.*, COUNT(d.id) AS doc_count
+                FROM users u
+                LEFT JOIN documents d ON d.owner_id = u.id
+                GROUP BY u.id
+                ORDER BY CASE WHEN u.role = 'admin' THEN 0 ELSE 1 END, u.created_at ASC
+                """
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            pub = self._public_user(r)
+            pub["doc_count"] = int(r["doc_count"] or 0)
+            out.append(pub)
+        return out
+
+    def set_user_active(self, user_id: str, is_active: bool) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?",
+                (1 if is_active else 0, utc_now(), user_id),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._public_user(row) if row else None
+
+    def register_rag_attachment(self, att_id: str, owner_id: str, filename: str, file_path: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO rag_attachments (id, owner_id, filename, file_path, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (att_id, owner_id, filename, file_path, utc_now()),
+            )
+
+    def get_rag_attachment(self, att_id: str, owner_id: str | None = None) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            if owner_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM rag_attachments WHERE id = ? AND owner_id = ?", (att_id, owner_id)
+                ).fetchone()
+            else:
+                row = conn.execute("SELECT * FROM rag_attachments WHERE id = ?", (att_id,)).fetchone()
+            return dict(row) if row else None
+
     # --- Batch helpers ---
-    def create_batch(self, batch_id: str, name: str, preprocess_mode: str, total_docs: int) -> dict[str, Any]:
+    def create_batch(
+        self, batch_id: str, name: str, preprocess_mode: str, total_docs: int, owner_id: str = ""
+    ) -> dict[str, Any]:
         now = utc_now()
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO batches (id, name, preprocess_mode, status, total_docs, created_at, updated_at)
-                VALUES (?, ?, ?, 'queued', ?, ?, ?)
+                INSERT INTO batches (id, owner_id, name, preprocess_mode, status, total_docs, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)
                 """,
-                (batch_id, name, preprocess_mode, total_docs, now, now),
+                (batch_id, owner_id, name, preprocess_mode, total_docs, now, now),
             )
         return self.get_batch(batch_id)  # type: ignore[return-value]
 
-    def get_batch(self, batch_id: str) -> dict[str, Any] | None:
+    def get_batch(self, batch_id: str, owner_id: str | None = None) -> dict[str, Any] | None:
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
+            if owner_id is not None:
+                row = conn.execute("SELECT * FROM batches WHERE id = ? AND owner_id = ?", (batch_id, owner_id)).fetchone()
+            else:
+                row = conn.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
             return dict(row) if row else None
 
-    def list_batches(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_batches(self, limit: int = 50, owner_id: str | None = None) -> list[dict[str, Any]]:
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM batches ORDER BY created_at DESC LIMIT ?", (limit,)
-            ).fetchall()
+            if owner_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM batches WHERE owner_id = ? ORDER BY created_at DESC LIMIT ?", (owner_id, limit)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM batches ORDER BY created_at DESC LIMIT ?", (limit,)
+                ).fetchall()
             return [dict(r) for r in rows]
 
     def recompute_batch(self, batch_id: str) -> dict[str, Any] | None:
@@ -310,19 +509,21 @@ class Database:
         country: str = "",
         notes: str = "",
         file_sha256: str = "",
+        owner_id: str = "",
     ) -> dict[str, Any]:
         now = utc_now()
         with self.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO documents (
-                    id, batch_id, filename, file_ext, file_size, file_sha256, source_path,
+                    id, batch_id, owner_id, filename, file_ext, file_size, file_sha256, source_path,
                     category, country, notes, preprocess_mode, status, stage, progress, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '排队中', 0.0, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '排队中', 0.0, ?, ?)
                 """,
                 (
                     doc_id,
                     batch_id,
+                    owner_id,
                     filename,
                     file_ext,
                     file_size,
@@ -343,19 +544,22 @@ class Database:
         file_sha256: str,
         filename: str,
         file_size: int,
+        owner_id: str | None = None,
     ) -> dict[str, Any] | None:
-        """Find an existing document matching SHA-256 or (filename, file_size), prioritizing completed OCR."""
+        """Find an existing document matching SHA-256 or (filename, file_size) strictly within owner's library."""
         with self.connect() as conn:
             rows: list[sqlite3.Row] = []
+            owner_clause = " AND owner_id = ?" if owner_id is not None else ""
+            owner_args: tuple[Any, ...] = (owner_id,) if owner_id is not None else ()
             if file_sha256:
                 rows = conn.execute(
-                    "SELECT * FROM documents WHERE file_sha256 = ? ORDER BY updated_at DESC",
-                    (file_sha256,),
+                    f"SELECT * FROM documents WHERE file_sha256 = ?{owner_clause} ORDER BY updated_at DESC",
+                    (file_sha256, *owner_args),
                 ).fetchall()
             if not rows and filename and file_size > 0:
                 rows = conn.execute(
-                    "SELECT * FROM documents WHERE filename = ? AND file_size = ? ORDER BY updated_at DESC",
-                    (filename, file_size),
+                    f"SELECT * FROM documents WHERE filename = ? AND file_size = ?{owner_clause} ORDER BY updated_at DESC",
+                    (filename, file_size, *owner_args),
                 ).fetchall()
             if not rows:
                 return None
@@ -364,9 +568,9 @@ class Database:
             fig_ids = self._figure_doc_id_set(conn, doc_id=best["id"])
             return self._hydrate_doc(best, fig_ids)
 
-    def deduplicate_queued_documents(self) -> dict[str, int]:
-        """Remove redundant unstarted queued/paused duplicates whose identical file is already completed or tracked."""
-        docs = self.list_documents()
+    def deduplicate_queued_documents(self, owner_id: str | None = None) -> dict[str, int]:
+        """Remove redundant unstarted queued/paused duplicates within caller's library."""
+        docs = self.list_documents(owner_id=owner_id)
         groups: dict[str, list[dict[str, Any]]] = {}
         for d in docs:
             key = d.get("file_sha256") or f"{d['filename']}::{d['file_size']}"
@@ -451,16 +655,21 @@ class Database:
         ).fetchall()
         return {r["document_id"] for r in rows}
 
-    def get_document(self, doc_id: str) -> dict[str, Any] | None:
+    def get_document(self, doc_id: str, owner_id: str | None = None) -> dict[str, Any] | None:
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+            if owner_id is not None:
+                row = conn.execute("SELECT * FROM documents WHERE id = ? AND owner_id = ?", (doc_id, owner_id)).fetchone()
+            else:
+                row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
             if not row:
                 return None
             fig_ids = self._figure_doc_id_set(conn, doc_id=doc_id)
             return self._hydrate_doc(row, fig_ids)
 
-    def get_document_thumbnail_source(self, doc_id: str) -> str:
+    def get_document_thumbnail_source(self, doc_id: str, owner_id: str | None = None) -> str:
         """Return cropped figure image path if available, otherwise page 0 original image."""
+        if owner_id is not None and not self.get_document(doc_id, owner_id=owner_id):
+            return ""
         with self.connect() as conn:
             blk = conn.execute(
                 """
@@ -491,9 +700,13 @@ class Database:
         query: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
+        owner_id: str | None = None,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
+        if owner_id is not None:
+            clauses.append("owner_id = ?")
+            params.append(owner_id)
         if batch_id:
             clauses.append("batch_id = ?")
             params.append(batch_id)
@@ -531,8 +744,8 @@ class Database:
             ]
         return docs
 
-    def delete_document(self, doc_id: str) -> dict[str, Any] | None:
-        doc = self.get_document(doc_id)
+    def delete_document(self, doc_id: str, owner_id: str | None = None) -> dict[str, Any] | None:
+        doc = self.get_document(doc_id, owner_id=owner_id)
         if not doc:
             return None
         with self.connect() as conn:
@@ -737,12 +950,14 @@ class Database:
         date_from: str | None = None,
         date_to: str | None = None,
         limit: int = 80,
+        owner_id: str | None = None,
     ) -> list[dict[str, Any]]:
         docs = self.list_documents(
             language=language,
             country=country,
             date_from=date_from,
             date_to=date_to,
+            owner_id=owner_id,
         )
         doc_map = {d["id"]: d for d in docs}
         q = query.strip()
@@ -1044,7 +1259,7 @@ class Database:
         return cur.rowcount > 0
 
     # --- Global RAG Messages, Settings & Multi-Doc Corpus ---
-    def get_rag_settings(self) -> dict[str, Any]:
+    def get_rag_settings(self, user_id: str | None = None) -> dict[str, Any]:
         defaults: dict[str, Any] = {
             "top_k": 24,
             "max_per_doc": 3,
@@ -1062,7 +1277,9 @@ class Database:
             "include_images": True,
             "kg_mode": "auto",
         }
-        raw = self.get_setting("rag_settings_json", "")
+        raw = self.get_setting(f"rag_settings_json:{user_id}", "") if user_id else ""
+        if not raw:
+            raw = self.get_setting("rag_settings_json", "")
         if raw:
             try:
                 loaded = json.loads(raw)
@@ -1072,18 +1289,21 @@ class Database:
                 pass
         return defaults
 
-    def save_rag_settings(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        cur = self.get_rag_settings()
+    def save_rag_settings(self, cfg: dict[str, Any], user_id: str | None = None) -> dict[str, Any]:
+        cur = self.get_rag_settings(user_id=user_id)
         for k in cur:
             if k in cfg and cfg[k] is not None:
                 cur[k] = cfg[k]
-        self.set_setting("rag_settings_json", json.dumps(cur, ensure_ascii=False))
+        key = f"rag_settings_json:{user_id}" if user_id else "rag_settings_json"
+        self.set_setting(key, json.dumps(cur, ensure_ascii=False))
         return cur
 
-    def list_rag_sessions(self) -> list[dict[str, Any]]:
+    def list_rag_sessions(self, owner_id: str | None = None) -> list[dict[str, Any]]:
+        where_clause = "WHERE s.owner_id = ?" if owner_id is not None else ""
+        args: tuple[Any, ...] = (owner_id,) if owner_id is not None else ()
         with self.connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT s.*,
                        COUNT(m.id) AS message_count,
                        COALESCE(
@@ -1094,9 +1314,11 @@ class Database:
                        ) AS preview
                 FROM rag_sessions s
                 LEFT JOIN rag_messages m ON m.session_id = s.id
+                {where_clause}
                 GROUP BY s.id
                 ORDER BY s.updated_at DESC
-                """
+                """,
+                args,
             ).fetchall()
         out: list[dict[str, Any]] = []
         for r in rows:
@@ -1106,9 +1328,14 @@ class Database:
             out.append(d)
         return out
 
-    def get_rag_session(self, session_id: str) -> dict[str, Any] | None:
+    def get_rag_session(self, session_id: str, owner_id: str | None = None) -> dict[str, Any] | None:
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM rag_sessions WHERE id = ?", (session_id,)).fetchone()
+            if owner_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM rag_sessions WHERE id = ? AND owner_id = ?", (session_id, owner_id)
+                ).fetchone()
+            else:
+                row = conn.execute("SELECT * FROM rag_sessions WHERE id = ?", (session_id,)).fetchone()
             if not row:
                 return None
             cnt = conn.execute("SELECT COUNT(*) AS c FROM rag_messages WHERE session_id = ?", (session_id,)).fetchone()["c"]
@@ -1124,19 +1351,21 @@ class Database:
         title: str = "新对话",
         scope_mode: str = "all",
         document_ids: list[str] | None = None,
+        owner_id: str = "",
     ) -> dict[str, Any]:
         now = utc_now()
         doc_ids = document_ids or []
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO rag_sessions (id, title, scope_mode, doc_ids_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO rag_sessions (id, owner_id, title, scope_mode, doc_ids_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (session_id, (title or "新对话").strip()[:60], scope_mode, json.dumps(doc_ids, ensure_ascii=False), now, now),
+                (session_id, owner_id, (title or "新对话").strip()[:60], scope_mode, json.dumps(doc_ids, ensure_ascii=False), now, now),
             )
         return {
             "id": session_id,
+            "owner_id": owner_id,
             "title": (title or "新对话").strip()[:60],
             "scope_mode": scope_mode,
             "document_ids": doc_ids,
@@ -1146,17 +1375,23 @@ class Database:
             "updated_at": now,
         }
 
-    def rename_rag_session(self, session_id: str, title: str) -> dict[str, Any] | None:
+    def rename_rag_session(self, session_id: str, title: str, owner_id: str | None = None) -> dict[str, Any] | None:
         clean_title = (title or "").strip()[:60]
         if not clean_title:
-            return self.get_rag_session(session_id)
+            return self.get_rag_session(session_id, owner_id=owner_id)
         now = utc_now()
         with self.connect() as conn:
-            conn.execute(
-                "UPDATE rag_sessions SET title = ?, updated_at = ? WHERE id = ?",
-                (clean_title, now, session_id),
-            )
-        return self.get_rag_session(session_id)
+            if owner_id is not None:
+                conn.execute(
+                    "UPDATE rag_sessions SET title = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+                    (clean_title, now, session_id, owner_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE rag_sessions SET title = ?, updated_at = ? WHERE id = ?",
+                    (clean_title, now, session_id),
+                )
+        return self.get_rag_session(session_id, owner_id=owner_id)
 
     def touch_rag_session(
         self,
@@ -1164,16 +1399,23 @@ class Database:
         title_if_default: str | None = None,
         scope_mode: str | None = None,
         document_ids: list[str] | None = None,
+        owner_id: str = "",
     ) -> None:
         now = utc_now()
         with self.connect() as conn:
-            row = conn.execute("SELECT title FROM rag_sessions WHERE id = ?", (session_id,)).fetchone()
+            if owner_id:
+                row = conn.execute(
+                    "SELECT title FROM rag_sessions WHERE id = ? AND owner_id = ?", (session_id, owner_id)
+                ).fetchone()
+            else:
+                row = conn.execute("SELECT title FROM rag_sessions WHERE id = ?", (session_id,)).fetchone()
             if not row:
                 self.create_rag_session(
                     session_id,
                     title=(title_if_default or "新对话")[:42],
                     scope_mode=scope_mode or "all",
                     document_ids=document_ids,
+                    owner_id=owner_id,
                 )
                 return
             sets = ["updated_at = ?"]
@@ -1190,10 +1432,19 @@ class Database:
             vals.append(session_id)
             conn.execute(f"UPDATE rag_sessions SET {', '.join(sets)} WHERE id = ?", vals)
 
-    def delete_rag_session(self, session_id: str) -> bool:
+    def delete_rag_session(self, session_id: str, owner_id: str | None = None) -> bool:
         with self.connect() as conn:
-            conn.execute("DELETE FROM rag_messages WHERE session_id = ?", (session_id,))
-            cur = conn.execute("DELETE FROM rag_sessions WHERE id = ?", (session_id,))
+            if owner_id is not None:
+                row = conn.execute(
+                    "SELECT id FROM rag_sessions WHERE id = ? AND owner_id = ?", (session_id, owner_id)
+                ).fetchone()
+                if not row:
+                    return False
+                conn.execute("DELETE FROM rag_messages WHERE session_id = ? AND owner_id = ?", (session_id, owner_id))
+                cur = conn.execute("DELETE FROM rag_sessions WHERE id = ? AND owner_id = ?", (session_id, owner_id))
+            else:
+                conn.execute("DELETE FROM rag_messages WHERE session_id = ?", (session_id,))
+                cur = conn.execute("DELETE FROM rag_sessions WHERE id = ?", (session_id,))
         return cur.rowcount > 0
 
     def add_rag_message(
@@ -1208,6 +1459,7 @@ class Database:
         rag_trace: dict[str, Any] | None = None,
         session_id: str = "",
         attachments: list[dict[str, Any]] | None = None,
+        owner_id: str = "",
     ) -> dict[str, Any]:
         now = utc_now()
         trace_obj = rag_trace or {}
@@ -1218,17 +1470,19 @@ class Database:
                 title_if_default=content if role == "user" else None,
                 scope_mode=scope_mode,
                 document_ids=document_ids,
+                owner_id=owner_id,
             )
         with self.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO rag_messages (
-                    id, session_id, role, content, scope_mode, doc_ids_json, citations_json, rag_trace_json, attachments_json, model_label, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    id, session_id, owner_id, role, content, scope_mode, doc_ids_json, citations_json, rag_trace_json, attachments_json, model_label, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     msg_id,
                     session_id,
+                    owner_id,
                     role,
                     content,
                     scope_mode,
@@ -1243,6 +1497,7 @@ class Database:
         return {
             "id": msg_id,
             "session_id": session_id,
+            "owner_id": owner_id,
             "role": role,
             "content": content,
             "scope_mode": scope_mode,
@@ -1254,17 +1509,24 @@ class Database:
             "created_at": now,
         }
 
-    def list_rag_messages(self, session_id: str | None = None, limit: int = 120) -> list[dict[str, Any]]:
+    def list_rag_messages(
+        self, session_id: str | None = None, limit: int = 120, owner_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if owner_id is not None:
+            clauses.append("owner_id = ?")
+            params.append(owner_id)
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
         with self.connect() as conn:
-            if session_id:
-                rows = conn.execute(
-                    "SELECT * FROM rag_messages WHERE session_id = ? ORDER BY created_at ASC LIMIT ?",
-                    (session_id, limit),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM rag_messages ORDER BY created_at ASC LIMIT ?", (limit,)
-                ).fetchall()
+            rows = conn.execute(
+                f"SELECT * FROM rag_messages {where} ORDER BY created_at ASC LIMIT ?",
+                params,
+            ).fetchall()
         out: list[dict[str, Any]] = []
         for r in rows:
             d = dict(r)
@@ -1276,51 +1538,56 @@ class Database:
             out.append(d)
         return out
 
-    def clear_rag_messages(self, session_id: str | None = None) -> None:
+    def clear_rag_messages(self, session_id: str | None = None, owner_id: str | None = None) -> None:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if owner_id is not None:
+            clauses.append("owner_id = ?")
+            params.append(owner_id)
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self.connect() as conn:
-            if session_id:
-                conn.execute("DELETE FROM rag_messages WHERE session_id = ?", (session_id,))
-            else:
-                conn.execute("DELETE FROM rag_messages")
+            conn.execute(f"DELETE FROM rag_messages {where}", params)
 
-    def query_rag_corpus(self, document_ids: list[str] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Load documents (with doc-level summaries) + all searchable blocks (including figure image_path) for scoped RAG."""
+    def query_rag_corpus(
+        self, document_ids: list[str] | None = None, owner_id: str | None = None
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Load strictly user-owned documents + blocks (including figure image_path) for scoped RAG."""
         with self.connect() as conn:
+            owner_sql = " AND owner_id = ?" if owner_id is not None else ""
+            owner_arg: tuple[Any, ...] = (owner_id,) if owner_id is not None else ()
             if document_ids:
                 placeholders = ",".join("?" for _ in document_ids)
                 doc_rows = conn.execute(
-                    f"SELECT id, filename, category, country, notes, primary_language, page_count FROM documents WHERE id IN ({placeholders})",
-                    document_ids,
-                ).fetchall()
-                blk_rows = conn.execute(
-                    f"""
-                    SELECT id, document_id, page_index, block_order, block_label,
-                           language_code, language_name, content, edited_content, translated_content, image_path
-                    FROM blocks
-                    WHERE document_id IN ({placeholders})
-                    ORDER BY document_id, page_index ASC, block_order ASC
-                    """,
-                    document_ids,
-                ).fetchall()
-                sum_rows = conn.execute(
-                    f"SELECT document_id, content FROM summaries WHERE scope = 'document' AND document_id IN ({placeholders})",
-                    document_ids,
+                    f"SELECT id, filename, category, country, notes, primary_language, page_count FROM documents WHERE id IN ({placeholders}){owner_sql}",
+                    (*document_ids, *owner_arg),
                 ).fetchall()
             else:
                 doc_rows = conn.execute(
-                    "SELECT id, filename, category, country, notes, primary_language, page_count FROM documents WHERE status = 'completed'"
+                    f"SELECT id, filename, category, country, notes, primary_language, page_count FROM documents WHERE status = 'completed'{owner_sql}",
+                    owner_arg,
                 ).fetchall()
-                blk_rows = conn.execute(
-                    """
-                    SELECT id, document_id, page_index, block_order, block_label,
-                           language_code, language_name, content, edited_content, translated_content, image_path
-                    FROM blocks
-                    ORDER BY document_id, page_index ASC, block_order ASC
-                    """
-                ).fetchall()
-                sum_rows = conn.execute(
-                    "SELECT document_id, content FROM summaries WHERE scope = 'document'"
-                ).fetchall()
+
+            allowed_ids = [str(dr["id"]) for dr in doc_rows]
+            if not allowed_ids:
+                return [], []
+            ph_allowed = ",".join("?" for _ in allowed_ids)
+            blk_rows = conn.execute(
+                f"""
+                SELECT id, document_id, page_index, block_order, block_label,
+                       language_code, language_name, content, edited_content, translated_content, image_path
+                FROM blocks
+                WHERE document_id IN ({ph_allowed})
+                ORDER BY document_id, page_index ASC, block_order ASC
+                """,
+                allowed_ids,
+            ).fetchall()
+            sum_rows = conn.execute(
+                f"SELECT document_id, content FROM summaries WHERE scope = 'document' AND document_id IN ({ph_allowed})",
+                allowed_ids,
+            ).fetchall()
         sum_map: dict[str, str] = {}
         for sr in sum_rows:
             sum_map.setdefault(sr["document_id"], sr["content"] or "")

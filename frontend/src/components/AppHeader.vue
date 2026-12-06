@@ -49,6 +49,7 @@
       </button>
 
       <button
+        v-if="store.isAdmin"
         class="btn header-api-btn"
         title="切换或配置 AI 模型 API"
         @click="store.openSettings()"
@@ -66,6 +67,21 @@
         <span class="rag-lbl-short">问答</span>
       </button>
 
+      <span v-if="store.currentUser" class="user-pill" :title="`当前登录账号：${store.currentUser.username}`">
+        <span class="user-name">{{ store.currentUser.display_name || store.currentUser.username }}</span>
+        <span v-if="store.isAdmin" class="role-badge">管理员</span>
+      </span>
+
+      <button
+        v-if="store.authenticated"
+        type="button"
+        class="btn header-ctrl-btn"
+        title="修改当前账号登录密码"
+        @click="openPwModal"
+      >
+        改密
+      </button>
+
       <button
         v-if="store.authRequired && store.authenticated"
         type="button"
@@ -77,14 +93,74 @@
       </button>
     </div>
   </header>
+
+  <!-- Self-Service Change Password Modal (All Logged-in Users) -->
+  <div v-if="pwModalOpen" class="pw-modal-mask" @click="pwModalOpen = false">
+    <form class="pw-modal-card" @click.stop @submit.prevent="submitPwChange">
+      <h3>修改登录密码（{{ store.currentUser?.username }}）</h3>
+      <input v-model="curPw" type="password" class="input" placeholder="当前登录密码" autocomplete="current-password" />
+      <input v-model="newPw" type="password" class="input" placeholder="新密码（至少 6 位）" autocomplete="new-password" />
+      <input v-model="confirmPw" type="password" class="input" placeholder="确认新密码" autocomplete="new-password" />
+      <div v-if="pwErr" class="pw-err">{{ pwErr }}</div>
+      <div v-if="pwOk" class="pw-ok">{{ pwOk }}</div>
+      <div class="pw-acts">
+        <button type="button" class="btn" @click="pwModalOpen = false">取消</button>
+        <button type="submit" class="btn btn-primary" :disabled="pwSaving">
+          {{ pwSaving ? '保存中...' : '确认修改' }}
+        </button>
+      </div>
+    </form>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import Icon from './Icon.vue'
+import { ocrApi } from '@/api/client'
 import { useOcrStore } from '@/stores/ocrStore'
 
 const store = useOcrStore()
+const pwModalOpen = ref(false)
+const curPw = ref('')
+const newPw = ref('')
+const confirmPw = ref('')
+const pwSaving = ref(false)
+const pwErr = ref('')
+const pwOk = ref('')
+
+function openPwModal() {
+  curPw.value = ''
+  newPw.value = ''
+  confirmPw.value = ''
+  pwErr.value = ''
+  pwOk.value = ''
+  pwModalOpen.value = true
+}
+
+async function submitPwChange() {
+  pwErr.value = ''
+  pwOk.value = ''
+  if (!curPw.value || newPw.value.length < 6) {
+    pwErr.value = '请输入当前密码且新密码不少于 6 位'
+    return
+  }
+  if (newPw.value !== confirmPw.value) {
+    pwErr.value = '两次输入的新密码不一致'
+    return
+  }
+  pwSaving.value = true
+  try {
+    await ocrApi.changePassword(curPw.value, newPw.value)
+    pwOk.value = '密码已修改成功'
+    window.setTimeout(() => {
+      pwModalOpen.value = false
+    }, 1000)
+  } catch (err: any) {
+    pwErr.value = err?.message || '修改密码失败'
+  } finally {
+    pwSaving.value = false
+  }
+}
 
 const activeApiText = computed(() => {
   const lbl = store.systemStatus?.active_ai_label || ''
@@ -193,6 +269,60 @@ const activeApiText = computed(() => {
   padding: 0 16px;
   font-weight: 600;
 }
+.user-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  font-size: 12.5px;
+  color: var(--c-text);
+  max-width: 150px;
+}
+.user-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.role-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  flex-shrink: 0;
+}
+.pw-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  background: rgba(15, 23, 42, 0.52);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+.pw-modal-card {
+  width: min(390px, 100%);
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  border-radius: 14px;
+  padding: 20px;
+  box-shadow: 0 20px 44px rgba(15, 23, 42, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.pw-modal-card h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+.pw-err { color: #b91c1c; font-size: 12.5px; }
+.pw-ok { color: #047857; font-size: 12.5px; }
+.pw-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .rag-lbl-short {
   display: none;
 }

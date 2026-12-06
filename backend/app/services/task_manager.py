@@ -77,7 +77,9 @@ class EventBus:
         except asyncio.QueueFull:
             pass
 
-    async def stream(self, batch_id: str | None = None, doc_id: str | None = None) -> AsyncIterator[str]:
+    async def stream(
+        self, batch_id: str | None = None, doc_id: str | None = None, owner_id: str | None = None
+    ) -> AsyncIterator[str]:
         sub = self.subscribe()
         _, queue = sub
         try:
@@ -85,6 +87,10 @@ class EventBus:
             while True:
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    if owner_id:
+                        ev_owner = event.get("owner_id")
+                        if not ev_owner or ev_owner != owner_id:
+                            continue
                     if batch_id and event.get("batch_id") != batch_id:
                         continue
                     if doc_id and event.get("document_id") != doc_id:
@@ -371,19 +377,22 @@ class OCRTaskManager:
                 self._queued_ai_futs[doc_id] = fut
         return db.get_document(doc_id)
 
-    def pause_all_tasks(self) -> dict[str, int]:
+    def pause_all_tasks(self, owner_id: str | None = None) -> dict[str, int]:
+        docs = db.list_documents(owner_id=owner_id)
+        doc_ids = {d["id"] for d in docs}
         with self._active_lock:
-            self._pause_all = True
+            if owner_id is None:
+                self._pause_all = True
             cancelled_ocr = 0
             for did, fut in list(self._queued_doc_futs.items()):
-                if fut.cancel():
+                if did in doc_ids and fut.cancel():
                     cancelled_ocr += 1
                     self._active_jobs.discard(did)
             for did, fut in list(self._queued_ai_futs.items()):
-                if fut.cancel():
+                if did in doc_ids and fut.cancel():
                     self._active_trans.discard(did)
         paused_docs = 0
-        for d in db.list_documents():
+        for d in docs:
             if d.get("status") in ("queued", "processing"):
                 self._paused_docs.add(d["id"])
                 if d.get("status") == "queued":
@@ -392,15 +401,21 @@ class OCRTaskManager:
                     self._emit_doc_update(d["id"], event_type="doc_paused")
             elif d.get("translation_status") == "translating":
                 self._paused_docs.add(d["id"])
-        self.events.publish({"type": "tasks_paused", "cancelled": cancelled_ocr, "paused": paused_docs})
+        self.events.publish({"type": "tasks_paused", "owner_id": owner_id or "", "cancelled": cancelled_ocr, "paused": paused_docs})
         return {"paused": paused_docs + cancelled_ocr}
 
-    def resume_all_tasks(self) -> dict[str, int]:
+    def resume_all_tasks(self, owner_id: str | None = None) -> dict[str, int]:
+        docs = db.list_documents(owner_id=owner_id)
+        doc_ids = {d["id"] for d in docs}
         with self._active_lock:
-            self._pause_all = False
-            self._paused_docs.clear()
+            if owner_id is None:
+                self._pause_all = False
+                self._paused_docs.clear()
+            else:
+                for did in doc_ids:
+                    self._paused_docs.discard(did)
         resumed = 0
-        for d in db.list_documents():
+        for d in docs:
             st = d.get("status")
             tr = d.get("translation_status")
             if st in ("paused", "failed", "queued", "processing"):
@@ -409,7 +424,7 @@ class OCRTaskManager:
             elif st == "completed" and tr in ("paused", "failed"):
                 self.resume_document(d["id"], force_reocr=False)
                 resumed += 1
-        self.events.publish({"type": "tasks_resumed", "resumed": resumed})
+        self.events.publish({"type": "tasks_resumed", "owner_id": owner_id or "", "resumed": resumed})
         return {"resumed": resumed}
 
     def _run_translation_only(self, doc_id: str, force: bool = False) -> None:
@@ -544,6 +559,7 @@ class OCRTaskManager:
         self.events.publish(
             {
                 "type": event_type,
+                "owner_id": doc.get("owner_id", ""),
                 "document_id": doc_id,
                 "batch_id": doc["batch_id"],
                 "document": doc,

@@ -125,11 +125,31 @@ export const ocrApi = {
     return request<import('@/types/ocr').AuthStatus>('/auth/status')
   },
 
-  login(password: string): Promise<import('@/types/ocr').AuthStatus> {
+  login(username: string, password: string): Promise<import('@/types/ocr').AuthStatus> {
     return request<import('@/types/ocr').AuthStatus>('/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ username, password }),
+    })
+  },
+
+  register(username: string, password: string, displayName = ''): Promise<import('@/types/ocr').AuthStatus> {
+    return request<import('@/types/ocr').AuthStatus>('/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password, display_name: displayName }),
+    })
+  },
+
+  listUsers(): Promise<import('@/types/ocr').AuthUser[]> {
+    return request<import('@/types/ocr').AuthUser[]>('/auth/users')
+  },
+
+  setUserActive(userId: string, isActive: boolean): Promise<import('@/types/ocr').AuthUser> {
+    return request<import('@/types/ocr').AuthUser>(`/auth/users/${userId}/active`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_active: isActive }),
     })
   },
 

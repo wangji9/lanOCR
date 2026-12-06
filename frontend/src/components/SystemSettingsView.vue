@@ -120,7 +120,7 @@
               <input v-model="pwForm.current" type="password" class="input" placeholder="输入当前访问密码..." />
             </label>
             <label class="f-col">
-              <span>新访问密码（至少 4 位）</span>
+              <span>新登录密码（至少 6 位）</span>
               <input v-model="pwForm.next" type="password" class="input" placeholder="设置新密码..." />
             </label>
             <label class="f-col">
@@ -382,6 +382,43 @@
           </div>
         </section>
 
+        <!-- Admin-Only Registered User & Tenant Isolation Management -->
+        <section class="panel-card">
+          <div class="card-head">
+            <div>
+              <h2>注册用户与个人图书馆隔离管理</h2>
+              <p class="card-sub">各账号图书馆、会话与检索依据相互隔离；管理员可停用/恢复异常账号</p>
+            </div>
+            <button class="btn btn-sm" :disabled="usersLoading" @click="fetchUsers">
+              <Icon name="refresh" :size="15" />
+              {{ usersLoading ? '刷新中...' : '刷新列表' }}
+            </button>
+          </div>
+          <div class="users-list">
+            <div v-for="u in usersList" :key="u.id" class="user-row">
+              <div class="user-row-main">
+                <strong>{{ u.username }}</strong>
+                <span class="u-role" :class="u.role">{{ u.role === 'admin' ? '管理员' : '普通用户' }}</span>
+                <span class="u-status" :class="{ off: !u.is_active }">
+                  {{ u.is_active ? '正常' : '已停用' }}
+                </span>
+              </div>
+              <div class="user-row-meta">
+                <span>个人文档：{{ u.doc_count ?? 0 }} 份</span>
+                <span v-if="u.created_at">注册：{{ u.created_at.slice(0, 10) }}</span>
+              </div>
+              <button
+                v-if="u.id !== store.currentUser?.id"
+                type="button"
+                class="btn btn-sm"
+                @click="toggleUserActive(u)"
+              >
+                {{ u.is_active ? '停用' : '启用' }}
+              </button>
+            </div>
+          </div>
+        </section>
+
         <section class="panel-card">
           <div class="card-head">
             <div>
@@ -556,7 +593,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import Icon from './Icon.vue'
 import { ocrApi } from '@/api/client'
 import { useOcrStore } from '@/stores/ocrStore'
-import type { AIProfile, AIProfileTestResult, SystemLogEntry, TaskLogRecord, TunnelStatus, VramOverview } from '@/types/ocr'
+import type { AIProfile, AIProfileTestResult, AuthUser, SystemLogEntry, TaskLogRecord, TunnelStatus, VramOverview } from '@/types/ocr'
 
 const store = useOcrStore()
 
@@ -834,12 +871,35 @@ async function saveTunnel(clearToken: boolean) {
   }
 }
 
+const usersList = ref<AuthUser[]>([])
+const usersLoading = ref(false)
+
+async function fetchUsers() {
+  usersLoading.value = true
+  try {
+    usersList.value = await ocrApi.listUsers()
+  } catch {
+    // ignore
+  } finally {
+    usersLoading.value = false
+  }
+}
+
+async function toggleUserActive(u: AuthUser) {
+  try {
+    await ocrApi.setUserActive(u.id, !u.is_active)
+    await fetchUsers()
+  } catch (err: any) {
+    store.showError(err?.message || '操作失败')
+  }
+}
+
 async function submitChangePassword() {
   pwErr.value = false
   pwMsg.value = ''
-  if (pwForm.next.trim().length < 4) {
+  if (pwForm.next.trim().length < 6) {
     pwErr.value = true
-    pwMsg.value = '新密码长度不能少于 4 位'
+    pwMsg.value = '新密码长度不能少于 6 位'
     return
   }
   if (pwForm.next !== pwForm.confirm) {
@@ -868,6 +928,7 @@ onMounted(() => {
   fetchTunnel()
   fetchVram()
   fetchLogs()
+  fetchUsers()
   if (autoRefreshLogs.value) {
     logTimer = window.setInterval(() => {
       fetchLogs()
@@ -899,6 +960,34 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 20px;
 }
+
+.users-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.user-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+}
+.user-row-main { display: flex; align-items: center; gap: 7px; }
+.u-role {
+  font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+  background: #e2e8f0; color: #334155;
+}
+.u-role.admin { background: var(--c-accent-soft); color: var(--c-accent); }
+.u-status { font-size: 11px; color: #15803d; font-weight: 600; }
+.u-status.off { color: #b91c1c; }
+.user-row-meta { display: flex; gap: 12px; font-size: 12px; color: var(--c-text-muted); margin-left: auto; }
 
 .overview-bar {
   display: flex;
