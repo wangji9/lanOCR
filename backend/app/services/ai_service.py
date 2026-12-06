@@ -332,6 +332,7 @@ class PaddleAIService:
         temperature: float = 0.15,
         max_tokens: int = 2048,
         task_type: str = "general",
+        json_mode: bool = False,
     ) -> str:
         runtime = self.resolve_runtime_llm(task_type)
         if runtime["is_local"]:
@@ -341,6 +342,7 @@ class PaddleAIService:
         headers = {"Authorization": f"Bearer {runtime['api_key']}"}
         char_limit = 4400 if runtime["is_local"] else 16000
         work_msgs = self._cap_messages_chars(messages, max_user_chars=char_limit)
+        use_json_mode = json_mode
 
         for attempt in range(3):
             payload: dict[str, Any] = {
@@ -349,12 +351,17 @@ class PaddleAIService:
                 "temperature": temperature,
                 "max_tokens": max_tokens,
             }
+            if use_json_mode:
+                payload["response_format"] = {"type": "json_object"}
             resp = self._http_client.post(url, json=payload, headers=headers)
             try:
                 resp.raise_for_status()
                 raw = resp.json()["choices"][0]["message"]["content"]
                 return _strip_think_tags(raw)
             except httpx.HTTPStatusError as exc:
+                if use_json_mode and exc.response.status_code in (400, 422) and attempt < 2:
+                    use_json_mode = False
+                    continue
                 if self._is_ctx_overflow_error(exc) and attempt < 2:
                     cur_max = max((len(m.get("content") or "") for m in work_msgs if m.get("role") == "user"), default=3000)
                     next_limit = max(1200, int(cur_max * 0.55))
@@ -1214,6 +1221,7 @@ class PaddleAIService:
                 temperature=0.15,
                 max_tokens=1100,
                 task_type="general",
+                json_mode=True,
             )
             m = re.search(r"\{[\s\S]*\}", raw)
             if m:
