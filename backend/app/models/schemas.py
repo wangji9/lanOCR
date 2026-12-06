@@ -255,23 +255,52 @@ class RagSettingsPayload(BaseModel):
     show_evidence_process: bool = True
     show_agent_thinking: bool = True
     agent_multi_round: bool = True
+    enable_memory: bool = True
+    memory_turns: int = Field(default=6, ge=0, le=20)
+    include_images: bool = True
+    kg_mode: Literal["auto", "always", "off"] = "auto"
+
+
+class RagSessionCreate(BaseModel):
+    title: str = "新对话"
+    scope_mode: Literal["all", "selected", "current"] = "all"
+    document_ids: list[str] = Field(default_factory=list)
+
+
+class RagSessionUpdate(BaseModel):
+    title: str
+
+
+class RagSessionOut(BaseModel):
+    id: str
+    title: str
+    scope_mode: str = "all"
+    document_ids: list[str] = Field(default_factory=list)
+    message_count: int = 0
+    preview: str = ""
+    created_at: str
+    updated_at: str
 
 
 class GlobalRagRequest(BaseModel):
     question: str
+    session_id: str = ""
     scope_mode: Literal["all", "selected", "current"] = "all"
     document_ids: list[str] = Field(default_factory=list)
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
     rag_settings: RagSettingsPayload | None = None
 
 
 class GlobalRagMessageOut(BaseModel):
     id: str
+    session_id: str = ""
     role: str
     content: str
     scope_mode: str = "all"
     document_ids: list[str] = Field(default_factory=list)
     citations: list[dict[str, Any]] = Field(default_factory=list)
     rag_trace: dict[str, Any] = Field(default_factory=dict)
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
     model_label: str = ""
     created_at: str
 

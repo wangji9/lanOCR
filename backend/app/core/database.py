@@ -174,13 +174,25 @@ class Database:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS rag_sessions (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '新对话',
+                    scope_mode TEXT NOT NULL DEFAULT 'all',
+                    doc_ids_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS rag_messages (
                     id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL DEFAULT '',
                     role TEXT NOT NULL,
                     content TEXT NOT NULL,
                     scope_mode TEXT NOT NULL DEFAULT 'all',
                     doc_ids_json TEXT NOT NULL DEFAULT '[]',
                     citations_json TEXT NOT NULL DEFAULT '[]',
+                    rag_trace_json TEXT NOT NULL DEFAULT '{}',
+                    attachments_json TEXT NOT NULL DEFAULT '[]',
                     model_label TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
@@ -197,6 +209,23 @@ class Database:
             self._ensure_column(conn, "blocks", "translated_content", "TEXT DEFAULT ''")
             self._ensure_column(conn, "blocks", "image_path", "TEXT DEFAULT ''")
             self._ensure_column(conn, "rag_messages", "rag_trace_json", "TEXT NOT NULL DEFAULT '{}'")
+            self._ensure_column(conn, "rag_messages", "session_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "rag_messages", "attachments_json", "TEXT NOT NULL DEFAULT '[]'")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_rag_msg_session ON rag_messages(session_id, created_at)")
+            # Attach legacy flat rag_messages to a default historical session once
+            orphan_cnt = conn.execute(
+                "SELECT COUNT(*) AS c FROM rag_messages WHERE session_id = ''"
+            ).fetchone()["c"]
+            if orphan_cnt > 0:
+                now = utc_now()
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO rag_sessions (id, title, scope_mode, doc_ids_json, created_at, updated_at)
+                    VALUES ('legacy-default', '历史对话记录', 'all', '[]', ?, ?)
+                    """,
+                    (now, now),
+                )
+                conn.execute("UPDATE rag_messages SET session_id = 'legacy-default' WHERE session_id = ''")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_docs_sha ON documents(file_sha256)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_docs_name_size ON documents(filename, file_size)")
             # Backfill translated_pages for pre-migration completed translations
@@ -1028,6 +1057,10 @@ class Database:
             "show_evidence_process": True,
             "show_agent_thinking": True,
             "agent_multi_round": True,
+            "enable_memory": True,
+            "memory_turns": 6,
+            "include_images": True,
+            "kg_mode": "auto",
         }
         raw = self.get_setting("rag_settings_json", "")
         if raw:
@@ -1047,6 +1080,122 @@ class Database:
         self.set_setting("rag_settings_json", json.dumps(cur, ensure_ascii=False))
         return cur
 
+    def list_rag_sessions(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.*,
+                       COUNT(m.id) AS message_count,
+                       COALESCE(
+                           (SELECT m2.content FROM rag_messages m2
+                            WHERE m2.session_id = s.id AND m2.role = 'user'
+                            ORDER BY m2.created_at DESC LIMIT 1),
+                           ''
+                       ) AS preview
+                FROM rag_sessions s
+                LEFT JOIN rag_messages m ON m.session_id = s.id
+                GROUP BY s.id
+                ORDER BY s.updated_at DESC
+                """
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["document_ids"] = json.loads(d.pop("doc_ids_json") or "[]")
+            d["preview"] = str(d.get("preview") or "")[:72]
+            out.append(d)
+        return out
+
+    def get_rag_session(self, session_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM rag_sessions WHERE id = ?", (session_id,)).fetchone()
+            if not row:
+                return None
+            cnt = conn.execute("SELECT COUNT(*) AS c FROM rag_messages WHERE session_id = ?", (session_id,)).fetchone()["c"]
+        d = dict(row)
+        d["document_ids"] = json.loads(d.pop("doc_ids_json") or "[]")
+        d["message_count"] = cnt
+        d["preview"] = ""
+        return d
+
+    def create_rag_session(
+        self,
+        session_id: str,
+        title: str = "新对话",
+        scope_mode: str = "all",
+        document_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        doc_ids = document_ids or []
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO rag_sessions (id, title, scope_mode, doc_ids_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (session_id, (title or "新对话").strip()[:60], scope_mode, json.dumps(doc_ids, ensure_ascii=False), now, now),
+            )
+        return {
+            "id": session_id,
+            "title": (title or "新对话").strip()[:60],
+            "scope_mode": scope_mode,
+            "document_ids": doc_ids,
+            "message_count": 0,
+            "preview": "",
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def rename_rag_session(self, session_id: str, title: str) -> dict[str, Any] | None:
+        clean_title = (title or "").strip()[:60]
+        if not clean_title:
+            return self.get_rag_session(session_id)
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE rag_sessions SET title = ?, updated_at = ? WHERE id = ?",
+                (clean_title, now, session_id),
+            )
+        return self.get_rag_session(session_id)
+
+    def touch_rag_session(
+        self,
+        session_id: str,
+        title_if_default: str | None = None,
+        scope_mode: str | None = None,
+        document_ids: list[str] | None = None,
+    ) -> None:
+        now = utc_now()
+        with self.connect() as conn:
+            row = conn.execute("SELECT title FROM rag_sessions WHERE id = ?", (session_id,)).fetchone()
+            if not row:
+                self.create_rag_session(
+                    session_id,
+                    title=(title_if_default or "新对话")[:42],
+                    scope_mode=scope_mode or "all",
+                    document_ids=document_ids,
+                )
+                return
+            sets = ["updated_at = ?"]
+            vals: list[Any] = [now]
+            if title_if_default and row["title"] in ("新对话", "New Chat", ""):
+                sets.append("title = ?")
+                vals.append(title_if_default.strip()[:42])
+            if scope_mode is not None:
+                sets.append("scope_mode = ?")
+                vals.append(scope_mode)
+            if document_ids is not None:
+                sets.append("doc_ids_json = ?")
+                vals.append(json.dumps(document_ids, ensure_ascii=False))
+            vals.append(session_id)
+            conn.execute(f"UPDATE rag_sessions SET {', '.join(sets)} WHERE id = ?", vals)
+
+    def delete_rag_session(self, session_id: str) -> bool:
+        with self.connect() as conn:
+            conn.execute("DELETE FROM rag_messages WHERE session_id = ?", (session_id,))
+            cur = conn.execute("DELETE FROM rag_sessions WHERE id = ?", (session_id,))
+        return cur.rowcount > 0
+
     def add_rag_message(
         self,
         msg_id: str,
@@ -1057,60 +1206,85 @@ class Database:
         citations: list[dict[str, Any]],
         model_label: str = "",
         rag_trace: dict[str, Any] | None = None,
+        session_id: str = "",
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
         trace_obj = rag_trace or {}
+        att_list = attachments or []
+        if session_id:
+            self.touch_rag_session(
+                session_id,
+                title_if_default=content if role == "user" else None,
+                scope_mode=scope_mode,
+                document_ids=document_ids,
+            )
         with self.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO rag_messages (
-                    id, role, content, scope_mode, doc_ids_json, citations_json, rag_trace_json, model_label, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    id, session_id, role, content, scope_mode, doc_ids_json, citations_json, rag_trace_json, attachments_json, model_label, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     msg_id,
+                    session_id,
                     role,
                     content,
                     scope_mode,
                     json.dumps(document_ids, ensure_ascii=False),
                     json.dumps(citations, ensure_ascii=False),
                     json.dumps(trace_obj, ensure_ascii=False),
+                    json.dumps(att_list, ensure_ascii=False),
                     model_label,
                     now,
                 ),
             )
         return {
             "id": msg_id,
+            "session_id": session_id,
             "role": role,
             "content": content,
             "scope_mode": scope_mode,
             "document_ids": document_ids,
             "citations": citations,
             "rag_trace": trace_obj,
+            "attachments": att_list,
             "model_label": model_label,
             "created_at": now,
         }
 
-    def list_rag_messages(self, limit: int = 80) -> list[dict[str, Any]]:
+    def list_rag_messages(self, session_id: str | None = None, limit: int = 120) -> list[dict[str, Any]]:
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM rag_messages ORDER BY created_at ASC LIMIT ?", (limit,)
-            ).fetchall()
+            if session_id:
+                rows = conn.execute(
+                    "SELECT * FROM rag_messages WHERE session_id = ? ORDER BY created_at ASC LIMIT ?",
+                    (session_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM rag_messages ORDER BY created_at ASC LIMIT ?", (limit,)
+                ).fetchall()
         out: list[dict[str, Any]] = []
         for r in rows:
             d = dict(r)
             d["document_ids"] = json.loads(d.pop("doc_ids_json") or "[]")
             d["citations"] = json.loads(d.pop("citations_json") or "[]")
             d["rag_trace"] = json.loads(d.pop("rag_trace_json", "{}") or "{}")
+            d["attachments"] = json.loads(d.pop("attachments_json", "[]") or "[]")
+            d.setdefault("session_id", "")
             out.append(d)
         return out
 
-    def clear_rag_messages(self) -> None:
+    def clear_rag_messages(self, session_id: str | None = None) -> None:
         with self.connect() as conn:
-            conn.execute("DELETE FROM rag_messages")
+            if session_id:
+                conn.execute("DELETE FROM rag_messages WHERE session_id = ?", (session_id,))
+            else:
+                conn.execute("DELETE FROM rag_messages")
 
     def query_rag_corpus(self, document_ids: list[str] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Load documents (with doc-level summaries) + all searchable blocks for scoped multi-document RAG."""
+        """Load documents (with doc-level summaries) + all searchable blocks (including figure image_path) for scoped RAG."""
         with self.connect() as conn:
             if document_ids:
                 placeholders = ",".join("?" for _ in document_ids)
@@ -1121,7 +1295,7 @@ class Database:
                 blk_rows = conn.execute(
                     f"""
                     SELECT id, document_id, page_index, block_order, block_label,
-                           language_code, language_name, content, edited_content, translated_content
+                           language_code, language_name, content, edited_content, translated_content, image_path
                     FROM blocks
                     WHERE document_id IN ({placeholders})
                     ORDER BY document_id, page_index ASC, block_order ASC
@@ -1139,7 +1313,7 @@ class Database:
                 blk_rows = conn.execute(
                     """
                     SELECT id, document_id, page_index, block_order, block_label,
-                           language_code, language_name, content, edited_content, translated_content
+                           language_code, language_name, content, edited_content, translated_content, image_path
                     FROM blocks
                     ORDER BY document_id, page_index ASC, block_order ASC
                     """

@@ -11,6 +11,8 @@ import type {
   DocumentSummary,
   GlobalRagMessage,
   PreprocessMode,
+  RagAttachment,
+  RagSession,
   RagSettings,
   SearchHit,
   SummaryItem,
@@ -113,6 +115,8 @@ export const useOcrStore = defineStore('ocr', () => {
   const ragOpen = ref(false)
   const ragScopeMode = ref<'all' | 'selected' | 'current'>('all')
   const ragSelectedDocIds = ref<string[]>([])
+  const ragSessions = ref<RagSession[]>([])
+  const activeRagSessionId = ref<string>('')
   const ragMessages = ref<GlobalRagMessage[]>([])
   const ragSending = ref(false)
   const streamingRagId = ref<string | null>(null)
@@ -128,6 +132,10 @@ export const useOcrStore = defineStore('ocr', () => {
     show_evidence_process: true,
     show_agent_thinking: true,
     agent_multi_round: true,
+    enable_memory: true,
+    memory_turns: 6,
+    include_images: true,
+    kg_mode: 'auto',
   })
 
   const exportOpen = ref(false)
@@ -751,7 +759,7 @@ export const useOcrStore = defineStore('ocr', () => {
   }
 
   async function bootstrapWorkspace() {
-    await Promise.all([refreshHealth(), loadDocuments(), loadAiProfiles(), loadRagHistory(), loadRagSettings()])
+    await Promise.all([refreshHealth(), loadDocuments(), loadAiProfiles(), loadRagSessions(), loadRagSettings()])
     connectEvents()
     if (!healthTimer) healthTimer = window.setInterval(refreshHealth, 15000)
   }
@@ -867,12 +875,86 @@ export const useOcrStore = defineStore('ocr', () => {
     return res
   }
 
-  async function loadRagHistory() {
+  async function loadRagHistory(sessionId?: string) {
+    const sid = sessionId ?? activeRagSessionId.value
     try {
-      ragMessages.value = await ocrApi.getRagHistory()
+      ragMessages.value = await ocrApi.getRagHistory(sid || undefined)
     } catch {
       // ignore
     }
+  }
+
+  async function loadRagSessions() {
+    try {
+      const list = await ocrApi.getRagSessions()
+      ragSessions.value = list
+      if (!activeRagSessionId.value && list.length) {
+        activeRagSessionId.value = list[0].id
+      }
+      if (activeRagSessionId.value) {
+        await loadRagHistory(activeRagSessionId.value)
+      } else {
+        ragMessages.value = []
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function selectRagSession(sessionId: string) {
+    activeRagSessionId.value = sessionId
+    const found = ragSessions.value.find((s) => s.id === sessionId)
+    if (found) {
+      if (found.scope_mode === 'all' || found.scope_mode === 'selected' || found.scope_mode === 'current') {
+        ragScopeMode.value = found.scope_mode
+      }
+      if (found.document_ids?.length) {
+        ragSelectedDocIds.value = [...found.document_ids]
+      }
+    }
+    await loadRagHistory(sessionId)
+  }
+
+  async function createNewRagSession() {
+    const docIds =
+      ragScopeMode.value === 'current' && activeDocument.value
+        ? [activeDocument.value.id]
+        : ragScopeMode.value === 'selected'
+          ? [...ragSelectedDocIds.value]
+          : []
+    const created = await ocrApi.createRagSession({
+      title: '新对话',
+      scope_mode: ragScopeMode.value,
+      document_ids: docIds,
+    })
+    ragSessions.value = [created, ...ragSessions.value]
+    activeRagSessionId.value = created.id
+    ragMessages.value = []
+    return created
+  }
+
+  async function renameRagSession(sessionId: string, title: string) {
+    const updated = await ocrApi.renameRagSession(sessionId, title)
+    const idx = ragSessions.value.findIndex((s) => s.id === sessionId)
+    if (idx >= 0) ragSessions.value[idx] = updated
+    return updated
+  }
+
+  async function deleteRagSession(sessionId: string) {
+    await ocrApi.deleteRagSession(sessionId)
+    ragSessions.value = ragSessions.value.filter((s) => s.id !== sessionId)
+    if (activeRagSessionId.value === sessionId) {
+      activeRagSessionId.value = ragSessions.value[0]?.id || ''
+      if (activeRagSessionId.value) {
+        await loadRagHistory(activeRagSessionId.value)
+      } else {
+        ragMessages.value = []
+      }
+    }
+  }
+
+  async function uploadRagAttachments(files: File[]): Promise<RagAttachment[]> {
+    return ocrApi.uploadRagAttachments(files)
   }
 
   async function loadRagSettings() {
@@ -895,9 +977,9 @@ export const useOcrStore = defineStore('ocr', () => {
     ragOpen.value = true
   }
 
-  async function sendGlobalRag(question: string) {
-    const q = question.trim()
-    if (!q) return
+  async function sendGlobalRag(question: string, attachments: RagAttachment[] = []) {
+    const q = question.trim() || (attachments.length ? '请结合馆藏文献深度分析我上传的附件内容' : '')
+    if (!q && !attachments.length) return
     let docIds: string[] = []
     if (ragScopeMode.value === 'current' && activeDocument.value) {
       docIds = [activeDocument.value.id]
@@ -909,25 +991,28 @@ export const useOcrStore = defineStore('ocr', () => {
     ragMessages.value.push(
       {
         id: userId,
+        session_id: activeRagSessionId.value,
         role: 'user',
         content: q,
         scope_mode: ragScopeMode.value,
         document_ids: docIds,
         citations: [],
+        attachments: [...attachments],
         model_label: '',
         created_at: new Date().toISOString(),
       },
-        {
-          id: botId,
-          role: 'assistant',
-          content: '',
-          scope_mode: ragScopeMode.value,
-          document_ids: docIds,
-          citations: [],
-          rag_trace: { agent_steps: [] },
-          model_label: systemStatus.value?.active_ai_label || '',
-          created_at: new Date().toISOString(),
-        }
+      {
+        id: botId,
+        session_id: activeRagSessionId.value,
+        role: 'assistant',
+        content: '',
+        scope_mode: ragScopeMode.value,
+        document_ids: docIds,
+        citations: [],
+        rag_trace: { agent_steps: [] },
+        model_label: systemStatus.value?.active_ai_label || '',
+        created_at: new Date().toISOString(),
+      }
     )
     ragSending.value = true
     streamingRagId.value = botId
@@ -935,8 +1020,21 @@ export const useOcrStore = defineStore('ocr', () => {
     const findBot = () => ragMessages.value.find((m) => m.id === botId)
     try {
       await ocrApi.streamGlobalRag(
-        { question: q, scope_mode: ragScopeMode.value, document_ids: docIds, rag_settings: ragSettings.value },
         {
+          question: q,
+          session_id: activeRagSessionId.value,
+          scope_mode: ragScopeMode.value,
+          document_ids: docIds,
+          attachments,
+          rag_settings: ragSettings.value,
+        },
+        {
+          onSession(sess) {
+            activeRagSessionId.value = sess.id
+            const idx = ragSessions.value.findIndex((s) => s.id === sess.id)
+            if (idx >= 0) ragSessions.value[idx] = sess
+            else ragSessions.value = [sess, ...ragSessions.value]
+          },
           onAgentStep(step) {
             const bot = findBot()
             if (!bot) return
@@ -964,6 +1062,7 @@ export const useOcrStore = defineStore('ocr', () => {
           onDone(saved) {
             const idx = ragMessages.value.findIndex((m) => m.id === botId)
             if (idx >= 0) ragMessages.value[idx] = saved
+            void loadRagSessionsListOnly()
           },
           onError(msg) {
             showError(msg)
@@ -982,9 +1081,18 @@ export const useOcrStore = defineStore('ocr', () => {
     }
   }
 
+  async function loadRagSessionsListOnly() {
+    try {
+      ragSessions.value = await ocrApi.getRagSessions()
+    } catch {
+      // ignore
+    }
+  }
+
   async function clearGlobalRag() {
-    await ocrApi.clearRagHistory()
+    await ocrApi.clearRagHistory(activeRagSessionId.value || undefined)
     ragMessages.value = []
+    await loadRagSessionsListOnly()
   }
 
   async function updateSystemPrefs(payload: {
@@ -1021,6 +1129,8 @@ export const useOcrStore = defineStore('ocr', () => {
     ragOpen,
     ragScopeMode,
     ragSelectedDocIds,
+    ragSessions,
+    activeRagSessionId,
     ragMessages,
     ragSending,
     streamingRagId,
@@ -1031,6 +1141,12 @@ export const useOcrStore = defineStore('ocr', () => {
     activateAiProfile,
     testAiProfile,
     loadRagHistory,
+    loadRagSessions,
+    selectRagSession,
+    createNewRagSession,
+    renameRagSession,
+    deleteRagSession,
+    uploadRagAttachments,
     loadRagSettings,
     saveRagSettings,
     openGlobalRag,

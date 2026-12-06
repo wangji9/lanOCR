@@ -31,6 +31,7 @@ async function consumeSseStream<TMessage>(
   url: string,
   payload: Record<string, unknown>,
   handlers: {
+    onSession?: (session: import('@/types/ocr').RagSession) => void
     onAgentStep?: (step: import('@/types/ocr').AgentStep) => void
     onTrace?: (trace: import('@/types/ocr').RagTrace) => void
     onCitations?: (citations: any[]) => void
@@ -70,7 +71,9 @@ async function consumeSseStream<TMessage>(
     if (!jsonStr) return
     try {
       const ev = JSON.parse(jsonStr)
-      if (ev.type === 'agent_step' && ev.step) {
+      if (ev.type === 'session' && ev.session) {
+        handlers.onSession?.(ev.session)
+      } else if (ev.type === 'agent_step' && ev.step) {
         handlers.onAgentStep?.(ev.step)
       } else if (ev.type === 'rag_trace' && ev.trace) {
         handlers.onTrace?.(ev.trace)
@@ -456,22 +459,64 @@ export const ocrApi = {
     })
   },
 
-  getRagHistory(): Promise<GlobalRagMessage[]> {
-    return request<GlobalRagMessage[]>('/ai/rag/history')
+  getRagSessions(): Promise<import('@/types/ocr').RagSession[]> {
+    return request<import('@/types/ocr').RagSession[]>('/ai/rag/sessions')
   },
 
-  clearRagHistory(): Promise<{ cleared: boolean }> {
-    return request<{ cleared: boolean }>('/ai/rag/history', { method: 'DELETE' })
+  createRagSession(payload?: {
+    title?: string
+    scope_mode?: 'all' | 'selected' | 'current'
+    document_ids?: string[]
+  }): Promise<import('@/types/ocr').RagSession> {
+    return request<import('@/types/ocr').RagSession>('/ai/rag/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    })
+  },
+
+  renameRagSession(sessionId: string, title: string): Promise<import('@/types/ocr').RagSession> {
+    return request<import('@/types/ocr').RagSession>(`/ai/rag/sessions/${sessionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    })
+  },
+
+  deleteRagSession(sessionId: string): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>(`/ai/rag/sessions/${sessionId}`, { method: 'DELETE' })
+  },
+
+  async uploadRagAttachments(files: File[]): Promise<import('@/types/ocr').RagAttachment[]> {
+    const fd = new FormData()
+    for (const f of files) fd.append('files', f)
+    return request<import('@/types/ocr').RagAttachment[]>('/ai/rag/attachments', {
+      method: 'POST',
+      body: fd,
+    })
+  },
+
+  getRagHistory(sessionId?: string): Promise<GlobalRagMessage[]> {
+    const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
+    return request<GlobalRagMessage[]>(`/ai/rag/history${qs}`)
+  },
+
+  clearRagHistory(sessionId?: string): Promise<{ cleared: boolean }> {
+    const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
+    return request<{ cleared: boolean }>(`/ai/rag/history${qs}`, { method: 'DELETE' })
   },
 
   streamGlobalRag(
     payload: {
       question: string
+      session_id?: string
       scope_mode: 'all' | 'selected' | 'current'
       document_ids: string[]
+      attachments?: import('@/types/ocr').RagAttachment[]
       rag_settings?: import('@/types/ocr').RagSettings
     },
     handlers: {
+      onSession?: (session: import('@/types/ocr').RagSession) => void
       onAgentStep?: (step: import('@/types/ocr').AgentStep) => void
       onTrace?: (trace: import('@/types/ocr').RagTrace) => void
       onCitations?: (citations: GlobalRagMessage['citations']) => void

@@ -73,7 +73,19 @@ function formatInline(raw: string): string {
     return stash(renderKatexInline(expr, false))
   })
 
-  // 3. Stash safe Markdown links [label](url)
+  // 3a. Stash Markdown images ![alt](url) before links
+  s = s.replace(/!\[([^\]\n]*)\]\(([^)\s]+)\)/g, (_m, alt, url) => {
+    const cleanUrl = url.trim()
+    if (/^(https?:\/\/|\/api\/)/i.test(cleanUrl)) {
+      const cap = alt.trim()
+      return stash(
+        `<figure class="md-figure"><img class="md-img" src="${escapeHtml(cleanUrl)}" alt="${escapeHtml(cap || '文献插图')}" loading="lazy" />${cap ? `<figcaption class="md-figcaption">${escapeHtml(cap)}</figcaption>` : ''}</figure>`
+      )
+    }
+    return escapeHtml(`![${alt}](${url})`)
+  })
+
+  // 3b. Stash safe Markdown links [label](url)
   s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_m, label, url) => {
     const cleanUrl = url.trim()
     if (/^(https?:\/\/|\/)/i.test(cleanUrl)) {

@@ -991,6 +991,7 @@ class PaddleAIService:
         rag_trace: dict[str, Any] | None = None,
         emit_citations_after: bool = False,
         synth_step_base: dict[str, Any] | None = None,
+        kg_extractor: Callable[[str], dict[str, Any] | None] | None = None,
     ) -> Iterator[str]:
         """Shared OpenAI-compatible SSE token streamer used by both per-doc chat and global RAG."""
         if not emit_citations_after:
@@ -1108,6 +1109,42 @@ class PaddleAIService:
                 rag_trace["agent_steps"] = steps_list
             yield f"data: {json.dumps({'type': 'agent_step', 'step': done_synth}, ensure_ascii=False)}\n\n"
 
+        if kg_extractor is not None:
+            kg_t0 = time.perf_counter()
+            kg_running = {
+                "step": "kg",
+                "title": "力导向知识图谱构建",
+                "status": "running",
+                "thought": "问题涉及实体关系与多文献结构化网络，正在依据完整回答与证据抽取知识图谱节点与关系...",
+            }
+            yield f"data: {json.dumps({'type': 'agent_step', 'step': kg_running}, ensure_ascii=False)}\n\n"
+            kg_data = kg_extractor(full_answer)
+            kg_ms = round((time.perf_counter() - kg_t0) * 1000)
+            if kg_data and kg_data.get("nodes"):
+                if rag_trace is not None:
+                    rag_trace["knowledge_graph"] = kg_data
+                n_cnt = len(kg_data.get("nodes") or [])
+                e_cnt = len(kg_data.get("edges") or [])
+                kg_done = {
+                    "step": "kg",
+                    "title": "力导向知识图谱构建",
+                    "status": "done",
+                    "duration_ms": kg_ms,
+                    "thought": f"已完成知识图谱抽取：{n_cnt} 个核心节点、{e_cnt} 条关联边，已随力导向交互视图与文字说明一并输出。",
+                    "badges": [f"{n_cnt} 节点", f"{e_cnt} 条关系"],
+                }
+            else:
+                kg_done = {
+                    "step": "kg",
+                    "title": "力导向知识图谱构建",
+                    "status": "done",
+                    "duration_ms": kg_ms,
+                    "thought": "当前问题以事实/文本分析为主，已保持纯图文报告输出。",
+                }
+            if rag_trace is not None:
+                rag_trace["agent_steps"] = list(rag_trace.get("agent_steps") or []) + [kg_done]
+            yield f"data: {json.dumps({'type': 'agent_step', 'step': kg_done}, ensure_ascii=False)}\n\n"
+
         if emit_citations_after:
             if rag_trace is not None:
                 yield f"data: {json.dumps({'type': 'rag_trace', 'trace': rag_trace}, ensure_ascii=False)}\n\n"
@@ -1167,26 +1204,124 @@ class PaddleAIService:
         plan = self._agent_plan_query(question, doc_count=0, lang_counts={}, cross_lingual_expand=True)
         return plan.get("cross_lingual_terms", {})
 
+    def process_rag_attachment(
+        self,
+        att_id: str,
+        filename: str,
+        file_path: Path,
+        content_type: str = "",
+    ) -> dict[str, Any]:
+        """Extract text/OCR (and optional ZH translation) from a user-uploaded chat attachment."""
+        from PIL import Image
+        from app.services.language_detector import detect_primary_language
+        from app.services.ocr_engine import ocr_engine
+
+        ext = file_path.suffix.lower()
+        is_img = ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"} or content_type.startswith("image/")
+        kind = "image" if is_img else "document"
+        url = f"{settings.api_prefix}/ai/rag/attachments/{att_id}/file"
+        extracted_text = ""
+
+        try:
+            if is_img:
+                with Image.open(file_path) as im:
+                    w, h = im.size
+                try:
+                    ocr_engine.ensure_vllm_awake()
+                    parsed = ocr_engine._parse_with_vllm_direct(str(file_path), 0, w, h)
+                    extracted_text = (parsed.markdown_content or "").strip()
+                except Exception as exc:
+                    logger.warning("RAG image attachment OCR failed (%s): %s", filename, exc)
+            elif ext == ".pdf":
+                import fitz
+
+                parts: list[str] = []
+                with fitz.open(str(file_path)) as doc:
+                    for idx in range(min(len(doc), 25)):
+                        txt = doc.load_page(idx).get_text("text").strip()
+                        if txt:
+                            parts.append(f"[第 {idx + 1} 页]\n{txt}")
+                    extracted_text = "\n\n".join(parts).strip()
+                    if len(extracted_text) < 60 and len(doc) > 0:
+                        ocr_engine.ensure_vllm_awake()
+                        ocr_parts: list[str] = []
+                        for idx in range(min(len(doc), 2)):
+                            pix = doc.load_page(idx).get_pixmap(dpi=160, alpha=False)
+                            tmp_png = file_path.parent / f"_p{idx}.png"
+                            pix.save(str(tmp_png))
+                            try:
+                                parsed = ocr_engine._parse_with_vllm_direct(str(tmp_png), idx, pix.width, pix.height)
+                                if parsed.markdown_content.strip():
+                                    ocr_parts.append(f"[第 {idx + 1} 页 OCR]\n{parsed.markdown_content.strip()}")
+                            finally:
+                                tmp_png.unlink(missing_ok=True)
+                        if ocr_parts:
+                            extracted_text = "\n\n".join(ocr_parts).strip()
+            elif ext == ".docx":
+                import docx
+
+                doc_obj = docx.Document(str(file_path))
+                lines = [p.text.strip() for p in doc_obj.paragraphs if p.text.strip()]
+                for tbl in doc_obj.tables[:8]:
+                    for row in tbl.rows:
+                        cells = [c.text.strip() for c in row.cells if c.text.strip()]
+                        if cells:
+                            lines.append(" | ".join(cells))
+                extracted_text = "\n".join(lines).strip()
+            else:
+                extracted_text = file_path.read_text(encoding="utf-8", errors="replace").strip()
+        except Exception as exc:
+            logger.warning("RAG attachment extraction failed (%s): %s", filename, exc)
+
+        extracted_text = extracted_text[:12000]
+        lang_code, lang_name, _ = detect_primary_language(extracted_text) if extracted_text else ("", "", "")
+        translated_text = ""
+        if extracted_text and lang_code and lang_code != "zh":
+            try:
+                translated_text = self.translate_text_to_zh(extracted_text[:2200], lang_name or lang_code)[:3000]
+            except Exception as exc:
+                logger.debug("RAG attachment translation skipped (%s): %s", filename, exc)
+
+        preview_src = translated_text or extracted_text
+        return {
+            "id": att_id,
+            "filename": filename,
+            "kind": kind,
+            "mime_type": content_type,
+            "url": url,
+            "extracted_text": extracted_text,
+            "translated_text": translated_text,
+            "preview_text": preview_src[:240],
+            "char_count": len(extracted_text),
+            "language_name": lang_name or ("图片内容" if is_img else "文本"),
+        }
+
     def _agent_plan_query(
         self,
         question: str,
         doc_count: int,
         lang_counts: dict[str, int],
         cross_lingual_expand: bool = True,
+        memory_summary: str = "",
+        kg_mode: str = "auto",
     ) -> dict[str, Any]:
-        """Decompose user query into agent sub-queries, explicit reasoning, and cross-lingual keywords."""
+        """Decompose user query into sub-queries, memory-aware reasoning, cross-lingual terms, and KG decision."""
         lang_desc = "、".join(f"{k}({v}篇)" for k, v in list(lang_counts.items())[:8]) or "多语种文献"
         lang_rule = (
             '2. "cross_lingual_terms" 列出 zh/en/ru/de/fr 五个语种各自 5~8 个简洁单词级核心词汇（优先单词而非长短语，如风/雨/雷/电/cloud/rain/thunder/ветер/regen，不含停用词）；\n'
             if cross_lingual_expand
             else '2. "cross_lingual_terms" 可返回空对象 {}；\n'
         )
+        mem_hint = f"\n【前置对话记忆】\n{memory_summary}\n" if memory_summary else ""
         prompt = (
             f"你是“文澜智析”多语种档案研究智能体的任务规划器。当前检索库包含 {doc_count} 篇文献（语种分布：{lang_desc}）。\n"
+            f"{mem_hint}"
             "请针对用户问题进行深度意图解析与多步检索规划，严格只输出一个合法 JSON 对象（不要 markdown 代码块），结构如下：\n"
             "{\n"
             '  "intent": "一句话概括问题类型与研究目标",\n'
-            '  "thinking": "2~3句智能体思考分析：阐明为何这样拆解、需跨哪些语种检索、以及如何避免遗漏间接/异名表达",\n'
+            '  "thinking": "2~3句智能体思考分析：阐明为何这样拆解、如何结合前置对话记忆（如有）、需跨哪些语种检索",\n'
+            '  "needs_kg": true,\n'
+            '  "kg_reason": "一句话判断该问题是否适合用知识图谱展示实体/概念/文献关联网络及原因",\n'
             '  "sub_queries": [\n'
             '    {"title": "子任务1标题", "focus": "检索聚焦点", "keywords": ["关键词1", "关键词2"]},\n'
             '    {"title": "子任务2标题", "focus": "检索聚焦点", "keywords": ["关键词3", "关键词4"]}\n'
@@ -1196,16 +1331,21 @@ class PaddleAIService:
             "要求：\n"
             "1. sub_queries 拆解为 2~4 个互不重叠的分析维度或子问题；\n"
             f"{lang_rule}"
-            "3. thinking 必须体现严谨的研究思路与多文档覆盖意识。\n\n"
+            "3. 若问题涉及多人物/多概念/多文献关联对比、演化脉络或系统分类，则 needs_kg=true；若是简单释义、单条事实或直译核对，则 needs_kg=false；\n"
+            "4. thinking 必须体现严谨的研究思路与多文档覆盖意识。\n\n"
             f"用户问题：{question}"
         )
         base_strong, _, _ = self._tokenize_multilingual(question)
+        kg_keywords = ("图谱", "关系", "网络", "脉络", "对比", "演变", "体系", "结构", "关联", "总结", "全面")
+        heuristic_kg = any(kw in question for kw in kg_keywords)
         fallback = {
             "intent": "跨语种多文档综合研究与溯源",
             "thinking": (
                 f"用户问题涉及多维度文献梳理（当前范围共 {doc_count} 篇，语种：{lang_desc}）。"
                 "智能体将问题拆解为核心概念检索与跨文献对比分析两个子任务，并通过多语种同义词扩展与二轮补召回避免遗漏非中文原始记述。"
             ),
+            "needs_kg": heuristic_kg if kg_mode == "auto" else (kg_mode == "always"),
+            "kg_reason": "问题涉及多文献/多实体交叉关联，适合以力导向知识图谱辅助可视化。" if heuristic_kg else "问题聚焦具体事实查询。",
             "sub_queries": [
                 {"title": "核心概念与直接记述定位", "focus": question[:40], "keywords": base_strong[:6] or [question[:12]]},
                 {"title": "跨语种异名同义与对比综合", "focus": "不同语种文献中的关联描写与异同", "keywords": base_strong[:4]},
@@ -1230,7 +1370,6 @@ class PaddleAIService:
                 try:
                     data = json.loads(raw_json)
                 except json.JSONDecodeError:
-                    # Repair common Chinese-LLM JSON glitches (e.g. stray `、` between string elements or trailing commas)
                     repaired = raw_json
                     repaired = re.sub(r'",\s*、\s*"', '", "', repaired)
                     repaired = re.sub(r'"\s*、\s*"', '", "', repaired)
@@ -1254,7 +1393,6 @@ class PaddleAIService:
                                     if not sv:
                                         continue
                                     cleaned.append(sv)
-                                    # Split multi-word foreign phrases into atomic >=3-char tokens too
                                     if lang != "zh" and " " in sv:
                                         for part in sv.split():
                                             if len(part) >= 3:
@@ -1274,15 +1412,243 @@ class PaddleAIService:
                                         "keywords": list(dict.fromkeys(kws[:8])),
                                     }
                                 )
+                    ai_kg = bool(data.get("needs_kg", heuristic_kg))
+                    if kg_mode == "always":
+                        final_kg = True
+                    elif kg_mode == "off":
+                        final_kg = False
+                    else:
+                        final_kg = ai_kg or heuristic_kg
                     return {
                         "intent": str(data.get("intent") or fallback["intent"]).strip()[:80],
-                        "thinking": str(data.get("thinking") or fallback["thinking"]).strip()[:360],
+                        "thinking": str(data.get("thinking") or fallback["thinking"]).strip()[:380],
+                        "needs_kg": final_kg,
+                        "kg_reason": str(data.get("kg_reason") or fallback["kg_reason"]).strip()[:140],
                         "sub_queries": subs_out or fallback["sub_queries"],
                         "cross_lingual_terms": cross_out,
                     }
         except Exception as exc:
             logger.debug("Agent query planning fallback triggered: %s", exc)
         return fallback
+
+    def _collect_rag_images(
+        self,
+        blocks: list[dict[str, Any]],
+        picked: list[dict[str, Any]],
+        doc_map: dict[str, dict[str, Any]],
+        query_text: str,
+        weighted_terms: dict[str, tuple[float, bool]],
+        max_images: int = 8,
+    ) -> list[dict[str, Any]]:
+        """Retrieve relevant cropped figure blocks and page illustrations linked to matched evidence."""
+        page_texts: dict[tuple[str, int], list[str]] = {}
+        fig_blocks: list[dict[str, Any]] = []
+        for b in blocks:
+            did = b["document_id"]
+            pidx = b["page_index"]
+            txt = (b.get("translated_content") or b.get("edited_content") or b.get("content") or "").strip()
+            if txt:
+                page_texts.setdefault((did, pidx), []).append(txt)
+            if (b.get("image_path") or "").strip():
+                fig_blocks.append(b)
+
+        picked_pages: dict[tuple[str, int], dict[str, Any]] = {}
+        picked_docs: dict[str, float] = {}
+        for item in picked:
+            key = (item["document_id"], item["page_index"])
+            if key not in picked_pages or item["similarity"] > picked_pages[key]["similarity"]:
+                picked_pages[key] = item
+            picked_docs[item["document_id"]] = max(picked_docs.get(item["document_id"], 0.0), item["similarity"])
+
+        images: list[dict[str, Any]] = []
+        seen_urls: set[str] = set()
+        scored_figs: list[tuple[float, dict[str, Any], str]] = []
+        want_visual = any(w in query_text for w in ("图", "插图", "图片", "版画", "画像", "截图", "figure", "image"))
+        terms = [t for t, _ in list(weighted_terms.items())[:18] if len(t) >= 2]
+
+        for fb in fig_blocks:
+            did = fb["document_id"]
+            pidx = fb["page_index"]
+            d_obj = doc_map.get(did, {})
+            fname = d_obj.get("filename", "")
+            page_txt = "\n".join(page_texts.get((did, pidx), []))
+            cap = (fb.get("translated_content") or fb.get("content") or page_txt or fname).strip()
+            hay = f"{fname}\n{cap}".lower()
+            sc = 0.0
+            if (did, pidx) in picked_pages:
+                sc += 60.0 + picked_pages[(did, pidx)]["similarity"] * 30.0
+            elif did in picked_docs:
+                sc += 18.0 + picked_docs[did] * 12.0
+            term_hits = sum(1 for t in terms if t in hay)
+            sc += term_hits * 7.5
+            if sc > (0.0 if want_visual else 12.0):
+                scored_figs.append((sc, fb, cap[:180]))
+
+        scored_figs.sort(key=lambda x: x[0], reverse=True)
+        for sc, fb, cap in scored_figs:
+            did = fb["document_id"]
+            pidx = fb["page_index"]
+            url = f"{settings.api_prefix}/documents/{did}/blocks/{fb['id']}/image"
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+            d_obj = doc_map.get(did, {})
+            sim_pct = min(99, max(35, int(round(min(1.0, sc / 95.0) * 100))))
+            images.append(
+                {
+                    "rank": len(images) + 1,
+                    "kind": "figure",
+                    "url": url,
+                    "document_id": did,
+                    "filename": d_obj.get("filename", ""),
+                    "page_index": pidx,
+                    "page_number": pidx + 1,
+                    "block_id": fb["id"],
+                    "caption": cap or f"《{d_obj.get('filename', '')}》第 {pidx + 1} 页插图",
+                    "similarity": sim_pct,
+                }
+            )
+            if len(images) >= max_images:
+                break
+
+        # Supplement with original page images from top matched pages when few figure crops matched
+        if len(images) < 4:
+            for item in picked:
+                did = item["document_id"]
+                pidx = item["page_index"]
+                url = f"{settings.api_prefix}/documents/{did}/pages/{pidx}/image?kind=original"
+                if url in seen_urls:
+                    continue
+                seen_urls.add(url)
+                cap = (item["zh"] or item["orig"] or item["filename"])[:160]
+                images.append(
+                    {
+                        "rank": len(images) + 1,
+                        "kind": "page",
+                        "url": url,
+                        "document_id": did,
+                        "filename": item["filename"],
+                        "page_index": pidx,
+                        "page_number": pidx + 1,
+                        "block_id": item["block_id"],
+                        "caption": cap,
+                        "similarity": int(round(item["similarity"] * 100)),
+                    }
+                )
+                if len(images) >= min(max_images, 5):
+                    break
+
+        return images
+
+    def _extract_rag_knowledge_graph(
+        self,
+        question: str,
+        answer_text: str,
+        citations: list[dict[str, Any]],
+        kg_reason: str = "",
+    ) -> dict[str, Any] | None:
+        """Extract structured entities & relations from synthesized answer + citations for force-directed KG."""
+        cite_brief = "\n".join(
+            f"- 《{c.get('filename', '')}》(第{c.get('page_number', 1)}页, {c.get('language_name', '')}): {str(c.get('zh_excerpt') or c.get('excerpt') or '')[:100]}"
+            for c in citations[:12]
+        )
+        prompt = (
+            "请基于以下研究问答结论与文献依据，抽取结构化知识图谱 JSON（用于前端力导向图可视化），严格只输出一个 JSON 对象：\n"
+            "{\n"
+            '  "title": "知识图谱主题名称",\n'
+            '  "summary": "2~3句简明文字说明：解读图谱核心聚类结构、主要关联链路与研究发现",\n'
+            '  "nodes": [\n'
+            '    {"id": "n1", "label": "简短实体名(<=16字)", "category": "文献|人物|概念|自然现象|事件|地域", "weight": 4, "desc": "实体简述"}\n'
+            "  ],\n"
+            '  "edges": [\n'
+            '    {"source": "n1", "target": "n2", "relation": "关系短标签(<=8字)"}\n'
+            "  ]\n"
+            "}\n"
+            "要求：\n"
+            "1. 提取 8~16 个关键节点（涵盖核心概念/现象、代表文献、人物或地域）和 8~24 条强关联边；\n"
+            "2. edges 的 source 和 target 必须严格匹配 nodes 中已定义的 id；\n"
+            "3. label 与 relation 简洁明了，不要过长。\n\n"
+            f"用户问题：{question}\n"
+            f"分析原因：{kg_reason}\n\n"
+            f"参考依据文献：\n{cite_brief}\n\n"
+            f"问答分析正文摘要：\n{answer_text[:3200]}"
+        )
+        try:
+            raw = self._chat_completion(
+                [
+                    {"role": "system", "content": "只输出严格合法的单 JSON 对象，用作知识图谱三元组抽取。"},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.15,
+                max_tokens=1500,
+                task_type="general",
+                json_mode=True,
+            )
+            m = re.search(r"\{[\s\S]*\}", raw)
+            if not m:
+                return None
+            raw_json = m.group(0)
+            try:
+                data = json.loads(raw_json)
+            except json.JSONDecodeError:
+                repaired = re.sub(r'",\s*、\s*"', '", "', raw_json)
+                repaired = re.sub(r',\s*([\]}])', r'\1', repaired)
+                data = json.loads(repaired)
+            if not isinstance(data, dict):
+                return None
+
+            raw_nodes = data.get("nodes") or []
+            nodes_out: list[dict[str, Any]] = []
+            valid_ids: set[str] = set()
+            label_to_id: dict[str, str] = {}
+            for idx, nd in enumerate(raw_nodes[:20]):
+                if not isinstance(nd, dict):
+                    continue
+                lbl = str(nd.get("label") or "").strip()[:28]
+                if not lbl:
+                    continue
+                nid = str(nd.get("id") or f"n{idx + 1}").strip()
+                if nid in valid_ids:
+                    nid = f"n{idx + 1}"
+                valid_ids.add(nid)
+                label_to_id[lbl] = nid
+                cat = str(nd.get("category") or "概念").strip()[:12]
+                wt = max(1, min(6, int(nd.get("weight") or 2)))
+                nodes_out.append(
+                    {
+                        "id": nid,
+                        "label": lbl,
+                        "category": cat,
+                        "weight": wt,
+                        "desc": str(nd.get("desc") or "").strip()[:140],
+                    }
+                )
+
+            edges_out: list[dict[str, Any]] = []
+            seen_edges: set[tuple[str, str, str]] = set()
+            for ed in (data.get("edges") or [])[:30]:
+                if not isinstance(ed, dict):
+                    continue
+                src = str(ed.get("source") or "").strip()
+                tgt = str(ed.get("target") or "").strip()
+                src = src if src in valid_ids else label_to_id.get(src, "")
+                tgt = tgt if tgt in valid_ids else label_to_id.get(tgt, "")
+                rel = str(ed.get("relation") or "关联").strip()[:14]
+                if src and tgt and src != tgt and (src, tgt, rel) not in seen_edges:
+                    seen_edges.add((src, tgt, rel))
+                    edges_out.append({"source": src, "target": tgt, "relation": rel})
+
+            if len(nodes_out) < 3:
+                return None
+            return {
+                "title": str(data.get("title") or "文献关联知识图谱").strip()[:60],
+                "summary": str(data.get("summary") or "").strip()[:360],
+                "nodes": nodes_out,
+                "edges": edges_out,
+            }
+        except Exception as exc:
+            logger.debug("KG extraction skipped: %s", exc)
+            return None
 
     @staticmethod
     def _score_rag_entries(
@@ -1326,14 +1692,17 @@ class PaddleAIService:
     def stream_global_rag(
         self,
         question: str,
+        session_id: str = "",
         scope_mode: str = "all",
         document_ids: list[str] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
         rag_overrides: dict[str, Any] | None = None,
     ) -> Iterator[str]:
-        """Agentic cross-lingual multi-round RAG workflow: plan -> retrieve -> reflect -> answer-first -> evidence."""
+        """Agentic cross-lingual multi-round RAG with memory, attachments, image retrieval, and conditional KG."""
         q = (question or "").strip()
-        if not q:
-            yield f"data: {json.dumps({'type': 'error', 'message': '请输入检索或提问内容'}, ensure_ascii=False)}\n\n"
+        att_list = attachments or []
+        if not q and not att_list:
+            yield f"data: {json.dumps({'type': 'error', 'message': '请输入提问内容或上传图片/文档附件'}, ensure_ascii=False)}\n\n"
             return
 
         t_start = time.perf_counter()
@@ -1353,6 +1722,10 @@ class PaddleAIService:
         include_bilingual = bool(cfg.get("include_bilingual_evidence", True))
         show_process = bool(cfg.get("show_evidence_process", True))
         agent_multi_round = bool(cfg.get("agent_multi_round", True))
+        enable_memory = bool(cfg.get("enable_memory", True))
+        memory_turns = max(0, min(20, int(cfg.get("memory_turns", 6))))
+        include_images = bool(cfg.get("include_images", True))
+        kg_mode = str(cfg.get("kg_mode", "auto"))
 
         target_ids = document_ids if (scope_mode in ("selected", "current") and document_ids) else None
         docs, blocks = db.query_rag_corpus(target_ids)
@@ -1360,9 +1733,56 @@ class PaddleAIService:
             yield f"data: {json.dumps({'type': 'error', 'message': '所选范围内暂无已解析文档，请先上传或调整筛选范围'}, ensure_ascii=False)}\n\n"
             return
 
+        # Resolve or create conversation session & load conversation memory BEFORE saving user turn
+        sid = (session_id or "").strip()
+        if not sid:
+            sid = str(uuid.uuid4())
+            session_obj = db.create_rag_session(sid, title=(q or "附件分析对话")[:42], scope_mode=scope_mode, document_ids=document_ids)
+        else:
+            session_obj = db.get_rag_session(sid) or db.create_rag_session(
+                sid, title=(q or "附件分析对话")[:42], scope_mode=scope_mode, document_ids=document_ids
+            )
+        yield f"data: {json.dumps({'type': 'session', 'session': session_obj}, ensure_ascii=False)}\n\n"
+
+        prior_history = db.list_rag_messages(session_id=sid, limit=60) if (enable_memory and memory_turns > 0) else []
+        recent_history = [m for m in prior_history if (m.get("content") or "").strip()][-(memory_turns * 2) :]
+        memory_summary_lines: list[str] = []
+        for hm in recent_history[-6:]:
+            role_lbl = "用户" if hm.get("role") == "user" else "助手"
+            memory_summary_lines.append(f"- {role_lbl}：{str(hm.get('content') or '')[:180]}")
+        memory_summary = "\n".join(memory_summary_lines)
+
         doc_map = {d["id"]: d for d in docs}
         resolved_ids = [d["id"] for d in docs]
-        db.add_rag_message(str(uuid.uuid4()), "user", q, scope_mode, resolved_ids, [], "")
+        db.add_rag_message(
+            str(uuid.uuid4()),
+            "user",
+            q,
+            scope_mode,
+            resolved_ids,
+            [],
+            "",
+            session_id=sid,
+            attachments=att_list,
+        )
+
+        # Build attachment context & enriched query text for retrieval
+        att_blocks: list[str] = []
+        att_search_parts: list[str] = []
+        for idx_a, att in enumerate(att_list, 1):
+            fname = str(att.get("filename") or f"附件{idx_a}")
+            kind_lbl = "上传图片" if att.get("kind") == "image" else "上传文档"
+            ext_txt = str(att.get("extracted_text") or "").strip()
+            tr_txt = str(att.get("translated_text") or "").strip()
+            if ext_txt or tr_txt:
+                body_a = f"中文译文：{tr_txt[:1500]}\n原文：{ext_txt[:1800]}" if (tr_txt and ext_txt and tr_txt != ext_txt) else (tr_txt or ext_txt)[:2400]
+                att_blocks.append(f"[用户{kind_lbl} #{idx_a}：《{fname}》]\n{body_a}")
+                att_search_parts.append(f"{fname} {tr_txt[:500]} {ext_txt[:500]}")
+            else:
+                att_blocks.append(f"[用户{kind_lbl} #{idx_a}：《{fname}》（暂无提取文字）]")
+                att_search_parts.append(fname)
+
+        enriched_query = q if not att_search_parts else f"{q}\n" + "\n".join(att_search_parts)
 
         from app.services.language_detector import get_language_meta
 
@@ -1381,20 +1801,30 @@ class PaddleAIService:
 
         agent_steps: list[dict[str, Any]] = []
 
-        # === Agent Step 1: Problem Parsing, Sub-task Decomposition & Cross-lingual Strategy ===
+        # === Agent Step 1: Problem Parsing, Memory Resolution, KG Decision & Cross-lingual Strategy ===
         step1_t0 = time.perf_counter()
+        mem_badge = f"已记忆 {len(recent_history) // 2} 轮对话" if (enable_memory and recent_history) else ("记忆开启(新会话)" if enable_memory else "无记忆模式")
         step1_running = {
             "step": "plan",
             "title": "问题解析与任务规划",
             "status": "running",
-            "thought": f"正在分析问题意图、拆解研究维度，并针对馆藏 {len(docs)} 篇多语种文献规划跨语种检索词...",
+            "thought": f"正在分析问题意图（{mem_badge}）、拆解研究维度，并评估是否构建知识图谱及多语种检索词...",
         }
         yield f"data: {json.dumps({'type': 'agent_step', 'step': step1_running}, ensure_ascii=False)}\n\n"
 
-        base_strong, base_bigrams, base_chars = self._tokenize_multilingual(q)
-        plan = self._agent_plan_query(q, doc_count=len(docs), lang_counts=lang_counts, cross_lingual_expand=cross_lingual_expand)
+        base_strong, base_bigrams, base_chars = self._tokenize_multilingual(enriched_query[:800])
+        plan = self._agent_plan_query(
+            q,
+            doc_count=len(docs),
+            lang_counts=lang_counts,
+            cross_lingual_expand=cross_lingual_expand,
+            memory_summary=memory_summary,
+            kg_mode=kg_mode,
+        )
         cross_map: dict[str, list[str]] = plan.get("cross_lingual_terms") or {}
         sub_queries: list[dict[str, Any]] = plan.get("sub_queries") or []
+        should_render_kg = bool(plan.get("needs_kg", False)) and kg_mode != "off"
+        kg_reason = str(plan.get("kg_reason") or "")
 
         weighted_terms: dict[str, tuple[float, bool]] = {}
         for t in base_strong:
@@ -1414,15 +1844,16 @@ class PaddleAIService:
         for ch in base_chars:
             weighted_terms.setdefault(ch, (0.6, False))
 
+        kg_badge = "将构建知识图谱" if should_render_kg else "纯图文报告模式"
         step1_done = {
             "step": "plan",
             "title": "问题解析与任务规划",
             "status": "done",
             "duration_ms": round((time.perf_counter() - step1_t0) * 1000),
             "intent": plan.get("intent", ""),
-            "thought": plan.get("thinking", ""),
+            "thought": f"{plan.get('thinking', '')}（图谱评估：{kg_reason}）".strip(),
             "sub_queries": [sq["title"] for sq in sub_queries],
-            "badges": [f"子任务 {len(sub_queries)} 项", f"覆盖语种词表 {len([v for v in cross_map.values() if v])} 种"],
+            "badges": [f"子任务 {len(sub_queries)} 项", mem_badge, kg_badge],
         }
         agent_steps.append(step1_done)
         yield f"data: {json.dumps({'type': 'agent_step', 'step': step1_done}, ensure_ascii=False)}\n\n"
@@ -1680,15 +2111,37 @@ class PaddleAIService:
             ),
         }.get(detail_level, "请用规范 Markdown 格式全面作答并标注出处。")
 
+        # Retrieve relevant figures & original page images from matched literature
+        retrieved_images = (
+            self._collect_rag_images(blocks, picked, doc_map, enriched_query, weighted_terms, max_images=8)
+            if include_images
+            else []
+        )
+        image_hint_lines = [
+            f"- [图#{im['rank']} | {'插图裁剪' if im['kind'] == 'figure' else '文献原页'} | 《{im['filename']}》 第 {im['page_number']} 页] URL: {im['url']} | 说明: {im['caption'][:120]}"
+            for im in retrieved_images
+        ]
+        image_prompt_block = (
+            "\n可引用渲染的馆藏文献图片/插图资源（若正文中合适插图互证，请直接使用 Markdown 图片语法 `![图注说明](URL)` 嵌入对应位置）：\n"
+            + "\n".join(image_hint_lines)
+            + "\n"
+            if image_hint_lines
+            else ""
+        )
+
         summary_block = ("\n相关命中文档摘要参考：\n" + "\n".join(matched_summaries) + "\n") if matched_summaries else ""
+        att_prompt_block = ("\n【用户随问上传的图片/文档内容】\n" + "\n\n".join(att_blocks) + "\n") if att_blocks else ""
         expanded_preview = {k: v for k, v in cross_map.items() if v}
 
         step4_running = {
             "step": "synthesize",
             "title": "长篇 Markdown 综合撰写",
             "status": "running",
-            "thought": f"规划、多轮检索与核验已全部完成（耗时 {retrieval_ms} ms），正在先流式输出完整回答正文（含 Markdown 表格与结构化分析），生成结束后自动呈现全部检索依据...",
-            "badges": [f"输出上限 {max_tokens} tokens", "Markdown 表格与引文"],
+            "thought": (
+                f"规划、多轮检索与图片召回已全部完成（耗时 {retrieval_ms} ms，命中图片 {len(retrieved_images)} 张），"
+                "正在先流式输出完整图文回答正文，生成结束后自动呈现检索依据与知识图谱..."
+            ),
+            "badges": [f"输出上限 {max_tokens} tokens", f"关联图片 {len(retrieved_images)} 张"],
         }
         agent_steps.append(step4_running)
         yield f"data: {json.dumps({'type': 'agent_step', 'step': step4_running}, ensure_ascii=False)}\n\n"
@@ -1706,6 +2159,10 @@ class PaddleAIService:
             "cross_lingual_terms": expanded_preview,
             "agent_intent": plan.get("intent", ""),
             "agent_steps": agent_steps,
+            "images": retrieved_images,
+            "memory_used_turns": len(recent_history) // 2,
+            "needs_kg": should_render_kg,
+            "kg_reason": kg_reason,
             "settings": {
                 "top_k": top_k,
                 "max_per_doc": max_per_doc,
@@ -1716,6 +2173,9 @@ class PaddleAIService:
                 "cross_lingual_expand": cross_lingual_expand,
                 "show_evidence_process": show_process,
                 "agent_multi_round": agent_multi_round,
+                "enable_memory": enable_memory,
+                "include_images": include_images,
+                "kg_mode": kg_mode,
             },
         }
 
@@ -1724,28 +2184,42 @@ class PaddleAIService:
             catalog_str += f"……（共计 {len(docs)} 篇）"
 
         prompt = (
-            f"【智能体检索概览】共扫描 {len(docs)} 篇馆藏文献、{len(entries)} 个有效文本块，经两轮跨语种召回锁定 {len(picked)} 条高相关依据（覆盖 {len(matched_doc_ids)} 篇文献）。\n"
+            f"【智能体检索概览】共扫描 {len(docs)} 篇馆藏文献、{len(entries)} 个有效文本块，经两轮跨语种召回锁定 {len(picked)} 条高相关依据（覆盖 {len(matched_doc_ids)} 篇文献）及 {len(retrieved_images)} 张关联文献图片。\n"
             f"【智能体研究大纲】目标：{plan.get('intent', '')}\n{outline_str}\n"
             f"【馆藏文献样例】{catalog_str}\n"
-            f"{summary_block}\n"
+            f"{summary_block}"
+            f"{att_prompt_block}"
+            f"{image_prompt_block}\n"
             f"【输出规范与要求】\n{detail_instruction}\n\n"
             "以下是按相关度排序的双语检索依据片段（含编号、相似度、语种、文件名、页码与双语文本）：\n\n"
             + "\n\n".join(context_lines)
             + f"\n\n用户问题：{q}"
         )
-        messages = [
+
+        messages: list[dict[str, str]] = [
             {
                 "role": "system",
                 "content": (
-                    "你是“文澜智析”跨语种多文档研究智能体。请严格基于双语检索依据撰写规范的 Markdown 研究报告，"
-                    "善用标题层级、加粗重点、Markdown 对比表格与引文标注，做到全面详尽、逻辑自洽、完整收尾，绝不虚构原文不存在的内容。"
+                    "你是“文澜智析”跨语种多文档研究智能体。请严格基于双语检索依据、关联图片资源、用户附件及对话记忆撰写规范的 Markdown 研究报告，"
+                    "善用标题层级、加粗重点、Markdown 对比表格、内嵌文献图片 `![图注](url)` 与引文标注，做到全面详尽、逻辑自洽、完整收尾，绝不虚构原文不存在的内容。"
                 ),
-            },
-            {"role": "user", "content": prompt},
+            }
         ]
+        # Inject prior conversation memory turns (compressed concisely) like ChatGPT
+        for hm in recent_history:
+            h_role = "assistant" if hm.get("role") == "assistant" else "user"
+            h_txt = str(hm.get("content") or "").strip()
+            if h_txt:
+                messages.append({"role": h_role, "content": h_txt[:1200]})
+        messages.append({"role": "user", "content": prompt})
 
         runtime_info = self.resolve_runtime_llm("general")
         char_limit = 16000 if runtime_info["is_local"] else 38000
+        kg_cb = (
+            (lambda full_ans: self._extract_rag_knowledge_graph(q, full_ans, citations, kg_reason=kg_reason))
+            if should_render_kg
+            else None
+        )
         yield from self._stream_sse_chat(
             messages,
             citations,
@@ -1758,13 +2232,15 @@ class PaddleAIService:
                 citations,
                 lbl,
                 rag_trace=rag_trace,
+                session_id=sid,
             ),
             max_tokens=max_tokens,
             temperature=temperature,
             char_limit_override=char_limit,
-            rag_trace=rag_trace if show_process else {"agent_steps": agent_steps},
+            rag_trace=rag_trace,
             emit_citations_after=True,
             synth_step_base=step4_running,
+            kg_extractor=kg_cb,
         )
 
 

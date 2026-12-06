@@ -229,10 +229,14 @@ export interface RagSettings {
   show_evidence_process: boolean
   show_agent_thinking: boolean
   agent_multi_round: boolean
+  enable_memory: boolean
+  memory_turns: number
+  include_images: boolean
+  kg_mode: 'auto' | 'always' | 'off'
 }
 
 export interface AgentStep {
-  step: 'plan' | 'retrieve' | 'reflect' | 'synthesize' | string
+  step: 'plan' | 'retrieve' | 'reflect' | 'synthesize' | 'kg' | string
   title: string
   status: 'running' | 'done' | string
   duration_ms?: number
@@ -240,6 +244,64 @@ export interface AgentStep {
   thought?: string
   sub_queries?: string[]
   badges?: string[]
+}
+
+export interface RagRetrievedImage {
+  rank: number
+  kind: 'figure' | 'page' | string
+  url: string
+  document_id: string
+  filename: string
+  page_index: number
+  page_number: number
+  block_id: string
+  caption: string
+  similarity?: number
+}
+
+export interface KgNode {
+  id: string
+  label: string
+  category: string
+  weight?: number
+  desc?: string
+}
+
+export interface KgEdge {
+  source: string
+  target: string
+  relation: string
+}
+
+export interface KnowledgeGraphData {
+  title: string
+  summary?: string
+  nodes: KgNode[]
+  edges: KgEdge[]
+}
+
+export interface RagAttachment {
+  id: string
+  filename: string
+  kind: 'image' | 'document' | string
+  mime_type?: string
+  url: string
+  extracted_text?: string
+  translated_text?: string
+  preview_text?: string
+  char_count?: number
+  language_name?: string
+}
+
+export interface RagSession {
+  id: string
+  title: string
+  scope_mode: string
+  document_ids: string[]
+  message_count: number
+  preview: string
+  created_at: string
+  updated_at: string
 }
 
 export interface RagTrace {
@@ -255,17 +317,24 @@ export interface RagTrace {
   cross_lingual_terms?: Record<string, string[]>
   agent_intent?: string
   agent_steps?: AgentStep[]
+  images?: RagRetrievedImage[]
+  knowledge_graph?: KnowledgeGraphData
+  memory_used_turns?: number
+  needs_kg?: boolean
+  kg_reason?: string
   settings?: Partial<RagSettings>
 }
 
 export interface GlobalRagMessage {
   id: string
+  session_id?: string
   role: 'user' | 'assistant'
   content: string
   scope_mode: 'all' | 'selected' | 'current' | string
   document_ids: string[]
   citations: RagCitation[]
   rag_trace?: RagTrace
+  attachments?: RagAttachment[]
   model_label: string
   created_at: string
 }
