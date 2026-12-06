@@ -700,4 +700,39 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
   flex: 1;
   min-width: 0;
 }
+
+@media (max-width: 768px) {
+  .rag-fab {
+    display: none;
+  }
+  .rag-float {
+    left: 0 !important;
+    top: var(--header-h) !important;
+    width: 100% !important;
+    height: calc(100dvh - var(--header-h)) !important;
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+  }
+  .resize-handle {
+    display: none;
+  }
+  .rag-head {
+    cursor: default;
+    padding: 10px 12px;
+  }
+  .rag-controls {
+    padding: 10px 12px;
+  }
+  .ctrl-select {
+    flex: 1 1 100%;
+  }
+  .rag-msgs {
+    padding: 12px;
+  }
+  .rag-input-bar {
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  }
+}
 </style>

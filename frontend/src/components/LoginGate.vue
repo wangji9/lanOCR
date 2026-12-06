@@ -67,11 +67,12 @@ async function submit() {
 <style scoped>
 .login-gate {
   min-height: 100vh;
-  width: 100vw;
+  min-height: 100dvh;
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: 20px;
   background:
     radial-gradient(60% 55% at 18% 22%, rgba(52, 86, 209, 0.14) 0%, rgba(52, 86, 209, 0) 70%),
     radial-gradient(50% 55% at 86% 24%, rgba(56, 139, 253, 0.13) 0%, rgba(56, 139, 253, 0) 72%),
@@ -125,9 +126,9 @@ async function submit() {
   display: flex;
   gap: 8px;
 }
-
 .pw-input {
   flex: 1;
+  min-width: 0;
   height: 44px;
 }
 

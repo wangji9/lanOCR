@@ -55,7 +55,7 @@ export const useOcrStore = defineStore('ocr', () => {
   const view = ref<'home' | 'library' | 'workspace' | 'settings'>('home')
   const sidebarOpen = ref(typeof window !== 'undefined' ? window.innerWidth >= 1100 : true)
   const configDrawerOpen = ref(false)
-  const mobilePane = ref<'source' | 'result'>('source')
+  const mobilePane = ref<'source' | 'result' | 'translate'>('source')
 
   const imageKind = ref<'preprocessed' | 'original'>('preprocessed')
   const resultTab = ref<WorkspaceTab>('doc')

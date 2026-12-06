@@ -235,6 +235,7 @@ async function applyAndReprocess() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
 .field-row .select {
   min-width: 210px;
@@ -326,5 +327,21 @@ async function applyAndReprocess() {
   justify-content: flex-end;
   gap: 10px;
   background: var(--c-bg);
+}
+
+@media (max-width: 480px) {
+  .drawer-head,
+  .drawer-body,
+  .drawer-foot {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .drawer-tabs {
+    padding: 10px 14px 0;
+  }
+  .field-row .select {
+    min-width: 0;
+    width: 100%;
+  }
 }
 </style>

@@ -322,7 +322,7 @@ async function copyBlock(blk: BlockItem) {
 }
 
 .progress-card {
-  width: 340px;
+  width: min(340px, 100%);
   padding: 20px;
   background: var(--c-panel);
   border: 1px solid var(--c-border);
@@ -504,5 +504,43 @@ async function copyBlock(blk: BlockItem) {
   height: 18px;
   background: var(--c-border);
   margin: 0 4px;
+}
+
+@media (max-width: 960px) {
+  .source-pane {
+    border-right: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .pane-bar {
+    padding: 0 8px;
+    gap: 6px;
+  }
+  .bar-left {
+    gap: 6px;
+  }
+  .canvas-area {
+    padding: 10px 8px 72px;
+  }
+  .float-controls {
+    max-width: calc(100% - 12px);
+    padding: 3px 6px;
+    gap: 2px;
+  }
+  .float-controls .icon-btn {
+    width: 30px;
+    height: 30px;
+  }
+  .page-jump-btn {
+    height: 28px;
+    padding: 0 8px;
+  }
+  .zoom-num {
+    padding: 0 4px;
+  }
+  .divider {
+    margin: 0 2px;
+  }
 }
 </style>

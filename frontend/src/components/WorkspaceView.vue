@@ -7,7 +7,14 @@
           原文对照
         </button>
         <button :class="{ on: store.mobilePane === 'result' }" @click="store.mobilePane = 'result'">
-          解析与翻译
+          {{ isThreeCol ? '识别原文' : '解析与翻译' }}
+        </button>
+        <button
+          v-if="isThreeCol"
+          :class="{ on: store.mobilePane === 'translate' }"
+          @click="store.mobilePane = 'translate'"
+        >
+          中文译文
         </button>
       </div>
     </div>
@@ -25,7 +32,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import SourcePane from './SourcePane.vue'
 import ResultPane from './ResultPane.vue'
 import TranslatePane from './TranslatePane.vue'
@@ -33,6 +40,12 @@ import { useOcrStore } from '@/stores/ocrStore'
 
 const store = useOcrStore()
 const isThreeCol = computed(() => store.resultTab === 'translate')
+
+watch(isThreeCol, (active) => {
+  if (!active && store.mobilePane === 'translate') {
+    store.mobilePane = 'result'
+  }
+})
 </script>
 
 <style scoped>
@@ -76,6 +89,7 @@ const isThreeCol = computed(() => store.resultTab === 'translate')
   .mobile-switch {
     display: flex;
     justify-content: center;
+    padding: 6px 10px;
   }
   .split,
   .split.three-col {
@@ -85,10 +99,14 @@ const isThreeCol = computed(() => store.resultTab === 'translate')
   .split.mobile-source .pane-right {
     display: none;
   }
-  .split.mobile-result .pane-left {
+  .split.mobile-result .pane-left,
+  .split.mobile-result .pane-right,
+  .split.three-col.mobile-result .pane-left,
+  .split.three-col.mobile-result .pane-right {
     display: none;
   }
-  .split.three-col.mobile-result .pane-left {
+  .split.mobile-translate .pane-left,
+  .split.mobile-translate .pane-center {
     display: none;
   }
 }

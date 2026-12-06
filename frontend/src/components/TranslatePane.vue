@@ -329,6 +329,7 @@ async function copyTranslations() {
   border-radius: 4px;
   line-height: 1.3;
   white-space: nowrap;
+  z-index: 4;
   pointer-events: none;
 }
 
@@ -358,5 +359,28 @@ async function copyTranslations() {
   border: 1px solid var(--c-border-strong);
   padding: 8px 10px;
   text-align: left;
+}
+
+@media (max-width: 960px) {
+  .translate-pane {
+    border-left: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .pane-bar {
+    padding: 0 10px;
+    gap: 6px;
+  }
+  .pane-body {
+    padding: 12px 12px 28px;
+  }
+  .export-zh-btn {
+    padding: 0 10px;
+    font-size: 13px;
+  }
+  .trans-block {
+    padding: 8px 10px;
+  }
 }
 </style>

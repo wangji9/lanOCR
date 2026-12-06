@@ -68,8 +68,9 @@ onUnmounted(() => {
 
 <style scoped>
 .shell {
-  width: 100vw;
+  width: 100%;
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -101,10 +102,20 @@ onUnmounted(() => {
 
 .boot-wait {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
   color: var(--c-text-2);
   background: var(--c-bg);
+}
+
+@media (max-width: 640px) {
+  .toast {
+    top: calc(var(--header-h) + 8px);
+    left: 12px;
+    right: 12px;
+    justify-content: space-between;
+  }
 }
 </style>

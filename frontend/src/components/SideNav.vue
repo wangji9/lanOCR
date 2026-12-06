@@ -324,8 +324,14 @@ function statusClass(doc: DocumentSummary): string {
     top: var(--header-h);
     bottom: 0;
     left: 0;
+    width: min(300px, 84vw);
+    padding-bottom: env(safe-area-inset-bottom);
     z-index: 40;
     box-shadow: 4px 0 16px rgba(0, 0, 0, 0.12);
+  }
+  .del {
+    visibility: visible;
+    opacity: 0.72;
   }
   .scrim {
     display: block;

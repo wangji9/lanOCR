@@ -345,6 +345,22 @@ async function confirm() {
 }
 
 @media (max-width: 600px) {
+  .backdrop {
+    padding: 10px;
+  }
+  .modal {
+    max-height: 90dvh;
+  }
+  .modal-head,
+  .modal-foot {
+    padding: 12px 14px;
+  }
+  .modal-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px;
+    gap: 14px;
+  }
   .layout-grid,
   .format-grid,
   .sec-grid {

@@ -563,7 +563,7 @@ async function batchDelete() {
 
 .lib-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 16px;
 }
 .empty-box {
@@ -760,11 +760,42 @@ async function batchDelete() {
   }
 }
 @media (max-width: 600px) {
+  .lib-view {
+    padding: 12px 12px 24px;
+  }
   .viz-strip {
     grid-template-columns: 1fr;
   }
   .viz-wide {
     grid-column: span 1;
+  }
+  .filter-bar {
+    padding: 12px;
+  }
+  .search-wrap {
+    flex-wrap: wrap;
+  }
+  .s-icon {
+    top: 9px;
+  }
+  .s-input {
+    flex: 1 1 100%;
+  }
+  .filters-row .select {
+    flex: 1 1 calc(50% - 5px);
+    min-width: 0;
+  }
+  .card-foot {
+    flex-wrap: wrap;
+  }
+  .foot-btns {
+    flex-wrap: wrap;
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .edit-modal {
+    max-height: 90dvh;
+    overflow-y: auto;
   }
 }
 </style>

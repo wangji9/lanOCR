@@ -62,7 +62,8 @@
         @click="store.openGlobalRag()"
       >
         <Icon name="sparkles" :size="17" />
-        <span>全局智能问答</span>
+        <span class="rag-lbl-full">全局智能问答</span>
+        <span class="rag-lbl-short">问答</span>
       </button>
 
       <button
@@ -192,10 +193,53 @@ const activeApiText = computed(() => {
   padding: 0 16px;
   font-weight: 600;
 }
+.rag-lbl-short {
+  display: none;
+}
 
 @media (max-width: 720px) {
-  .header-api-btn {
+  .app-header {
+    padding: 0 10px 0 6px;
+    gap: 6px;
+  }
+  .left,
+  .right {
+    gap: 6px;
+  }
+  .right {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .right::-webkit-scrollbar {
     display: none;
+  }
+  .brand-svg {
+    width: 28px;
+    height: 28px;
+  }
+  .brand-name {
+    font-size: 16px;
+    letter-spacing: 0.02em;
+  }
+  .header-api-btn,
+  .proc-badge {
+    display: none;
+  }
+  .header-ctrl-btn,
+  .header-resume-btn,
+  .header-rag-btn {
+    height: 32px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 520px) {
+  .rag-lbl-full {
+    display: none;
+  }
+  .rag-lbl-short {
+    display: inline;
   }
 }
 </style>

@@ -571,7 +571,7 @@ async function onDrop(ev: DragEvent) {
 
 .doc-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -618,5 +618,40 @@ async function onDrop(ev: DragEvent) {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (max-width: 640px) {
+  .home {
+    padding: 20px 14px 36px;
+  }
+  .hero {
+    gap: 18px;
+  }
+  .dropcard {
+    padding: 24px 16px;
+    gap: 14px;
+  }
+  .upload-icon {
+    width: 48px;
+    height: 48px;
+  }
+  .controls-row {
+    width: 100%;
+    gap: 8px;
+  }
+  .controls-row .btn {
+    flex: 1 1 130px;
+  }
+  .recent-head {
+    flex-wrap: wrap;
+  }
+  .ignored-search-row {
+    flex-wrap: wrap;
+  }
+  .ig-reason {
+    max-width: 44%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 </style>

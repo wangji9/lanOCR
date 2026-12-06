@@ -483,6 +483,9 @@ function isHighlighted(id: string): boolean {
 
 function openTranslateTab() {
   store.resultTab = 'translate'
+  if (typeof window !== 'undefined' && window.innerWidth <= 960) {
+    store.mobilePane = 'translate'
+  }
   if (doc.value && doc.value.translation_status === 'none' && doc.value.status === 'completed') {
     store.triggerTranslate(false)
   }
@@ -719,7 +722,7 @@ async function copyAll() {
 }
 
 .progress-card {
-  width: 340px;
+  width: min(340px, 100%);
   padding: 20px;
   background: var(--c-bg);
   border: 1px solid var(--c-border);
@@ -1042,6 +1045,27 @@ async function copyAll() {
   }
   .doc-search-input {
     width: 140px;
+  }
+}
+
+@media (max-width: 600px) {
+  .result-body {
+    padding: 12px 12px 28px;
+  }
+  .doc-search-bar {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+  }
+  .doc-search-input {
+    flex: 1 1 160px;
+    width: auto;
+  }
+  .msg-bubble {
+    max-width: 94%;
+    padding: 10px 12px;
+  }
+  .res-block {
+    padding: 8px 10px;
   }
 }
 </style>

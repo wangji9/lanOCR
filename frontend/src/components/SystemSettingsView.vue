@@ -854,7 +854,7 @@ onUnmounted(() => {
 
 .profiles-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 14px;
 }
 .prof-card {
@@ -1056,11 +1056,47 @@ onUnmounted(() => {
 }
 
 @media (max-width: 640px) {
+  .settings-view {
+    padding: 14px 12px 28px;
+  }
+  .settings-inner {
+    gap: 20px;
+  }
+  .pref-card {
+    padding: 14px 14px;
+  }
   .form-grid {
     grid-template-columns: 1fr;
   }
   .f-span {
     grid-column: span 1;
+  }
+  .pref-row .select,
+  .log-lvl,
+  .log-search {
+    min-width: 0;
+    width: 100%;
+  }
+  .vram-summary-strip {
+    gap: 8px 14px;
+  }
+  .vram-proc-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .proc-actions {
+    justify-content: space-between;
+    width: 100%;
+  }
+  .proc-mem {
+    min-width: 0;
+    text-align: left;
+  }
+  .log-console {
+    height: 260px;
+    padding: 10px;
+    font-size: 12px;
   }
 }
 
