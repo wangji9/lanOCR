@@ -60,7 +60,7 @@ export const useOcrStore = defineStore('ocr', () => {
   const imageKind = ref<'preprocessed' | 'original'>('preprocessed')
   const resultTab = ref<WorkspaceTab>('doc')
   const reader = ref<ReaderSettings>({
-    fontPreset: 'serif',
+    fontPreset: 'sans',
     fontSizePt: 15,
     lineHeight: 1.8,
     paperTheme: 'white',

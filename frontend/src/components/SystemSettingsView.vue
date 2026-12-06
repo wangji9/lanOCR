@@ -1,27 +1,59 @@
 <template>
   <main class="settings-view">
     <div class="settings-inner">
-      <!-- Public Tunnel & Access Password Security -->
-      <section class="section">
-        <div class="sec-head">
-          <h2>公网内网穿透与访问密码设置</h2>
-          <button class="btn" :disabled="tunnelLoading" @click="fetchTunnel">
-            <Icon name="refresh" :size="16" />
-            {{ tunnelLoading ? '刷新中...' : '刷新穿透状态' }}
-          </button>
+      <!-- Top Full-Width Header & Live Telemetry Strip -->
+      <header class="overview-bar">
+        <div class="overview-title">
+          <h1>系统与模型设置中心</h1>
+          <p class="overview-sub">公网内网穿透 · 访问安全门禁 · AI 引擎调度 · GPU 显存监控 · 后台日志诊断</p>
         </div>
+        <div class="overview-pills">
+          <div class="ov-pill">
+            <span class="ov-k">公网穿透</span>
+            <strong :class="{ 'ok-txt': tunnelInfo?.running }">
+              {{ tunnelInfo?.running ? (tunnelInfo.mode === 'named' ? '正式域名在线' : '临时隧道在线') : '未启动' }}
+            </strong>
+          </div>
+          <div class="ov-pill">
+            <span class="ov-k">本项目显存</span>
+            <strong :class="{ 'ok-txt': (vramInfo?.project_used_mb ?? 0) === 0 }">
+              {{ vramInfo ? `${vramInfo.project_used_mb} MiB` : '检测中...' }}
+            </strong>
+          </div>
+          <div class="ov-pill">
+            <span class="ov-k">OCR 引擎</span>
+            <strong :class="{ 'ok-txt': store.systemStatus?.vllm_connected }">
+              {{ store.systemStatus?.vllm_connected ? 'vLLM 在线' : '按需待命' }}
+            </strong>
+          </div>
+        </div>
+      </header>
 
-        <div class="pref-card">
-          <div class="pref-row">
+      <!-- Row 1: Public Tunnel & Access Security (Full-Width 2-Column Balanced Grid) -->
+      <div class="split-2col">
+        <section class="panel-card">
+          <div class="card-head">
             <div>
+              <h2>公网内网穿透配置</h2>
+              <p class="card-sub">绑定 Cloudflare 隧道与自定义域名访问</p>
+            </div>
+            <button class="btn btn-sm" :disabled="tunnelLoading" @click="fetchTunnel">
+              <Icon name="refresh" :size="15" />
+              {{ tunnelLoading ? '刷新中...' : '刷新状态' }}
+            </button>
+          </div>
+
+          <div class="status-banner">
+            <span class="status-dot" :class="{ on: tunnelInfo?.running }" />
+            <div class="status-txt">
               <div class="row-title">
-                内网穿透状态：
+                当前状态：
                 <strong :class="{ 'ok-txt': tunnelInfo?.running }">
                   {{ tunnelInfo?.running ? (tunnelInfo.mode === 'named' ? '已绑定正式域名隧道' : '临时公网隧道在线') : '未启动' }}
                 </strong>
               </div>
               <div class="row-sub">
-                当前公网地址：
+                公网访问地址：
                 <a
                   v-if="tunnelInfo?.public_url"
                   :href="tunnelInfo.public_url"
@@ -38,40 +70,52 @@
 
           <div class="form-grid">
             <label class="f-col">
-              <span>目标域名（阿里云实名并接入 Cloudflare 后生效）</span>
+              <span>目标域名（接入 Cloudflare 后生效）</span>
               <input v-model="tunnelForm.custom_domain" class="input" placeholder="humtextai.xyz" />
             </label>
             <label class="f-col">
-              <span>Cloudflare Tunnel Token（留空则使用临时快速隧道）</span>
+              <span>Cloudflare Tunnel Token（留空则用临时隧道）</span>
               <input
                 v-model="tunnelForm.cf_tunnel_token"
                 type="password"
                 class="input"
-                :placeholder="tunnelInfo?.has_token ? '已配置 Token，如需更换请粘贴新 Token...' : '在 Cloudflare Zero Trust 创建隧道后粘贴 Token...'"
+                :placeholder="tunnelInfo?.has_token ? '已配置 Token，如需更换请粘贴新 Token...' : '粘贴 Zero Trust Tunnel Token...'"
               />
             </label>
           </div>
-          <div class="form-foot">
-            <span v-if="tunnelMsg" class="sec-tip">{{ tunnelMsg }}</span>
-            <button
-              v-if="tunnelInfo?.has_token"
-              type="button"
-              class="btn"
-              :disabled="tunnelSaving"
-              @click="saveTunnel(true)"
-            >
-              切回临时隧道
-            </button>
-            <button type="button" class="btn btn-primary" :disabled="tunnelSaving" @click="saveTunnel(false)">
-              {{ tunnelSaving ? '正在应用隧道...' : '保存并切换穿透隧道' }}
-            </button>
-          </div>
-        </div>
 
-        <div class="pref-card">
-          <div class="row-title"><strong>修改工作台访问密码</strong></div>
-          <div class="form-grid">
-            <label v-if="store.authRequired" class="f-col">
+          <div class="card-foot">
+            <span v-if="tunnelMsg" class="sec-tip">{{ tunnelMsg }}</span>
+            <div class="foot-btn-group">
+              <button
+                v-if="tunnelInfo?.has_token"
+                type="button"
+                class="btn btn-sm"
+                :disabled="tunnelSaving"
+                @click="saveTunnel(true)"
+              >
+                切回临时隧道
+              </button>
+              <button type="button" class="btn btn-sm btn-primary" :disabled="tunnelSaving" @click="saveTunnel(false)">
+                {{ tunnelSaving ? '应用中...' : '保存并切换穿透隧道' }}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-card">
+          <div class="card-head">
+            <div>
+              <h2>工作台访问安全与密码</h2>
+              <p class="card-sub">保护公网/内网入口，防止未授权调用模型资源</p>
+            </div>
+            <span class="status-pill" :class="{ on: store.authRequired }">
+              {{ store.authRequired ? '密码门禁已开启' : '免密访问' }}
+            </span>
+          </div>
+
+          <div class="pw-grid">
+            <label v-if="store.authRequired" class="f-col pw-full">
               <span>当前访问密码</span>
               <input v-model="pwForm.current" type="password" class="input" placeholder="输入当前访问密码..." />
             </label>
@@ -84,50 +128,54 @@
               <input v-model="pwForm.confirm" type="password" class="input" placeholder="再次输入新密码..." />
             </label>
           </div>
-          <div class="form-foot">
-            <span v-if="pwMsg" class="sec-tip" :class="{ err: pwErr }">{{ pwMsg }}</span>
-            <button type="button" class="btn btn-primary" :disabled="pwSaving" @click="submitChangePassword">
-              {{ pwSaving ? '保存中...' : '更新访问密码' }}
-            </button>
-          </div>
-        </div>
-      </section>
 
-      <!-- ccswitch-style External AI API Switcher -->
-      <section class="section">
-        <div class="sec-head">
-          <h2>AI 模型切换中心（翻译 · 摘要 · RAG 问答）</h2>
-          <button class="btn btn-primary" @click="openNewProfile">
-            <Icon name="plus" :size="17" />
+          <div class="card-foot">
+            <span v-if="pwMsg" class="sec-tip" :class="{ err: pwErr }">{{ pwMsg }}</span>
+            <div class="foot-btn-group">
+              <button type="button" class="btn btn-sm btn-primary" :disabled="pwSaving" @click="submitChangePassword">
+                {{ pwSaving ? '保存中...' : '更新访问密码' }}
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Row 2: AI Model Switcher (Full-Width Multi-Column Panel) -->
+      <section class="panel-card">
+        <div class="card-head">
+          <div>
+            <h2>AI 模型切换中心（翻译 · 摘要 · RAG 问答）</h2>
+            <p class="card-sub">支持本地 Ollama 多语种模型与外部 OpenAI 兼容 API 一键热切换</p>
+          </div>
+          <button class="btn btn-sm btn-primary" @click="openNewProfile">
+            <Icon name="plus" :size="15" />
             新增外部 API 配置
           </button>
         </div>
 
         <div class="profiles-grid">
           <!-- Built-in Local Engine Card -->
-          <div
-            class="prof-card"
-            :class="{ active: activeId === 'local' }"
-          >
+          <div class="prof-card" :class="{ active: activeId === 'local' }">
             <div class="prof-top">
-              <div>
+              <div class="min-w0">
                 <div class="prof-name">服务器本地多语种引擎</div>
-                <div class="prof-sub">
-                  翻译：{{ store.systemStatus?.translate_model || 'hy-mt1.5:7b' }} · 问答/摘要：{{ store.systemStatus?.llm_model || 'qwen3:4b' }}
+                <div class="prof-tags">
+                  <span class="model-tag">翻译：{{ store.systemStatus?.translate_model || 'hy-mt1.5:7b' }}</span>
+                  <span class="model-tag">问答/摘要：{{ store.systemStatus?.llm_model || 'qwen3:4b' }}</span>
                 </div>
               </div>
               <span v-if="activeId === 'local'" class="active-badge">当前启用</span>
             </div>
             <div class="prof-actions">
               <button
-                class="btn"
+                class="btn btn-sm"
                 :class="{ 'btn-primary': activeId !== 'local' }"
                 :disabled="activeId === 'local'"
                 @click="switchProfile('local')"
               >
                 {{ activeId === 'local' ? '使用中' : '切换为本地模型' }}
               </button>
-              <button class="btn" :disabled="testingId === 'local'" @click="runSavedTest('local')">
+              <button class="btn btn-sm" :disabled="testingId === 'local'" @click="runSavedTest('local')">
                 {{ testingId === 'local' ? '检测中...' : '连通性检测' }}
               </button>
             </div>
@@ -153,18 +201,18 @@
 
             <div class="prof-actions">
               <button
-                class="btn"
+                class="btn btn-sm"
                 :class="{ 'btn-primary': !prof.is_active }"
                 :disabled="prof.is_active"
                 @click="switchProfile(prof.id)"
               >
                 {{ prof.is_active ? '使用中' : '切换启用' }}
               </button>
-              <button class="btn" :disabled="testingId === prof.id" @click="runSavedTest(prof.id)">
+              <button class="btn btn-sm" :disabled="testingId === prof.id" @click="runSavedTest(prof.id)">
                 {{ testingId === prof.id ? '检测中...' : '连通检测' }}
               </button>
-              <button class="btn" @click="editProfile(prof)">编辑</button>
-              <button class="btn btn-danger-outline" @click="removeProfile(prof.id)">删除</button>
+              <button class="btn btn-sm" @click="editProfile(prof)">编辑</button>
+              <button class="btn btn-sm btn-danger-outline" @click="removeProfile(prof.id)">删除</button>
             </div>
           </div>
         </div>
@@ -184,7 +232,7 @@
         </div>
 
         <!-- Add / Edit API Form -->
-        <div v-if="showForm" class="pref-card api-form">
+        <div v-if="showForm" class="sub-box api-form">
           <h3>{{ editingId ? '修改外部 API 配置' : '添加外部 API 配置（OpenAI 兼容接口）' }}</h3>
           <div class="form-grid">
             <label class="f-col">
@@ -195,58 +243,73 @@
               <span>模型 ID (Model)</span>
               <input v-model="form.model_name" class="input" placeholder="例如：deepseek-chat / qwen-plus / gpt-4o" />
             </label>
-            <label class="f-col f-span">
+            <label class="f-col">
               <span>Base URL</span>
               <input v-model="form.base_url" class="input" placeholder="例如：https://api.deepseek.com/v1" />
             </label>
-            <label class="f-col f-span">
+            <label class="f-col">
               <span>API Key{{ editingId ? '（留空则保留原密钥）' : '' }}</span>
               <input v-model="form.api_key" type="password" class="input" placeholder="sk-..." />
             </label>
           </div>
-          <div class="form-foot">
-            <button class="btn" :disabled="testingRaw" @click="runRawTest">
-              {{ testingRaw ? '正在测试连通性...' : '先测试连通性' }}
-            </button>
-            <button class="btn" @click="showForm = false">取消</button>
-            <button class="btn btn-primary" :disabled="savingProfile" @click="submitProfile">
-              {{ savingProfile ? '保存中...' : '保存配置' }}
-            </button>
+          <div class="card-foot">
+            <span />
+            <div class="foot-btn-group">
+              <button class="btn btn-sm" :disabled="testingRaw" @click="runRawTest">
+                {{ testingRaw ? '测试中...' : '测试连通性' }}
+              </button>
+              <button class="btn btn-sm" @click="showForm = false">取消</button>
+              <button class="btn btn-sm btn-primary" :disabled="savingProfile" @click="submitProfile">
+                {{ savingProfile ? '保存中...' : '保存配置' }}
+              </button>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- GPU VRAM On-Demand Management -->
-      <section class="section">
-        <div class="sec-head">
-          <h2>GPU 显存进程监控与释放</h2>
-          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-            <button class="btn" :disabled="vramLoading" @click="fetchVram">
-              <Icon name="refresh" :size="16" />
-              {{ vramLoading ? '查询中...' : '刷新进程' }}
-            </button>
-            <button class="btn btn-primary" :disabled="releasingVram" @click="releaseScope('all')">
-              <Icon name="cpu" :size="17" />
-              {{ releasingVram ? '释放中...' : '一键释放全部显存' }}
-            </button>
+      <!-- Row 3: GPU VRAM Monitor + OCR Engine & Preferences (Full-Width 2-Column Split) -->
+      <div class="split-gpu-pref">
+        <section class="panel-card">
+          <div class="card-head">
+            <div>
+              <h2>GPU 显存进程监控与释放</h2>
+              <p class="card-sub">实时观测各模型显存占用，支持单项释放与无操作自动休眠</p>
+            </div>
+            <div class="head-btn-group">
+              <button class="btn btn-sm" :disabled="vramLoading" @click="fetchVram">
+                <Icon name="refresh" :size="15" />
+                {{ vramLoading ? '查询中...' : '刷新进程' }}
+              </button>
+              <button class="btn btn-sm btn-primary" :disabled="releasingVram" @click="releaseScope('all')">
+                <Icon name="cpu" :size="15" />
+                {{ releasingVram ? '释放中...' : '一键释放全部显存' }}
+              </button>
+            </div>
           </div>
-        </div>
 
-        <div class="pref-card">
-          <div v-if="vramInfo" class="vram-summary-strip">
-            <div class="vram-metric">
-              <span>显卡设备：</span>
-              <strong>{{ vramInfo.gpu_name || 'GPU' }}</strong>
+          <div v-if="vramInfo" class="vram-meter-box">
+            <div class="vram-summary-strip">
+              <div class="vram-metric">
+                <span>显卡设备：</span>
+                <strong>{{ vramInfo.gpu_name || 'GPU' }}</strong>
+              </div>
+              <div class="vram-metric">
+                <span>本项目占用：</span>
+                <strong :class="{ 'ok-txt': vramInfo.project_used_mb === 0 }">
+                  {{ vramInfo.project_used_mb }} MiB
+                </strong>
+              </div>
+              <div class="vram-metric">
+                <span>整卡已用 / 总量：</span>
+                <strong>{{ vramInfo.gpu_used_mb }} / {{ vramInfo.gpu_total_mb }} MiB（剩余 {{ vramInfo.gpu_free_mb }} MiB）</strong>
+              </div>
             </div>
-            <div class="vram-metric">
-              <span>本项目占用：</span>
-              <strong :class="{ 'ok-txt': vramInfo.project_used_mb === 0 }">
-                {{ vramInfo.project_used_mb }} MiB
-              </strong>
-            </div>
-            <div class="vram-metric">
-              <span>整卡已用 / 总量：</span>
-              <strong>{{ vramInfo.gpu_used_mb }} / {{ vramInfo.gpu_total_mb }} MiB（剩余 {{ vramInfo.gpu_free_mb }} MiB）</strong>
+            <div class="vram-bar">
+              <i
+                :style="{
+                  width: `${Math.min(100, Math.round((vramInfo.gpu_used_mb / Math.max(1, vramInfo.gpu_total_mb)) * 100))}%`,
+                }"
+              />
             </div>
           </div>
 
@@ -294,195 +357,192 @@
 
           <div v-if="vramMsg" class="vram-msg">{{ vramMsg }}</div>
 
-          <div class="pref-row">
+          <div class="auto-rel-box">
+            <div class="pref-row">
+              <label class="toggle-row">
+                <input
+                  type="checkbox"
+                  :checked="store.systemStatus?.auto_release_vram ?? true"
+                  @change="onToggleAutoRelease"
+                />
+                <span>无任务闲置及关闭全部网页约 18 秒后自动释放全部显存（当前：{{ store.systemStatus?.vram_sleeping ? '已休眠 0 MiB' : '按需运行' }}）</span>
+              </label>
+
+              <select
+                class="select compact-select"
+                :value="store.systemStatus?.vram_idle_seconds ?? 180"
+                @change="onChangeIdleSec"
+              >
+                <option :value="60">闲置 1 分钟后释放</option>
+                <option :value="180">闲置 3 分钟后释放</option>
+                <option :value="300">闲置 5 分钟后释放</option>
+                <option :value="600">闲置 10 分钟后释放</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-card">
+          <div class="card-head">
             <div>
-              <div class="row-title">
-                关闭或闲置自动回收：
-                <strong :class="{ 'ok-txt': store.systemStatus?.vram_sleeping }">
-                  {{ store.systemStatus?.vram_sleeping ? '已休眠释放（0 MiB）' : '按需运行中' }}
-                </strong>
+              <h2>OCR 服务状态与排版偏好</h2>
+              <p class="card-sub">识别管线并发参数与阅读区默认风格</p>
+            </div>
+          </div>
+
+          <div class="cards-grid">
+            <div class="stat-card active">
+              <div class="card-top">
+                <span class="card-title">PaddleOCR-VL-1.8</span>
+                <span class="tag-pill">BF16</span>
               </div>
-              <div class="row-sub">
-                关闭所有网页标签约 18 秒后或达到闲置时长时，自动停止 vLLM 视觉容器、终止版面分析子进程并卸载 Ollama 大模型。
+              <div class="card-val">
+                {{ store.systemStatus?.vllm_connected ? 'OCR 识别在线' : '按需休眠/待命' }}
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="card-top">
+                <span class="card-title">多进程预处理</span>
+              </div>
+              <div class="card-val">{{ store.systemStatus?.preprocess_processes ?? 24 }} 进程</div>
+            </div>
+
+            <div class="stat-card">
+              <div class="card-top">
+                <span class="card-title">并发识别调度</span>
+              </div>
+              <div class="card-val">
+                {{ store.systemStatus?.ocr_workers ?? 12 }} 线程 · {{ store.systemStatus?.vl_rec_max_concurrency ?? 64 }} 并发
               </div>
             </div>
           </div>
 
-          <div class="pref-row">
-            <label class="toggle-row">
-              <input
-                type="checkbox"
-                :checked="store.systemStatus?.auto_release_vram ?? true"
-                @change="onToggleAutoRelease"
-              />
-              <span>无任务闲置及关闭全部网页时自动释放全部显存</span>
-            </label>
-
-            <select
-              class="select"
-              :value="store.systemStatus?.vram_idle_seconds ?? 180"
-              @change="onChangeIdleSec"
-            >
-              <option :value="60">闲置 1 分钟后释放</option>
-              <option :value="180">闲置 3 分钟后释放</option>
-              <option :value="300">闲置 5 分钟后释放</option>
-              <option :value="600">闲置 10 分钟后释放</option>
-            </select>
-          </div>
-        </div>
-      </section>
-
-      <!-- OCR & Reading Preferences -->
-      <section class="section">
-        <h2>OCR 服务状态与排版偏好</h2>
-        <div class="cards-grid">
-          <div class="stat-card active">
-            <div class="card-top">
-              <span class="card-title">PaddleOCR-VL-1.8</span>
-              <span class="tag-pill">BF16</span>
+          <div class="pref-list">
+            <div class="pref-row">
+              <div>
+                <div class="row-title">默认预处理模式</div>
+                <div class="row-sub">新上传文档的默认图像矫正与增强策略</div>
+              </div>
+              <select v-model="store.preprocessMode" class="select compact-select">
+                <option value="auto">自动判定</option>
+                <option value="photo">拍摄图矫正</option>
+                <option value="scan">扫描件增强</option>
+                <option value="electronic">电子版渲染</option>
+                <option value="none">保留原图</option>
+              </select>
             </div>
-            <div class="card-val">
-              {{ store.systemStatus?.vllm_connected ? 'OCR 识别在线' : '按需休眠/待命' }}
-            </div>
-          </div>
 
-          <div class="stat-card">
-            <div class="card-top">
-              <span class="card-title">多进程预处理</span>
+            <div class="pref-row">
+              <div>
+                <div class="row-title">识别结果字体风格</div>
+                <div class="row-sub">纯网页/系统内置字体，零额外下载占用</div>
+              </div>
+              <select v-model="store.reader.fontPreset" class="select compact-select">
+                <option value="sans">现代无衬线黑体（推荐）</option>
+                <option value="serif">典雅衬线宋体</option>
+                <option value="kai">楷体雅韵</option>
+              </select>
             </div>
-            <div class="card-val">{{ store.systemStatus?.preprocess_processes ?? 24 }} 进程</div>
-          </div>
 
-          <div class="stat-card">
-            <div class="card-top">
-              <span class="card-title">并发识别调度</span>
-            </div>
-            <div class="card-val">
-              {{ store.systemStatus?.ocr_workers ?? 12 }} 线程 · {{ store.systemStatus?.vl_rec_max_concurrency ?? 64 }} 并发
+            <div class="pref-row">
+              <div>
+                <div class="row-title">识别结果默认字号</div>
+                <div class="row-sub">工作台 OCR 与译文阅读区基础字号</div>
+              </div>
+              <select v-model.number="store.reader.fontSizePt" class="select compact-select">
+                <option :value="14">14pt</option>
+                <option :value="15">15pt</option>
+                <option :value="16">16pt</option>
+                <option :value="18">18pt</option>
+                <option :value="20">20pt</option>
+              </select>
             </div>
           </div>
-        </div>
+        </section>
+      </div>
 
-        <div class="pref-card">
-          <div class="pref-row">
-            <span>默认预处理模式</span>
-            <select v-model="store.preprocessMode" class="select">
-              <option value="auto">自动判定</option>
-              <option value="photo">拍摄图矫正</option>
-              <option value="scan">扫描件增强</option>
-              <option value="electronic">电子版渲染</option>
-              <option value="none">保留原图</option>
-            </select>
+      <!-- Row 4: Backend Service & Task Logs (Full-Width Console Panel) -->
+      <section class="panel-card">
+        <div class="card-head">
+          <div>
+            <h2>后台运行日志与异常诊断</h2>
+            <p class="card-sub">实时查看后端调度状态与各文档执行详情</p>
           </div>
-
-          <div class="pref-row">
-            <span>识别结果字体风格</span>
-            <select v-model="store.reader.fontPreset" class="select">
-              <option value="serif">宋体（思源宋体）</option>
-              <option value="sans">黑体（思源黑体）</option>
-              <option value="kai">楷体雅韵</option>
-            </select>
-          </div>
-
-          <div class="pref-row">
-            <span>识别结果默认字号</span>
-            <select v-model.number="store.reader.fontSizePt" class="select">
-              <option :value="14">14pt</option>
-              <option :value="15">15pt</option>
-              <option :value="16">16pt</option>
-              <option :value="18">18pt</option>
-              <option :value="20">20pt</option>
-            </select>
-          </div>
-        </div>
-      </section>
-
-      <!-- Backend Service & Task Logs -->
-      <section class="section">
-        <div class="sec-head">
-          <h2>后台运行日志与异常诊断</h2>
-          <div class="log-tabs">
-            <button
-              class="btn"
-              :class="{ 'btn-primary': logTab === 'service' }"
-              @click="logTab = 'service'"
-            >
+          <div class="seg">
+            <button :class="{ on: logTab === 'service' }" @click="logTab = 'service'">
               实时服务日志（{{ totalBufferedLogs }}）
             </button>
-            <button
-              class="btn"
-              :class="{ 'btn-primary': logTab === 'tasks' }"
-              @click="logTab = 'tasks'"
-            >
-              文档任务状态记录（{{ taskLogs.length }}）
+            <button :class="{ on: logTab === 'tasks' }" @click="logTab = 'tasks'">
+              文档任务状态（{{ taskLogs.length }}）
             </button>
           </div>
         </div>
 
-        <div class="pref-card log-card">
-          <div class="log-toolbar">
-            <select v-if="logTab === 'service'" v-model="logLevel" class="select log-lvl" @change="fetchLogs">
-              <option value="ALL">全部级别</option>
-              <option value="ERROR">仅错误 (ERROR)</option>
-              <option value="WARN_PLUS">警告及以上</option>
-              <option value="WARNING">仅警告 (WARNING)</option>
-              <option value="INFO">运行信息 (INFO)</option>
-            </select>
-            <input
-              v-model="logQuery"
-              class="input log-search"
-              placeholder="过滤关键词（如文件名、timed out、vLLM、error...）"
-              @keyup.enter="fetchLogs"
-            />
-            <label v-if="logTab === 'service'" class="toggle-row">
-              <input v-model="autoRefreshLogs" type="checkbox" />
-              <span>每 3 秒自动刷新</span>
-            </label>
-            <button class="btn" :disabled="logsLoading" @click="fetchLogs">
-              <Icon name="refresh" :size="16" />
+        <div class="log-toolbar">
+          <select v-if="logTab === 'service'" v-model="logLevel" class="select log-lvl" @change="fetchLogs">
+            <option value="ALL">全部级别</option>
+            <option value="ERROR">仅错误 (ERROR)</option>
+            <option value="WARN_PLUS">警告及以上</option>
+            <option value="WARNING">仅警告 (WARNING)</option>
+            <option value="INFO">运行信息 (INFO)</option>
+          </select>
+          <input
+            v-model="logQuery"
+            class="input log-search"
+            placeholder="过滤关键词（如文件名、timed out、vLLM、error...）"
+            @keyup.enter="fetchLogs"
+          />
+          <label v-if="logTab === 'service'" class="toggle-row">
+            <input v-model="autoRefreshLogs" type="checkbox" />
+            <span>每 3 秒自动刷新</span>
+          </label>
+          <div class="head-btn-group">
+            <button class="btn btn-sm" :disabled="logsLoading" @click="fetchLogs">
+              <Icon name="refresh" :size="15" />
               {{ logsLoading ? '加载中' : '刷新' }}
             </button>
-            <button class="btn" @click="copyVisibleLogs">
-              <Icon :name="logsCopied ? 'check' : 'copy'" :size="16" />
+            <button class="btn btn-sm" @click="copyVisibleLogs">
+              <Icon :name="logsCopied ? 'check' : 'copy'" :size="15" />
               {{ logsCopied ? '已复制' : '复制' }}
             </button>
-            <button v-if="logTab === 'service'" class="btn btn-danger-outline" @click="clearLogs">
+            <button v-if="logTab === 'service'" class="btn btn-sm btn-danger-outline" @click="clearLogs">
               清空
             </button>
           </div>
+        </div>
 
-          <!-- Live Ring-Buffer Service Logs -->
-          <div v-if="logTab === 'service'" ref="logBoxRef" class="log-console">
-            <div v-if="!logEntries.length" class="log-empty">暂无匹配的后台日志记录</div>
-            <div
-              v-for="entry in logEntries"
-              :key="entry.seq"
-              class="log-line"
-              :class="`lvl-${entry.level.toLowerCase()}`"
-            >
-              <span class="log-ts">{{ entry.timestamp }}</span>
-              <span class="log-lvl-tag">{{ entry.level }}</span>
-              <span class="log-mod">[{{ entry.logger }}]</span>
-              <span class="log-msg">{{ entry.message }}</span>
-            </div>
+        <!-- Live Ring-Buffer Service Logs -->
+        <div v-if="logTab === 'service'" ref="logBoxRef" class="log-console">
+          <div v-if="!logEntries.length" class="log-empty">暂无匹配的后台日志记录</div>
+          <div
+            v-for="entry in logEntries"
+            :key="entry.seq"
+            class="log-line"
+            :class="`lvl-${entry.level.toLowerCase()}`"
+          >
+            <span class="log-ts">{{ entry.timestamp }}</span>
+            <span class="log-lvl-tag">{{ entry.level }}</span>
+            <span class="log-mod">[{{ entry.logger }}]</span>
+            <span class="log-msg">{{ entry.message }}</span>
           </div>
+        </div>
 
-          <!-- Document Task Execution & Error Summary -->
-          <div v-else class="task-log-list">
-            <div v-if="!filteredTaskLogs.length" class="log-empty-light">暂无匹配的任务记录</div>
-            <div v-for="t in filteredTaskLogs" :key="t.id" class="task-log-item" :class="t.status">
-              <div class="task-log-top">
-                <strong class="task-name">{{ t.filename }}</strong>
-                <span class="task-badge" :class="t.status">{{ t.stage || t.status }}</span>
-              </div>
-              <div class="task-log-meta">
-                <span>页数：{{ t.processed_pages }} / {{ t.page_count }} 页</span>
-                <span>翻译：{{ t.translation_status }}</span>
-                <span>更新：{{ t.updated_at.replace('T', ' ').slice(0, 19) }}</span>
-              </div>
-              <div v-if="t.error_message" class="task-err-detail">
-                异常原因：{{ t.error_message }}
-              </div>
+        <!-- Document Task Execution & Error Summary -->
+        <div v-else class="task-log-list">
+          <div v-if="!filteredTaskLogs.length" class="log-empty-light">暂无匹配的任务记录</div>
+          <div v-for="t in filteredTaskLogs" :key="t.id" class="task-log-item" :class="t.status">
+            <div class="task-log-top">
+              <strong class="task-name">{{ t.filename }}</strong>
+              <span class="task-badge" :class="t.status">{{ t.stage || t.status }}</span>
+            </div>
+            <div class="task-log-meta">
+              <span>页数：{{ t.processed_pages }} / {{ t.page_count }} 页</span>
+              <span>翻译：{{ t.translation_status }}</span>
+              <span>更新：{{ t.updated_at.replace('T', ' ').slice(0, 19) }}</span>
+            </div>
+            <div v-if="t.error_message" class="task-err-detail">
+              异常原因：{{ t.error_message }}
             </div>
           </div>
         </div>
@@ -827,24 +887,184 @@ onUnmounted(() => {
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  background: var(--c-panel);
-  padding: clamp(22px, 3.5vw, 44px);
+  background: var(--c-bg);
+  padding: 20px 24px 36px;
 }
 
 .settings-inner {
-  max-width: 1080px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  gap: 20px;
 }
 
-.section {
+.overview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 18px 22px;
+  border-radius: 14px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-sm);
+}
+
+.overview-title h1 {
+  font-size: 20px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.overview-sub {
+  margin: 4px 0 0;
+  color: var(--c-text-3);
+  font-size: 13px;
+}
+
+.overview-pills {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ov-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 10px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  font-size: 13.5px;
+}
+
+.ov-k {
+  color: var(--c-text-3);
+}
+
+.split-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: stretch;
+}
+
+.split-gpu-pref {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+.panel-card {
+  padding: 20px 22px;
+  border-radius: 14px;
+  border: 1px solid var(--c-border);
+  background: var(--c-panel);
+  box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
+  min-width: 0;
 }
-.sec-head {
+
+.card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.card-head h2 {
+  font-size: 16px;
+  margin: 0;
+}
+
+.card-sub {
+  margin: 3px 0 0;
+  color: var(--c-text-3);
+  font-size: 13px;
+}
+
+.head-btn-group,
+.foot-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn-sm {
+  height: 34px;
+  padding: 0 13px;
+  font-size: 13.5px;
+  box-shadow: none;
+}
+
+.status-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+}
+
+.status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #94a3b8;
+  flex-shrink: 0;
+}
+
+.status-dot.on {
+  background: #16a34a;
+  box-shadow: 0 0 0 4px rgba(22, 163, 74, 0.14);
+}
+
+.status-txt {
+  min-width: 0;
+  flex: 1;
+}
+
+.status-pill {
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--c-bg);
+  color: var(--c-text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.status-pill.on {
+  background: #ecfdf5;
+  color: #15803d;
+}
+
+.pw-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  flex: 1;
+}
+
+.pw-full {
+  grid-column: span 2;
+}
+
+.card-foot {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--c-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -854,43 +1074,73 @@ onUnmounted(() => {
 
 .profiles-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
   gap: 14px;
 }
+
 .prof-card {
   padding: 16px 18px;
   border-radius: 12px;
   border: 1px solid var(--c-border);
-  background: var(--c-panel);
-  box-shadow: var(--shadow-sm);
+  background: var(--c-bg);
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   gap: 14px;
 }
+
 .prof-card.active {
   border-color: var(--c-accent);
-  background: #fafbff;
-  box-shadow: 0 4px 16px rgba(49, 81, 216, 0.1);
+  background: #f8faff;
+  box-shadow: 0 4px 14px rgba(49, 81, 216, 0.08);
 }
+
 .prof-top {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 10px;
 }
+
 .min-w0 {
   min-width: 0;
+  flex: 1;
 }
+
 .prof-name {
   font-weight: 700;
   color: var(--c-text);
+  font-size: 15px;
 }
-.prof-sub {
-  color: var(--c-text-3);
+
+.prof-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.model-tag {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  color: var(--c-text-2);
+  font-size: 12.5px;
   word-break: break-all;
 }
+
+.prof-sub {
+  margin-top: 4px;
+  color: var(--c-text-3);
+  font-size: 13px;
+  word-break: break-all;
+}
+
 .prof-diag {
   margin-top: 6px;
+  font-size: 12.5px;
 }
 .prof-diag.ok {
   color: #1971c2;
@@ -898,14 +1148,17 @@ onUnmounted(() => {
 .prof-diag.error {
   color: var(--c-danger);
 }
+
 .active-badge {
-  padding: 2px 10px;
+  padding: 3px 10px;
   border-radius: 999px;
   background: var(--c-accent);
   color: #fff;
+  font-size: 12px;
   font-weight: 600;
   flex-shrink: 0;
 }
+
 .prof-actions {
   display: flex;
   flex-wrap: wrap;
@@ -924,6 +1177,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  font-size: 13.5px;
 }
 .diag-box.ok {
   background: #f0f9ff;
@@ -944,174 +1198,235 @@ onUnmounted(() => {
   color: var(--c-text-2);
 }
 
-.api-form {
-  background: var(--c-panel) !important;
-  border-color: var(--c-accent-line) !important;
+.sub-box {
+  padding: 16px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--c-accent-line);
+  background: #f8faff;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
+
 .form-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 .f-col {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 .f-col span {
   font-weight: 600;
   color: var(--c-text-2);
-}
-.f-span {
-  grid-column: span 2;
-}
-.form-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  flex-wrap: wrap;
+  font-size: 13px;
 }
 
-.cards-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 14px;
-}
-.stat-card {
-  padding: 16px;
+.vram-meter-box {
+  padding: 12px 14px;
   border-radius: 10px;
+  background: var(--c-bg);
   border: 1px solid var(--c-border);
-  background: var(--c-panel);
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
+
+.vram-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--c-border);
+  overflow: hidden;
+}
+.vram-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--c-accent), #5b6df2);
+  transition: width 0.35s var(--ease);
+}
+
+.vram-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  font-size: 13.5px;
+}
+.vram-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vram-proc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vram-proc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg);
+}
+.proc-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.proc-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.proc-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--c-panel);
+  color: var(--c-text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.proc-badge.running {
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+}
+.proc-badge.stopped {
+  background: #ecfdf5;
+  color: #15803d;
+}
+.proc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: var(--c-text-3);
+  font-size: 12.5px;
+}
+.proc-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.proc-mem {
+  min-width: 70px;
+  text-align: right;
+  color: var(--c-text);
+  font-size: 13.5px;
+}
+
+.auto-rel-box {
+  margin-top: auto;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+}
+
+.cards-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.stat-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 .stat-card.active {
-  border-color: var(--c-accent);
+  border-color: var(--c-accent-line);
+  background: #f8faff;
 }
 .card-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 .card-title {
   font-weight: 700;
+  font-size: 13.5px;
 }
 .tag-pill {
-  padding: 2px 8px;
+  padding: 1px 7px;
   border-radius: 6px;
   background: var(--c-accent-soft);
   color: var(--c-accent);
+  font-size: 11.5px;
   font-weight: 600;
 }
 .card-val {
   color: var(--c-text-2);
+  font-size: 13px;
 }
 
-.pref-card {
-  padding: 18px 20px;
-  border-radius: 12px;
-  border: 1px solid var(--c-border);
-  background: var(--c-bg);
+.pref-list {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
+  flex: 1;
 }
+
 .pref-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
   flex-wrap: wrap;
 }
-.pref-row .select {
-  min-width: 240px;
+.compact-select {
+  min-width: 190px;
 }
 .row-title {
   font-weight: 600;
+  font-size: 14px;
 }
 .row-sub {
   color: var(--c-text-3);
-  margin-top: 4px;
+  font-size: 12.5px;
+  margin-top: 2px;
 }
 .ok-txt {
   color: var(--c-accent);
 }
 .vram-msg {
-  padding: 8px 12px;
+  padding: 9px 12px;
   border-radius: 8px;
   background: var(--c-accent-soft);
   color: var(--c-accent);
+  font-size: 13.5px;
 }
 .toggle-row {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   cursor: pointer;
+  font-size: 13.5px;
 }
 .toggle-row input {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
 }
 
-@media (max-width: 640px) {
-  .settings-view {
-    padding: 14px 12px 28px;
-  }
-  .settings-inner {
-    gap: 20px;
-  }
-  .pref-card {
-    padding: 14px 14px;
-  }
-  .form-grid {
-    grid-template-columns: 1fr;
-  }
-  .f-span {
-    grid-column: span 1;
-  }
-  .pref-row .select,
-  .log-lvl,
-  .log-search {
-    min-width: 0;
-    width: 100%;
-  }
-  .vram-summary-strip {
-    gap: 8px 14px;
-  }
-  .vram-proc-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
-  }
-  .proc-actions {
-    justify-content: space-between;
-    width: 100%;
-  }
-  .proc-mem {
-    min-width: 0;
-    text-align: left;
-  }
-  .log-console {
-    height: 260px;
-    padding: 10px;
-    font-size: 12px;
-  }
-}
-
-.log-tabs {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.log-card {
-  gap: 12px;
-}
 .log-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 .log-lvl {
@@ -1122,14 +1437,14 @@ onUnmounted(() => {
   min-width: 220px;
 }
 .log-console {
-  height: 360px;
+  height: 320px;
   overflow-y: auto;
   padding: 12px 14px;
   border-radius: 10px;
   background: #0f172a;
   color: #e2e8f0;
   font-family: var(--font-mono);
-  font-size: 14pt;
+  font-size: 13px;
   line-height: 1.55;
   display: flex;
   flex-direction: column;
@@ -1151,7 +1466,7 @@ onUnmounted(() => {
 }
 .log-lvl-tag {
   display: inline-block;
-  min-width: 64px;
+  min-width: 60px;
   font-weight: 700;
   margin-right: 6px;
 }
@@ -1175,7 +1490,7 @@ onUnmounted(() => {
 }
 
 .task-log-list {
-  max-height: 360px;
+  max-height: 320px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1184,7 +1499,7 @@ onUnmounted(() => {
 .task-log-item {
   padding: 12px 14px;
   border-radius: 10px;
-  background: var(--c-panel);
+  background: var(--c-bg);
   border: 1px solid var(--c-border);
   display: flex;
   flex-direction: column;
@@ -1211,6 +1526,7 @@ onUnmounted(() => {
   border-radius: 999px;
   background: var(--c-accent-soft);
   color: var(--c-accent);
+  font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1223,6 +1539,7 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 16px;
   color: var(--c-text-3);
+  font-size: 13px;
 }
 .task-err-detail {
   padding: 8px 10px;
@@ -1232,90 +1549,69 @@ onUnmounted(() => {
   white-space: pre-wrap;
   word-break: break-word;
 }
-.vram-summary-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 18px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: var(--c-bg);
-  border: 1px solid var(--c-border);
-}
-.vram-metric {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.vram-proc-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.vram-proc-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--c-border);
-  background: #fff;
-}
-.proc-info {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.proc-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.proc-badge {
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--c-bg);
-  color: var(--c-text-2);
-  font-weight: 600;
-}
-.proc-badge.running {
-  background: var(--c-accent-soft);
-  color: var(--c-accent);
-}
-.proc-badge.stopped {
-  background: #ecfdf5;
-  color: #15803d;
-}
-.proc-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
-  color: var(--c-text-3);
-}
-.proc-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
-}
-.proc-mem {
-  min-width: 78px;
-  text-align: right;
-  color: var(--c-text);
-}
 .tunnel-link {
   color: var(--c-accent);
   font-weight: 600;
   word-break: break-all;
 }
 .sec-tip {
-  margin-right: auto;
   color: #15803d;
+  font-size: 13.5px;
   font-weight: 600;
 }
 .sec-tip.err {
   color: var(--c-danger);
+}
+
+@media (max-width: 1160px) {
+  .split-2col,
+  .split-gpu-pref {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .settings-view {
+    padding: 12px 12px 28px;
+  }
+  .settings-inner {
+    gap: 14px;
+  }
+  .overview-bar,
+  .panel-card {
+    padding: 14px 14px;
+  }
+  .form-grid,
+  .pw-grid,
+  .cards-grid {
+    grid-template-columns: 1fr;
+  }
+  .pw-full {
+    grid-column: span 1;
+  }
+  .compact-select,
+  .log-lvl,
+  .log-search {
+    min-width: 0;
+    width: 100%;
+  }
+  .vram-proc-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .proc-actions {
+    justify-content: space-between;
+    width: 100%;
+  }
+  .proc-mem {
+    min-width: 0;
+    text-align: left;
+  }
+  .log-console {
+    height: 260px;
+    padding: 10px;
+    font-size: 12px;
+  }
 }
 </style>

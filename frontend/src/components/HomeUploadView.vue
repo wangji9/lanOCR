@@ -360,11 +360,11 @@ async function onDrop(ev: DragEvent) {
 
 .hero {
   width: 100%;
-  max-width: 980px;
+  max-width: none;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 28px;
+  gap: 24px;
 }
 
 .hero h1 {
@@ -377,7 +377,7 @@ async function onDrop(ev: DragEvent) {
 
 .dropcard {
   width: 100%;
-  max-width: 780px;
+  max-width: 960px;
   padding: 40px 30px;
   border: 1.5px dashed var(--c-border-strong);
   border-radius: 14px;

@@ -19,8 +19,8 @@
         <div class="field-row">
           <span>字体风格</span>
           <select v-model="store.reader.fontPreset" class="select">
-            <option value="serif">宋体（思源宋体）</option>
-            <option value="sans">黑体（思源黑体）</option>
+            <option value="sans">现代无衬线黑体（推荐）</option>
+            <option value="serif">典雅衬线宋体</option>
             <option value="kai">楷体雅韵</option>
           </select>
         </div>
@@ -148,7 +148,7 @@ watch(
 )
 
 function resetSettings() {
-  store.reader.fontPreset = 'serif'
+  store.reader.fontPreset = 'sans'
   store.reader.fontSizePt = 15
   store.reader.lineHeight = 1.8
   store.reader.paperTheme = 'white'
