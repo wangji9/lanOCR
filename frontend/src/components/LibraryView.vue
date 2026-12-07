@@ -53,44 +53,11 @@
         </div>
       </div>
 
-      <!-- Concise Library Visualization Dashboard -->
-      <section v-if="store.documents.length" class="viz-strip">
-        <div class="viz-card">
-          <div class="viz-label">馆藏文档总量</div>
-          <div class="viz-val">{{ store.documents.length }} 份 · {{ totalPages }} 页</div>
-        </div>
-        <div class="viz-card">
-          <div class="viz-label">中文译文覆盖度</div>
-          <div class="viz-val">{{ translatedCount }} / {{ store.documents.length }} 份（{{ translatedPct }}%）</div>
-          <div class="viz-bar"><i :style="{ width: `${translatedPct}%` }" /></div>
-        </div>
-        <div class="viz-card viz-wide">
-          <div class="viz-label">馆藏语种分布</div>
-          <div class="lang-bar">
-            <span
-              v-for="seg in langDistribution"
-              :key="seg.name"
-              class="lang-seg"
-              :style="{ width: `${Math.max(6, seg.pct)}%`, background: seg.color }"
-              :title="`${seg.name}：${seg.count} 份`"
-            />
-          </div>
-          <div class="lang-legend">
-            <span v-for="seg in langDistribution" :key="seg.name" class="legend-item">
-              <i :style="{ background: seg.color }" />{{ seg.name }} {{ seg.count }}
-            </span>
-          </div>
-        </div>
-      </section>
-
       <!-- Global Knowledge-Base Cultural & Translation Diffusion Atlas -->
       <section v-if="atlasOpen && store.documents.length" class="atlas-panel">
         <div class="atlas-head">
           <div class="atlas-title-block">
             <h3>全局知识库 · 时空文化与译介传播地图</h3>
-            <p class="atlas-sub">
-              自动串联个人图书馆全部文献的发源地、译介出版中心、人物与时间脉络，支持动画回放传播路径与点击跳转原文
-            </p>
           </div>
           <div class="atlas-acts">
             <button
@@ -132,9 +99,6 @@
         <div class="atlas-head">
           <div class="atlas-title-block">
             <h3>全局本体知识图谱 · GraphRAG 中枢</h3>
-            <p class="atlas-sub">
-              先构建并可扩展领域本体（Ontology），再从全库及新增文献中挖掘三元组与语义关系；支持在全局图谱中筛选单个项目、手动扩充本体并接入智能体 GraphRAG 多跳检索。
-            </p>
           </div>
           <div class="atlas-acts">
             <button
@@ -148,12 +112,12 @@
             <button
               class="btn"
               :disabled="store.libraryKgLoading"
-              @click="store.syncLibraryKg('incremental', true, 16)"
+              @click="store.syncLibraryKg('incremental', true, 200)"
             >
               <Icon name="refresh" :size="16" />
               {{
                 store.libraryKgLoading
-                  ? '图谱挖掘更新中...'
+                  ? `挖掘中 (${store.libraryKgProgress.processed}/${store.libraryKgProgress.total})`
                   : `增量更新新增文献${store.libraryKgGraph?.pending_docs ? ` (+${store.libraryKgGraph.pending_docs})` : ''}`
               }}
             </button>
@@ -168,10 +132,26 @@
             <button
               class="btn btn-primary"
               :disabled="store.libraryKgLoading"
-              @click="store.syncLibraryKg('rebuild', true, 24)"
+              @click="store.syncLibraryKg('rebuild', true, 200)"
             >
               基于本体全库重抽
             </button>
+          </div>
+        </div>
+
+        <!-- Live Incremental / Rebuild Extraction Progress Bar -->
+        <div v-if="store.libraryKgProgress.active" class="kg-progress-box">
+          <div class="kg-prog-top">
+            <strong>
+              正在基于本体挖掘三元组并跨文献融合：
+              {{ store.libraryKgProgress.processed }} / {{ store.libraryKgProgress.total }} 篇（{{ store.libraryKgProgress.pct }}%）
+            </strong>
+            <span v-if="store.libraryKgProgress.current_doc" class="kg-prog-doc">
+              《{{ store.libraryKgProgress.current_doc }}》
+            </span>
+          </div>
+          <div class="kg-prog-track">
+            <div class="kg-prog-fill" :style="{ width: `${Math.max(4, store.libraryKgProgress.pct)}%` }" />
           </div>
         </div>
 
@@ -191,8 +171,8 @@
           正在基于领域本体抽提文献三元组并构建力导向知识图谱...
         </div>
         <div v-else-if="!store.libraryKgGraph || !store.libraryKgGraph.nodes?.length" class="atlas-loading">
-          <span>{{ store.libraryKgGraph?.summary || '点击“增量更新新增文献”从已完成文献中挖掘本体三元组' }}</span>
-          <button class="btn btn-primary" @click="store.syncLibraryKg('incremental', true, 16)">
+          <span>暂无知识图谱节点</span>
+          <button class="btn btn-primary" @click="store.syncLibraryKg('incremental', true, 200)">
             立即构建全局知识图谱
           </button>
         </div>
@@ -427,7 +407,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { reactive, ref } from 'vue'
 import Icon from './Icon.vue'
 import GeoMapCard from './GeoMapCard.vue'
 import ForceKnowledgeGraph from './ForceKnowledgeGraph.vue'
@@ -447,35 +427,6 @@ const editForm = reactive({
   category: '',
   country: '',
   notes: '',
-})
-
-const totalPages = computed(() =>
-  store.documents.reduce((sum, d) => sum + (d.page_count || 0), 0)
-)
-const translatedCount = computed(
-  () => store.documents.filter((d) => d.translation_status === 'completed').length
-)
-const translatedPct = computed(() =>
-  store.documents.length ? Math.round((translatedCount.value / store.documents.length) * 100) : 0
-)
-
-const PALETTE = ['#3151d8', '#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899']
-const langDistribution = computed(() => {
-  const counts = new Map<string, number>()
-  for (const d of store.documents) {
-    const name = d.languages[0]?.name || '未判定'
-    counts.set(name, (counts.get(name) || 0) + 1)
-  }
-  const total = Math.max(1, store.documents.length)
-  return Array.from(counts.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 6)
-    .map(([name, count], i) => ({
-      name,
-      count,
-      pct: Math.round((count / total) * 100),
-      color: PALETTE[i % PALETTE.length],
-    }))
 })
 
 function clearSearch() {
@@ -959,6 +910,45 @@ function onAtlasAskAgent(prompt: string) {
   border-radius: 14px;
   border: 1px solid var(--c-border);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.2);
+}
+.kg-progress-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kg-prog-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: #1e3a8a;
+}
+.kg-prog-doc {
+  font-size: 12px;
+  color: #2563eb;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kg-prog-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: #dbeafe;
+  overflow: hidden;
+}
+.kg-prog-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2563eb, #6366f1);
+  transition: width 0.25s ease;
 }
 .kg-ont-bar {
   display: flex;

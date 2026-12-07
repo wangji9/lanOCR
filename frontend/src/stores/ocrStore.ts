@@ -119,6 +119,19 @@ export const useOcrStore = defineStore('ocr', () => {
   const docKgLoading = ref(false)
   const libraryKgGraph = ref<KnowledgeGraphData | null>(null)
   const libraryKgLoading = ref(false)
+  const libraryKgProgress = ref<{
+    active: boolean
+    processed: number
+    total: number
+    pct: number
+    current_doc: string
+  }>({
+    active: false,
+    processed: 0,
+    total: 0,
+    pct: 0,
+    current_doc: '',
+  })
   const libraryOntology = ref<LibraryOntology | null>(null)
   const ontologyLoading = ref(false)
 
@@ -893,14 +906,36 @@ export const useOcrStore = defineStore('ocr', () => {
 
   async function syncLibraryKg(mode: 'incremental' | 'rebuild' = 'incremental', evolveOntology = true, maxDocs = 24) {
     libraryKgLoading.value = true
+    libraryKgProgress.value = { active: true, processed: 0, total: maxDocs, pct: 0, current_doc: '准备队列...' }
+    let streamErr = ''
     try {
-      const res = await ocrApi.syncLibraryKg(mode, evolveOntology, maxDocs)
-      libraryKgGraph.value = res.knowledge_graph
-      libraryOntology.value = res.ontology
+      await ocrApi.syncLibraryKgStream(
+        { mode, evolve_ontology: evolveOntology, max_docs: maxDocs },
+        {
+          onProgress(p) {
+            libraryKgProgress.value = {
+              active: true,
+              processed: p.processed ?? 0,
+              total: p.total ?? 0,
+              pct: p.pct ?? 0,
+              current_doc: p.current_doc ?? '',
+            }
+          },
+          onDone(res) {
+            libraryKgGraph.value = res.knowledge_graph
+            libraryOntology.value = res.ontology
+          },
+          onError(msg) {
+            streamErr = msg
+          },
+        }
+      )
+      if (streamErr) showError(streamErr)
     } catch (err: any) {
       showError(err?.message || '同步更新全局知识图谱失败')
     } finally {
       libraryKgLoading.value = false
+      libraryKgProgress.value = { active: false, processed: 0, total: 0, pct: 0, current_doc: '' }
     }
   }
 
@@ -1404,6 +1439,7 @@ export const useOcrStore = defineStore('ocr', () => {
     docKgLoading,
     libraryKgGraph,
     libraryKgLoading,
+    libraryKgProgress,
     libraryOntology,
     ontologyLoading,
     chatMessages,

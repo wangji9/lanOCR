@@ -222,8 +222,7 @@
       <div v-else-if="store.resultTab === 'kg'" class="map-panel">
         <div class="ai-bar">
           <div class="map-head-title">
-            <strong>单项目本体知识图谱（并同步融入全局图谱）</strong>
-            <span class="map-head-sub">基于图书馆统一领域本体抽取三元组与语义关系，支持点击节点溯源与 GraphRAG 追问</span>
+            <strong>单项目本体知识图谱</strong>
           </div>
           <button
             class="btn btn-primary"

@@ -2,7 +2,7 @@
   <div class="kg-card" :class="{ fullscreen: isFullscreen, tall: tall, dark: darkTheme }">
     <div class="kg-head">
       <div class="kg-title-wrap">
-        <span class="kg-badge">本体知识图谱</span>
+        <span class="kg-badge">Neo4j 本体知识图谱</span>
         <strong class="kg-title">{{ graph.title || '实体关系网络' }}</strong>
         <span class="kg-counts">
           {{ visibleNodes.length }} 实体 · {{ visibleEdges.length }} 关系
@@ -11,7 +11,6 @@
       </div>
 
       <div class="kg-tools">
-        <!-- Classic Knowledge Graph Layout Switcher -->
         <div class="kg-layout-switch" role="group" aria-label="图谱渲染布局切换">
           <button
             v-for="mode in LAYOUT_MODES"
@@ -45,22 +44,24 @@
           </option>
         </select>
 
-        <label class="kg-lbl-chk" title="显示或隐藏连线上的关系谓词文字（悬浮时仍会自动高亮）">
+        <label class="kg-lbl-chk" title="显示或隐藏连线上的关系词（悬停时始终高清高亮）">
           <input v-model="showEdgeLabels" type="checkbox" />
           <span>关系词</span>
         </label>
 
+        <button type="button" class="kg-btn" title="放大" @click="zoomBy(1.22)">＋</button>
+        <button type="button" class="kg-btn" title="缩小" @click="zoomBy(0.82)">－</button>
+        <button type="button" class="kg-btn" title="自适应缩放居中" @click="resetView">居中</button>
+        <button type="button" class="kg-btn" title="重新力导向散开" @click="renderChart(true)">重排</button>
         <button
           type="button"
           class="kg-btn"
           :class="{ on: darkTheme }"
-          title="切换星图深色/浅色学术背景"
           @click="darkTheme = !darkTheme"
         >
           {{ darkTheme ? '浅色' : '星图' }}
         </button>
-        <button type="button" class="kg-btn" title="重排布局" @click="renderChart(true)">重排</button>
-        <button type="button" class="kg-btn" title="下载高清 PNG 图片" @click="exportPng">导图</button>
+        <button type="button" class="kg-btn" title="导出高清 PNG" @click="exportPng">导图</button>
         <button type="button" class="kg-btn" @click="toggleFullscreen">
           {{ isFullscreen ? '还原' : '全屏' }}
         </button>
@@ -90,13 +91,9 @@
       </button>
     </div>
 
-    <!-- ECharts Interactive High-DPI Canvas -->
-    <div class="kg-canvas-wrap">
+    <!-- Interactive Canvas (Wheel strictly zooms graph, Mouse drags canvas & nodes smoothly) -->
+    <div class="kg-canvas-wrap" @wheel.prevent>
       <div ref="chartElRef" class="kg-echarts-canvas" />
-
-      <div class="kg-hint-pill">
-        滚轮缩放 · 拖拽平移/移点 · 悬停高亮邻接关系 · 点击节点/连线查看原文依据
-      </div>
 
       <!-- Floating Node / Triple Inspector -->
       <div v-if="selectedNode || selectedEdge" class="kg-inspector">
@@ -152,10 +149,6 @@
         </template>
       </div>
     </div>
-
-    <div v-if="graph.summary" class="kg-summary">
-      <strong>图谱解读：</strong>{{ graph.summary }}
-    </div>
   </div>
 </template>
 
@@ -172,10 +165,10 @@ echarts.use([GraphChart, TooltipComponent, CanvasRenderer])
 type LayoutMode = 'force' | 'circular' | 'concentric' | 'ontology_lanes'
 
 const LAYOUT_MODES: Array<{ key: LayoutMode; label: string; desc: string }> = [
-  { key: 'force', label: '力导向', desc: '斥力自动散开，适合自由探索聚类与枢纽中心' },
-  { key: 'circular', label: '环形和弦', desc: '环形弧线结构，零文字遮挡展示跨文献密集关联' },
-  { key: 'concentric', label: '同心辐射', desc: '按实体连通度由内向外分层辐射，突出核心枢纽' },
-  { key: 'ontology_lanes', label: '本体分层', desc: '按领域本体实体类目分列排布，直观展示跨类目脉络' },
+  { key: 'force', label: '力导向', desc: 'Neo4j 动态力导向星图，分散清晰、指向明确' },
+  { key: 'circular', label: '环形和弦', desc: '环形弧线排布，无重叠展示跨文献关联' },
+  { key: 'concentric', label: '同心辐射', desc: '按连通度分层辐射，突出核心枢纽节点' },
+  { key: 'ontology_lanes', label: '本体聚类', desc: '按领域本体类目分簇网格排布，清晰无遮挡' },
 ]
 
 const props = withDefaults(
@@ -192,26 +185,29 @@ const emit = defineEmits<{
   (e: 'ask-agent', prompt: string): void
 }>()
 
-const PALETTE: Record<string, string> = {
-  原典作品: '#2563eb',
-  核心人物: '#f59e0b',
-  译者与学者: '#6366f1',
-  出版译本与刊物: '#0ea5e9',
-  故事母题: '#8b5cf6',
-  文化意象与器物: '#ec4899',
-  地理空间: '#10b981',
-  历史时期: '#d97706',
-  机构与社团: '#14b8a6',
-  跨文化事件: '#ef4444',
-  文献: '#2563eb',
-  概念: '#8b5cf6',
-  自然现象: '#10b981',
-  人物: '#f59e0b',
-  事件: '#ef4444',
-  地域: '#06b6d4',
-  学说: '#6366f1',
+// Vibrant Neo4j-inspired crisp node palette
+const NEO4J_PALETTE: Record<string, string> = {
+  原典作品: '#4C8EDA',
+  核心人物: '#F79767',
+  译者与学者: '#6366F1',
+  出版译本与刊物: '#0EA5E9',
+  故事母题: '#A855F7',
+  文化意象与器物: '#EC4899',
+  地理空间: '#2BB673',
+  历史时期: '#EAB308',
+  机构与社团: '#14B8A6',
+  跨文化事件: '#F16667',
+  超自然现象: '#C084FC',
+  译介路径: '#06B6D4',
+  民间信仰体系: '#FB7185',
+  文献: '#4C8EDA',
+  概念: '#A855F7',
+  自然现象: '#2BB673',
+  人物: '#F79767',
+  事件: '#F16667',
+  地域: '#06B6D4',
 }
-const HASH_COLORS = ['#2563eb', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899', '#06b6d4', '#ef4444', '#6366f1']
+const HASH_COLORS = ['#4C8EDA', '#F79767', '#A855F7', '#2BB673', '#0EA5E9', '#EC4899', '#14B8A6', '#F16667']
 
 const chartElRef = ref<HTMLElement | null>(null)
 const layoutMode = ref<LayoutMode>('force')
@@ -219,7 +215,7 @@ const darkTheme = ref(false)
 const activeCategory = ref('')
 const activeDocId = ref('')
 const searchQuery = ref('')
-const showEdgeLabels = ref((props.graph.nodes?.length || 0) <= 26)
+const showEdgeLabels = ref((props.graph.nodes?.length || 0) <= 28)
 const isFullscreen = ref(false)
 const selectedNode = ref<KgNode | null>(null)
 const selectedEdge = ref<KgEdge | null>(null)
@@ -286,8 +282,8 @@ function nodeLabel(id: string): string {
 
 function catColor(cat: string): string {
   const custom = props.ontology?.entity_types?.find((t) => t.name === cat)?.color
-  if (custom) return custom
-  if (PALETTE[cat]) return PALETTE[cat]
+  if (custom && custom !== '#4f46e5') return custom
+  if (NEO4J_PALETTE[cat]) return NEO4J_PALETTE[cat]
   let h = 0
   for (let i = 0; i < cat.length; i++) h = (h * 31 + cat.charCodeAt(i)) >>> 0
   return HASH_COLORS[h % HASH_COLORS.length]
@@ -303,7 +299,7 @@ function escHtml(raw: string): string {
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '')
-  if (clean.length !== 6) return `rgba(99,102,241,${alpha})`
+  if (clean.length !== 6) return `rgba(76,142,218,${alpha})`
   const r = parseInt(clean.slice(0, 2), 16)
   const g = parseInt(clean.slice(2, 4), 16)
   const b = parseInt(clean.slice(4, 6), 16)
@@ -321,6 +317,17 @@ function matchesSearch(n: KgNode): boolean {
   )
 }
 
+function defaultZoomFor(count: number, mode: LayoutMode): number {
+  if (mode === 'circular') return count > 60 ? 0.68 : 0.8
+  if (mode === 'ontology_lanes') return count > 60 ? 0.64 : 0.78
+  if (mode === 'concentric') return count > 60 ? 0.62 : 0.76
+  // Bounded zoom so force constellation fits comfortably inside viewport without clipping edges
+  if (count > 85) return 0.56
+  if (count > 45) return 0.66
+  if (count > 22) return 0.78
+  return 0.92
+}
+
 function buildOption(resetPositions = false) {
   const nodes = visibleNodes.value
   const edges = visibleEdges.value
@@ -332,7 +339,6 @@ function buildOption(resetPositions = false) {
     degMap.set(e.target, (degMap.get(e.target) || 0) + 1)
   }
 
-  // Group nodes by Ontology category for harmonious circular & ontology-lane layouts
   const catOrder = new Map(categories.value.map((c, idx) => [c.name, idx]))
   const sortedForLayout = [...nodes].sort((a, b) => {
     const ca = catOrder.get(a.category || '故事母题') ?? 99
@@ -341,7 +347,7 @@ function buildOption(resetPositions = false) {
     return (degMap.get(b.id) || 0) - (degMap.get(a.id) || 0)
   })
 
-  // Precompute fixed coordinates for 'concentric' and 'ontology_lanes' modes
+  // Compute airy, non-overlapping 2D cluster positions for concentric & ontology_lanes
   const posMap = new Map<string, { x: number; y: number }>()
   if (layoutMode.value === 'concentric') {
     const byHub = [...nodes].sort((a, b) => {
@@ -353,50 +359,68 @@ function buildOption(resetPositions = false) {
     byHub.forEach((n, idx) => {
       if (idx < 3) rings[0].push(n)
       else if (idx < 14) rings[1].push(n)
-      else if (idx < 36) rings[2].push(n)
+      else if (idx < 40) rings[2].push(n)
       else rings[3].push(n)
     })
-    const ringRadii = [85, 220, 380, 550]
+    const ringRadii = [80, 210, 360, 510]
     rings.forEach((rNodes, rIdx) => {
       const m = rNodes.length
       if (!m) return
       const radius = m === 1 && rIdx === 0 ? 0 : ringRadii[rIdx]
       rNodes.forEach((nd, i) => {
-        const angle = (i / m) * Math.PI * 2 + rIdx * 0.4
+        const angle = (i / m) * Math.PI * 2 + rIdx * 0.45
         posMap.set(nd.id, {
-          x: 600 + Math.cos(angle) * radius * 1.18,
-          y: 420 + Math.sin(angle) * radius * 0.92,
+          x: Math.cos(angle) * radius * 1.15,
+          y: Math.sin(angle) * radius * 0.88,
         })
       })
     })
   } else if (layoutMode.value === 'ontology_lanes') {
-    const cols = new Map<string, KgNode[]>()
+    // Arrange categories as spaced 2D sector grids (NEVER a single cramped vertical line!)
+    const groups = new Map<string, KgNode[]>()
     for (const n of sortedForLayout) {
       const c = n.category || '故事母题'
-      const arr = cols.get(c) || []
+      const arr = groups.get(c) || []
       arr.push(n)
-      cols.set(c, arr)
+      groups.set(c, arr)
     }
-    const colKeys = Array.from(cols.keys())
-    const colSpan = Math.max(210, Math.min(290, 1450 / Math.max(1, colKeys.length)))
-    colKeys.forEach((ck, cIdx) => {
-      const items = cols.get(ck) || []
-      const rowStep = items.length > 14 ? 54 : items.length > 8 ? 68 : 86
-      const totalH = (items.length - 1) * rowStep
-      const baseX = 140 + cIdx * colSpan
-      items.forEach((nd, rIdx) => {
-        const waveX = (rIdx % 2 === 0 ? -16 : 16) + (items.length > 12 ? ((rIdx % 3) - 1) * 18 : 0)
+    const keys = Array.from(groups.keys())
+    const gridCols = Math.max(2, Math.min(4, Math.ceil(Math.sqrt(keys.length))))
+    const cellW = 540
+    const cellH = 420
+    const startX = -((gridCols - 1) * cellW) / 2
+    const rowsCount = Math.ceil(keys.length / gridCols)
+    const startY = -((rowsCount - 1) * cellH) / 2
+
+    keys.forEach((ck, gIdx) => {
+      const items = groups.get(ck) || []
+      const gx = gIdx % gridCols
+      const gy = Math.floor(gIdx / gridCols)
+      const cx = startX + gx * cellW
+      const cy = startY + gy * cellH
+
+      // Sub-grid inside category cluster with generous 115px x 88px spacing
+      const subCols = Math.max(2, Math.min(4, Math.ceil(Math.sqrt(items.length))))
+      const subRows = Math.ceil(items.length / subCols)
+      const stepX = 122
+      const stepY = 92
+      items.forEach((nd, iIdx) => {
+        const sx = iIdx % subCols
+        const sy = Math.floor(iIdx / subCols)
+        const offsetX = sy % 2 === 1 ? 26 : 0
         posMap.set(nd.id, {
-          x: baseX + waveX,
-          y: 420 - totalH / 2 + rIdx * rowStep,
+          x: cx + (sx - (subCols - 1) / 2) * stepX + offsetX,
+          y: cy + (sy - (subRows - 1) / 2) * stepY,
         })
       })
     })
   }
 
-  const labelFg = darkTheme.value ? '#e2e8f0' : '#1e293b'
-  const labelBorder = darkTheme.value ? '#0f172a' : '#ffffff'
-  const edgeLblFg = darkTheme.value ? '#cbd5e1' : '#475569'
+  const labelOutsideFg = darkTheme.value ? '#f8fafc' : '#0f172a'
+  const labelOutsideBg = darkTheme.value ? 'rgba(15,23,42,0.86)' : 'rgba(255,255,255,0.92)'
+  const edgeLblFg = darkTheme.value ? '#f8fafc' : '#0f172a'
+  const edgeLblBg = darkTheme.value ? 'rgba(30,41,59,0.95)' : '#ffffff'
+  const edgeLblBorder = darkTheme.value ? '#64748b' : '#94a3b8'
 
   const seriesCategories = categories.value.map((c) => ({
     name: c.name,
@@ -404,7 +428,6 @@ function buildOption(resetPositions = false) {
   }))
   const catIndexMap = new Map(seriesCategories.map((c, idx) => [c.name, idx]))
 
-  // Compute matched-neighbor highlights if searching
   const qActive = Boolean(searchQuery.value)
   const matchedNodeIds = new Set<string>()
   if (qActive) {
@@ -415,8 +438,9 @@ function buildOption(resetPositions = false) {
 
   const eNodes = sortedForLayout.map((nd, idx) => {
     const deg = degMap.get(nd.id) || 1
-    const rawMetric = Math.max(1, Number(nd.weight) || 2) + deg * 0.8 + Math.max(0, (nd.doc_count || 1) - 1) * 1.4
-    const symbolSize = Math.round(Math.min(54, Math.max(18, 13 + Math.sqrt(rawMetric) * 5.8)))
+    const rawMetric = Math.max(1, Number(nd.weight) || 2) + deg * 0.9 + Math.max(0, (nd.doc_count || 1) - 1) * 1.6
+    // Neo4j larger readable nodes (28px - 62px)
+    const symbolSize = Math.round(Math.min(62, Math.max(28, 22 + Math.sqrt(rawMetric) * 6.2)))
     const baseColor = catColor(nd.category || '故事母题')
     const isSel = selectedNode.value?.id === nd.id
     const catDimmed = Boolean(activeCategory.value && (nd.category || '故事母题') !== activeCategory.value)
@@ -430,12 +454,11 @@ function buildOption(resetPositions = false) {
       )
     const opacity = catDimmed || searchDimmed ? 0.14 : 1
 
-    const isInside = symbolSize >= 40
+    const insideCircle = symbolSize >= 36 && nd.label.length <= 6
     const pos = posMap.get(nd.id)
 
-    // Initial spiral coordinates give force simulation a spacious head start on reheat/load
     const theta = idx * 2.39996323
-    const initR = Math.sqrt(idx + 0.5) * 42
+    const initR = Math.sqrt(idx + 0.5) * 44
     const initCoords =
       layoutMode.value === 'concentric' || layoutMode.value === 'ontology_lanes'
         ? pos
@@ -452,48 +475,38 @@ function buildOption(resetPositions = false) {
       ...(initCoords ? { x: initCoords.x, y: initCoords.y } : {}),
       draggable: true,
       itemStyle: {
-        color: {
-          type: 'radial',
-          x: 0.35,
-          y: 0.3,
-          r: 0.78,
-          colorStops: [
-            { offset: 0, color: '#ffffff' },
-            { offset: 0.25, color: baseColor },
-            { offset: 1, color: baseColor },
-          ],
-        },
-        borderColor: isSel ? (darkTheme.value ? '#f8fafc' : '#0f172a') : '#ffffff',
-        borderWidth: isSel ? 3.5 : 2,
-        shadowBlur: isSel ? 18 : 10,
+        color: baseColor,
+        borderColor: isSel ? (darkTheme.value ? '#fef08a' : '#0f172a') : '#ffffff',
+        borderWidth: isSel ? 4 : 2.6,
+        shadowBlur: isSel ? 18 : 8,
         shadowColor: hexToRgba(baseColor, isSel ? 0.65 : 0.35),
         opacity,
       },
       label: {
-        show: nCnt <= 75 || symbolSize >= 24 || opacity === 1,
-        position: isInside ? 'inside' : 'right',
-        distance: isInside ? 0 : 6,
-        color: isInside ? '#ffffff' : labelFg,
-        fontSize: symbolSize >= 38 ? 12.5 : symbolSize >= 26 ? 11.5 : 10.5,
-        fontWeight: symbolSize >= 32 || isSel ? 600 : 500,
-        textBorderColor: isInside ? 'rgba(15,23,42,0.45)' : labelBorder,
-        textBorderWidth: isInside ? 2 : 3,
-        formatter: () => (nd.label.length > 14 ? `${nd.label.slice(0, 13)}…` : nd.label),
+        show: nCnt <= 90 || symbolSize >= 30 || opacity === 1,
+        position: insideCircle ? 'inside' : 'bottom',
+        distance: insideCircle ? 0 : 5,
+        color: insideCircle ? '#ffffff' : labelOutsideFg,
+        backgroundColor: insideCircle ? 'transparent' : labelOutsideBg,
+        borderRadius: insideCircle ? 0 : 4,
+        padding: insideCircle ? 0 : [1, 5],
+        fontSize: symbolSize >= 46 ? 12.5 : 11.5,
+        fontWeight: 600,
+        formatter: () => (nd.label.length > 10 && insideCircle ? `${nd.label.slice(0, 9)}…` : nd.label.length > 14 ? `${nd.label.slice(0, 13)}…` : nd.label),
       },
       rawNode: nd,
     }
   })
 
-  // Stagger curveness automatically when multiple edges connect the same node pair
   const pairSeen = new Map<string, number>()
   const eLinks = edges.map((ed) => {
     const pairKey = [ed.source, ed.target].sort().join('::')
     const occ = pairSeen.get(pairKey) || 0
     pairSeen.set(pairKey, occ + 1)
 
-    const baseCurve = layoutMode.value === 'circular' ? 0.32 : layoutMode.value === 'ontology_lanes' ? 0.22 : 0.16
+    const baseCurve = layoutMode.value === 'circular' ? 0.3 : layoutMode.value === 'ontology_lanes' ? 0.18 : 0.14
     const dir = ed.source < ed.target ? 1 : -1
-    const curveness = Number((dir * (baseCurve + occ * 0.14)).toFixed(2))
+    const curveness = Number((dir * (baseCurve + occ * 0.12)).toFixed(2))
     const srcNode = nodeMap.value.get(ed.source)
     const tgtNode = nodeMap.value.get(ed.target)
     const isSelEdge =
@@ -511,10 +524,8 @@ function buildOption(resetPositions = false) {
       matchedNodeIds.has(ed.source) ||
       matchedNodeIds.has(ed.target) ||
       (ed.relation || '').toLowerCase().includes(searchQuery.value.toLowerCase())
-    const lineOpacity = isSelEdge ? 0.98 : catMatch && searchMatch ? (nCnt > 40 ? 0.42 : 0.68) : 0.08
-    const strokeClr = isSelEdge
-      ? '#2563eb'
-      : catColor(srcNode?.category || '故事母题')
+    const lineOpacity = isSelEdge ? 1 : catMatch && searchMatch ? (darkTheme.value ? 0.72 : 0.78) : 0.1
+    const strokeClr = isSelEdge ? '#2563eb' : darkTheme.value ? '#64748b' : '#475569'
 
     return {
       source: ed.source,
@@ -523,18 +534,21 @@ function buildOption(resetPositions = false) {
       rawEdge: ed,
       lineStyle: {
         color: strokeClr,
-        width: isSelEdge ? 3.2 : Math.min(3, 1.2 + Math.max(0, (ed.weight || 1) - 1) * 0.35),
+        width: isSelEdge ? 3.2 : Math.min(3.0, 1.6 + Math.max(0, (ed.weight || 1) - 1) * 0.35),
         curveness,
         opacity: lineOpacity,
       },
       label: {
         show: Boolean(showEdgeLabels.value || isSelEdge),
         formatter: ed.relation,
-        fontSize: 10,
-        color: isSelEdge ? '#2563eb' : edgeLblFg,
-        backgroundColor: darkTheme.value ? 'rgba(15,23,42,0.8)' : 'rgba(255,255,255,0.88)',
-        borderRadius: 3,
-        padding: [1, 4],
+        fontSize: 10.5,
+        fontWeight: 600,
+        color: isSelEdge ? '#1d4ed8' : edgeLblFg,
+        backgroundColor: edgeLblBg,
+        borderColor: isSelEdge ? '#2563eb' : edgeLblBorder,
+        borderWidth: 1,
+        borderRadius: 4,
+        padding: [2, 5],
       },
     }
   })
@@ -543,14 +557,14 @@ function buildOption(resetPositions = false) {
   const isCircular = layoutMode.value === 'circular'
 
   return {
-    backgroundColor: darkTheme.value ? '#0b1120' : 'transparent',
-    animationDurationUpdate: 650,
+    backgroundColor: darkTheme.value ? '#0f172a' : '#f8fafc',
+    animationDurationUpdate: 550,
     animationEasingUpdate: 'quinticInOut',
     tooltip: {
       trigger: 'item',
       confine: true,
-      backgroundColor: darkTheme.value ? 'rgba(15,23,42,0.95)' : 'rgba(255,255,255,0.97)',
-      borderColor: darkTheme.value ? '#334155' : '#cbd5e1',
+      backgroundColor: darkTheme.value ? 'rgba(15,23,42,0.96)' : 'rgba(255,255,255,0.98)',
+      borderColor: darkTheme.value ? '#475569' : '#94a3b8',
       textStyle: {
         color: darkTheme.value ? '#f8fafc' : '#0f172a',
         fontSize: 12,
@@ -564,7 +578,7 @@ function buildOption(resetPositions = false) {
             `<div style="max-width:260px;white-space:normal;line-height:1.5">` +
             `<div style="font-weight:700;margin-bottom:3px">${escHtml(nd.label)} ` +
             `<span style="font-size:11px;color:${catColor(nd.category)}">[${escHtml(nd.category)}]</span></div>` +
-            `<div style="font-size:11px;opacity:0.78">关联关系 ${deg} 条 · 涉及 ${nd.doc_count || 1} 篇文献</div>` +
+            `<div style="font-size:11px;opacity:0.8">关联关系 ${deg} 条 · 涉及 ${nd.doc_count || 1} 篇文献</div>` +
             (nd.desc ? `<div style="margin-top:4px;font-size:11.5px">${escHtml(nd.desc)}</div>` : '') +
             `</div>`
           )
@@ -575,7 +589,7 @@ function buildOption(resetPositions = false) {
           return (
             `<div style="max-width:270px;white-space:normal;line-height:1.5">` +
             `<div style="font-weight:700">${escHtml(nodeLabel(ed.source))} —[${escHtml(ed.relation)}]→ ${escHtml(nodeLabel(ed.target))}</div>` +
-            (ed.desc ? `<div style="margin-top:4px;font-size:11.5px;opacity:0.88">${escHtml(ed.desc)}</div>` : '') +
+            (ed.desc ? `<div style="margin-top:4px;font-size:11.5px;opacity:0.9">${escHtml(ed.desc)}</div>` : '') +
             `</div>`
           )
         }
@@ -587,20 +601,22 @@ function buildOption(resetPositions = false) {
         type: 'graph',
         layout: isForce ? 'force' : isCircular ? 'circular' : 'none',
         roam: true,
-        zoom: isForce ? (nCnt > 60 ? 0.72 : nCnt > 25 ? 0.85 : 1) : 0.88,
+        scaleLimit: { min: 0.2, max: 4.5 },
+        center: ['50%', '50%'],
+        zoom: defaultZoomFor(nCnt, layoutMode.value),
         data: eNodes,
         links: eLinks,
         categories: seriesCategories,
         edgeSymbol: ['none', 'arrow'],
-        edgeSymbolSize: [0, 7],
+        edgeSymbolSize: [0, 10],
         circular: isCircular ? { rotateLabel: true } : undefined,
         force: isForce
           ? {
               initLayout: 'circular',
-              repulsion: Math.max(580, Math.min(2200, 380 + nCnt * 22)),
-              gravity: nCnt > 50 ? 0.045 : 0.06,
-              edgeLength: [120, Math.min(280, 175 + nCnt * 1.4)],
-              friction: 0.58,
+              repulsion: Math.max(460, Math.min(1300, 320 + nCnt * 11)),
+              gravity: nCnt > 55 ? 0.16 : 0.12,
+              edgeLength: [95, 168],
+              friction: 0.62,
               layoutAnimation: true,
             }
           : undefined,
@@ -609,15 +625,19 @@ function buildOption(resetPositions = false) {
         },
         emphasis: {
           focus: 'adjacency',
-          scale: 1.15,
+          scale: 1.16,
           lineStyle: {
-            width: 3.4,
-            opacity: 0.98,
+            width: 3.6,
+            opacity: 1,
           },
           edgeLabel: {
             show: true,
-            fontSize: 11,
+            fontSize: 11.5,
             fontWeight: 'bold',
+            color: '#1d4ed8',
+            backgroundColor: '#ffffff',
+            borderColor: '#2563eb',
+            borderWidth: 1,
           },
         },
       },
@@ -628,6 +648,26 @@ function buildOption(resetPositions = false) {
 function renderChart(resetPositions = false) {
   if (!chartInstance) return
   chartInstance.setOption(buildOption(resetPositions) as any, { notMerge: true })
+}
+
+function zoomBy(factor: number) {
+  if (!chartInstance) return
+  const opt = chartInstance.getOption() as any
+  const curZoom = opt?.series?.[0]?.zoom ?? 0.8
+  const nextZoom = Math.max(0.2, Math.min(4.5, Number((curZoom * factor).toFixed(2))))
+  chartInstance.setOption({ series: [{ zoom: nextZoom }] })
+}
+
+function resetView() {
+  if (!chartInstance) return
+  chartInstance.setOption({
+    series: [
+      {
+        center: ['50%', '50%'],
+        zoom: defaultZoomFor(visibleNodes.value.length, layoutMode.value),
+      },
+    ],
+  })
 }
 
 function initChart() {
@@ -704,7 +744,7 @@ function exportPng() {
   const dataUrl = chartInstance.getDataURL({
     type: 'png',
     pixelRatio: 2,
-    backgroundColor: darkTheme.value ? '#0b1120' : '#ffffff',
+    backgroundColor: darkTheme.value ? '#0f172a' : '#ffffff',
   })
   const a = document.createElement('a')
   a.href = dataUrl
@@ -723,7 +763,7 @@ watch(
   () => {
     selectedNode.value = null
     selectedEdge.value = null
-    showEdgeLabels.value = (props.graph.nodes?.length || 0) <= 26
+    showEdgeLabels.value = (props.graph.nodes?.length || 0) <= 28
     renderChart(true)
   },
   { deep: true }
@@ -765,7 +805,7 @@ onBeforeUnmount(() => {
 }
 .kg-head {
   padding: 9px 12px;
-  background: linear-gradient(90deg, #f5f3ff 0%, #f8fafc 100%);
+  background: linear-gradient(90deg, #eff6ff 0%, #f8fafc 100%);
   border-bottom: 1px solid var(--c-border);
   display: flex;
   align-items: center;
@@ -789,13 +829,13 @@ onBeforeUnmount(() => {
   font-weight: 700;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(124, 58, 237, 0.14);
-  color: #6d28d9;
-  border: 1px solid rgba(124, 58, 237, 0.28);
+  background: rgba(76, 142, 218, 0.14);
+  color: #1d4ed8;
+  border: 1px solid rgba(76, 142, 218, 0.35);
 }
 .kg-card.dark .kg-badge {
-  color: #c4b5fd;
-  border-color: rgba(167, 139, 250, 0.35);
+  color: #93c5fd;
+  border-color: rgba(147, 197, 253, 0.35);
 }
 .kg-title {
   font-size: 13.5px;
@@ -838,12 +878,12 @@ onBeforeUnmount(() => {
 }
 .kg-layout-btn.on {
   background: #ffffff;
-  color: #6d28d9;
+  color: #1d4ed8;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
 }
 .kg-card.dark .kg-layout-btn.on {
   background: #334155;
-  color: #e9d5ff;
+  color: #bfdbfe;
 }
 .kg-search {
   height: 26px;
@@ -875,7 +915,7 @@ onBeforeUnmount(() => {
   margin: 0 2px;
 }
 .kg-lbl-chk input {
-  accent-color: #6d28d9;
+  accent-color: #2563eb;
 }
 .kg-btn {
   padding: 2px 8px;
@@ -890,8 +930,8 @@ onBeforeUnmount(() => {
 }
 .kg-btn.on,
 .kg-btn:hover {
-  border-color: #6d28d9;
-  color: #6d28d9;
+  border-color: #2563eb;
+  color: #1d4ed8;
 }
 .kg-legend {
   padding: 6px 12px;
@@ -899,7 +939,7 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 6px;
   border-bottom: 1px dashed var(--c-border);
-  background: #fafbff;
+  background: #ffffff;
 }
 .kg-card.dark .kg-legend {
   background: #0f172a;
@@ -914,18 +954,18 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   border: 1px solid var(--c-border);
   background: var(--c-bg);
-  color: var(--c-text-muted);
+  color: var(--c-text);
   cursor: pointer;
 }
 .kg-card.dark .kg-legend-pill {
   background: #1e293b;
   border-color: #334155;
-  color: #cbd5e1;
+  color: #e2e8f0;
 }
 .kg-legend-pill.active {
-  border-color: #6d28d9;
-  color: #5b21b6;
-  background: #f5f3ff;
+  border-color: #2563eb;
+  color: #1d4ed8;
+  background: #eff6ff;
   font-weight: 600;
 }
 .kg-dot {
@@ -938,42 +978,27 @@ onBeforeUnmount(() => {
 .kg-canvas-wrap {
   position: relative;
   width: 100%;
-  height: 440px;
-  background:
-    radial-gradient(circle at 20% 20%, rgba(124, 58, 237, 0.04), transparent 55%),
-    radial-gradient(circle at center, rgba(148, 163, 184, 0.14) 1px, transparent 1px);
-  background-size: auto, 22px 22px;
+  height: 460px;
+  background: #f8fafc;
+  cursor: grab;
+  overflow: hidden;
+}
+.kg-canvas-wrap:active {
+  cursor: grabbing;
 }
 .kg-card.tall .kg-canvas-wrap {
-  height: 580px;
+  height: 600px;
 }
 .kg-card.fullscreen .kg-canvas-wrap {
   flex: 1;
   height: auto;
 }
 .kg-card.dark .kg-canvas-wrap {
-  background: #0b1120;
+  background: #0f172a;
 }
 .kg-echarts-canvas {
   width: 100%;
   height: 100%;
-}
-.kg-hint-pill {
-  position: absolute;
-  left: 12px;
-  bottom: 10px;
-  font-size: 10.8px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.85);
-  border: 1px solid #e2e8f0;
-  color: #64748b;
-  pointer-events: none;
-}
-.kg-card.dark .kg-hint-pill {
-  background: rgba(15, 23, 42, 0.78);
-  border-color: #334155;
-  color: #94a3b8;
 }
 .kg-inspector {
   position: absolute;
@@ -986,7 +1011,7 @@ onBeforeUnmount(() => {
   padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid #cbd5e1;
-  background: rgba(255, 255, 255, 0.96);
+  background: rgba(255, 255, 255, 0.97);
   backdrop-filter: blur(8px);
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
   display: flex;
@@ -1092,27 +1117,16 @@ onBeforeUnmount(() => {
 .kg-ask-btn {
   height: 28px;
   border-radius: 7px;
-  background: linear-gradient(90deg, #5b21b6, #2563eb);
+  background: linear-gradient(90deg, #1d4ed8, #4f46e5);
   color: #ffffff;
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
 }
-.kg-summary {
-  padding: 9px 12px;
-  border-top: 1px solid var(--c-border);
-  background: var(--c-panel-subtle, #f8fafc);
-  font-size: 12.2px;
-  line-height: 1.55;
-  color: var(--c-text);
-}
 @media (max-width: 768px) {
   .kg-canvas-wrap,
   .kg-card.tall .kg-canvas-wrap {
-    height: 340px;
-  }
-  .kg-hint-pill {
-    display: none;
+    height: 360px;
   }
   .kg-inspector {
     right: 8px;

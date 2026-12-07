@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
+import queue
 import shutil
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -350,6 +353,53 @@ def sync_library_knowledge_graph(
     )
     ont = kg_service.get_or_build_ontology(owner_id=user["id"], force_llm_expand=False)
     return {"knowledge_graph": kg, "ontology": ont}
+
+
+@router.post("/library/kg/sync/stream")
+def stream_sync_library_knowledge_graph(
+    body: LibraryKgSyncRequest | None = None,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> StreamingResponse:
+    req = body or LibraryKgSyncRequest()
+    owner_id = user["id"]
+    q: queue.Queue[dict[str, Any]] = queue.Queue()
+
+    def _worker() -> None:
+        try:
+            kg = kg_service.sync_library_kg(
+                owner_id=owner_id,
+                mode=req.mode,
+                evolve_ontology=req.evolve_ontology,
+                max_docs=req.max_docs,
+                progress_cb=lambda prog: q.put({"type": "progress", **prog}),
+            )
+            ont = kg_service.get_or_build_ontology(owner_id=owner_id, force_llm_expand=False)
+            q.put({"type": "done", "knowledge_graph": kg, "ontology": ont})
+        except Exception as exc:
+            q.put({"type": "error", "message": str(exc)})
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+    def _gen():
+        while True:
+            try:
+                ev = q.get(timeout=20)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            if ev.get("type") in ("done", "error"):
+                break
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/documents/{doc_id}/kg")

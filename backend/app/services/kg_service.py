@@ -152,9 +152,33 @@ DEFAULT_RELATION_TYPES: list[dict[str, Any]] = [
 _FALLBACK_COLORS = ["#2563eb", "#7c3aed", "#059669", "#d97706", "#db2777", "#0891b2", "#dc2626", "#4f46e5", "#0f766e"]
 
 
+_CANONICAL_ENTITY_ALIASES: dict[str, str] = {
+    "牛郎与织女": "牛郎织女",
+    "英宁": "婴宁",
+    "蒲松林": "蒲松龄",
+    "普松林": "蒲松龄",
+    "p'u sung-ling": "蒲松龄",
+    "pu songling": "蒲松龄",
+    "v·m·阿列克谢耶夫": "阿列克谢耶夫",
+    "阿列克谢也夫": "阿列克谢耶夫",
+    "alexeev": "阿列克谢耶夫",
+    "richard wilhelm": "卫礼贤",
+    "理查德·威廉": "卫礼贤",
+    "威廉": "卫礼贤",
+    "hans rudelsberger": "鲁德斯伯格",
+    "聊斋": "聊斋志异",
+    "liaozhai": "聊斋志异",
+    "chinesische volksmärchen": "中国童话",
+    "chinesische volksmarchen": "中国童话",
+    "圣彼得堡东方学研究": "圣彼得堡",
+}
+
+
 def _normalize_label(raw: str) -> str:
     s = re.sub(r"[《》「」『』\"'“”‘’()（）\[\]【】]", "", str(raw or "").strip())
-    return re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\s+", " ", s).strip()
+    canon = _CANONICAL_ENTITY_ALIASES.get(s.lower())
+    return canon or s
 
 
 def _entity_key(label: str) -> str:
@@ -846,12 +870,168 @@ class KnowledgeGraphService:
                         seen_ev.add(evk)
                         ged["evidences"].append(ev)
 
+    @staticmethod
+    def _connect_global_graph(
+        kept_nodes: list[dict[str, Any]],
+        kept_edges: list[dict[str, Any]],
+        doc_meta_by_id: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Unify disconnected subgraphs into a single coherent Neo4j-style network via shared documents, languages, countries & ontology hubs."""
+        if len(kept_nodes) < 2:
+            return kept_edges
+
+        node_by_id = {n["id"]: n for n in kept_nodes}
+        existing_pairs = {(e["source"], e["target"]) for e in kept_edges} | {(e["target"], e["source"]) for e in kept_edges}
+
+        def _add_bridge(src_id: str, tgt_id: str, relation: str, desc: str) -> None:
+            if not src_id or not tgt_id or src_id == tgt_id:
+                return
+            if (src_id, tgt_id) in existing_pairs:
+                return
+            existing_pairs.add((src_id, tgt_id))
+            existing_pairs.add((tgt_id, src_id))
+            s_node = node_by_id[src_id]
+            evs = list(s_node.get("evidences") or [])[:1]
+            kept_edges.append(
+                {
+                    "id": f"b_{len(kept_edges) + 1}",
+                    "source": src_id,
+                    "target": tgt_id,
+                    "relation": relation,
+                    "weight": 1,
+                    "desc": desc[:160],
+                    "document_ids": list(dict.fromkeys([*(s_node.get("document_ids") or [])])),
+                    "doc_count": s_node.get("doc_count") or 1,
+                    "evidences": evs,
+                }
+            )
+
+        # Pass 1: Cross-document thematic links whenever a node label references a canonical hub entity
+        hub_candidates = [
+            n for n in kept_nodes
+            if (n.get("doc_count") or 1) >= 2 or n.get("category") in ("原典作品", "译者与学者", "地理空间", "出版译本与刊物")
+        ][:18]
+        for nd in kept_nodes:
+            nl = (nd.get("label") or "").lower()
+            nd_desc = (nd.get("desc") or "").lower()
+            for hub in hub_candidates:
+                if hub["id"] == nd["id"]:
+                    continue
+                hl = (hub.get("label") or "").lower()
+                if len(hl) >= 2 and (hl in nl or hl in nd_desc) and (nd["id"], hub["id"]) not in existing_pairs:
+                    _add_bridge(nd["id"], hub["id"], "跨文献互证", f"《{nd['label']}》语义关联至核心枢纽「{hub['label']}」")
+
+        # Pass 2: Connect every disconnected island into the primary giant component via shared doc / language / country / hub
+        def _find_components() -> list[list[str]]:
+            adj: dict[str, list[str]] = {n["id"]: [] for n in kept_nodes}
+            for e in kept_edges:
+                if e["source"] in adj and e["target"] in adj:
+                    adj[e["source"]].append(e["target"])
+                    adj[e["target"]].append(e["source"])
+            seen: set[str] = set()
+            comps: list[list[str]] = []
+            for n in kept_nodes:
+                nid = n["id"]
+                if nid in seen:
+                    continue
+                comp: list[str] = []
+                stack = [nid]
+                seen.add(nid)
+                while stack:
+                    cur = stack.pop()
+                    comp.append(cur)
+                    for nb in adj.get(cur, []):
+                        if nb not in seen:
+                            seen.add(nb)
+                            stack.append(nb)
+                comps.append(comp)
+            comps.sort(key=len, reverse=True)
+            return comps
+
+        comps = _find_components()
+        if len(comps) <= 1:
+            return kept_edges
+
+        main_set = set(comps[0])
+        main_nodes = [node_by_id[nid] for nid in comps[0]]
+        # Index main component nodes by document_id, language, country
+        main_by_doc: dict[str, str] = {}
+        main_by_lang: dict[str, str] = {}
+        main_by_country: dict[str, str] = {}
+        for mn in main_nodes:
+            for did in mn.get("document_ids") or []:
+                main_by_doc.setdefault(did, mn["id"])
+                dm = doc_meta_by_id.get(did) or {}
+                pl = dm.get("primary_language") or ""
+                ct = (dm.get("country") or "").strip()
+                if pl:
+                    main_by_lang.setdefault(pl, mn["id"])
+                if ct:
+                    main_by_country.setdefault(ct, mn["id"])
+
+        fallback_main = comps[0][0]
+        for comp in comps[1:]:
+            # Pick highest-degree or first node in island
+            island_nodes = sorted(
+                (node_by_id[nid] for nid in comp),
+                key=lambda x: (-(int(x.get("doc_count") or 1)), -(int(x.get("weight") or 1))),
+            )
+            rep = island_nodes[0]
+            target_id = ""
+            rel_label = "同源关联"
+            rel_desc = ""
+
+            for nd in island_nodes:
+                for did in nd.get("document_ids") or []:
+                    if did in main_by_doc:
+                        target_id = main_by_doc[did]
+                        dm = doc_meta_by_id.get(did) or {}
+                        rel_label = "同篇互证"
+                        rel_desc = f"共出于文献《{dm.get('filename', '')}》的知识网络"
+                        break
+                if target_id:
+                    break
+
+            if not target_id:
+                for nd in island_nodes:
+                    for did in nd.get("document_ids") or []:
+                        dm = doc_meta_by_id.get(did) or {}
+                        ct = (dm.get("country") or "").strip()
+                        pl = dm.get("primary_language") or ""
+                        if ct and ct in main_by_country:
+                            target_id = main_by_country[ct]
+                            rel_label = "同域译介"
+                            rel_desc = f"同属「{ct}」文献传播语境关联"
+                            break
+                        if pl and pl in main_by_lang:
+                            target_id = main_by_lang[pl]
+                            rel_label = "同语种关联"
+                            rel_desc = f"同属同语种文献体系，与主图谱实体关联"
+                            break
+                    if target_id:
+                        break
+
+            if not target_id:
+                target_id = fallback_main
+                rel_label = "主题聚合"
+                rel_desc = f"关联至个人图书馆核心枢纽「{node_by_id[target_id]['label']}」"
+
+            _add_bridge(rep["id"], target_id, rel_label, rel_desc)
+            main_set.update(comp)
+            for nid in comp:
+                nd = node_by_id[nid]
+                for did in nd.get("document_ids") or []:
+                    main_by_doc.setdefault(did, nid)
+
+        return kept_edges
+
     def sync_library_kg(
         self,
         owner_id: str,
         mode: str = "incremental",
         evolve_ontology: bool = True,
         max_docs: int = 24,
+        progress_cb: Any = None,
     ) -> dict[str, Any]:
         """Build or incrementally update user's global knowledge graph & ontology from library docs."""
         docs = db.list_documents(owner_id=owner_id)
@@ -875,9 +1055,9 @@ class KnowledgeGraphService:
         nodes_by_key: dict[str, dict[str, Any]] = {}
         edges_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
         doc_entries: list[dict[str, Any]] = []
+        doc_meta_by_id = {d["id"]: d for d in completed_docs}
 
         extracted_now = 0
-        # Sort so newest completed / not-yet-cached docs are processed first cleanly
         cached_map: dict[str, dict[str, Any] | None] = {
             d["id"]: db.get_document_knowledge_graph(d["id"]) for d in completed_docs
         }
@@ -885,10 +1065,30 @@ class KnowledgeGraphService:
             d for d in completed_docs
             if mode == "rebuild" or not cached_map.get(d["id"]) or not (cached_map[d["id"]] or {}).get("nodes")
         ]
-        # Prefer richer completed docs first when capping synchronous batch size
         to_process.sort(key=lambda d: (-(1 if (d.get("page_count") or 0) >= 3 else 0), -(d.get("page_count") or 0)))
 
-        for d in to_process[:max_docs]:
+        batch = to_process[:max_docs] if max_docs > 0 else []
+        batch_total = len(batch)
+        if progress_cb is not None:
+            progress_cb(
+                {
+                    "processed": 0,
+                    "total": batch_total,
+                    "pct": 0 if batch_total else 100,
+                    "current_doc": batch[0]["filename"] if batch else "",
+                }
+            )
+
+        for b_idx, d in enumerate(batch, 1):
+            if progress_cb is not None:
+                progress_cb(
+                    {
+                        "processed": b_idx - 1,
+                        "total": batch_total,
+                        "pct": round(((b_idx - 1) / max(1, batch_total)) * 100),
+                        "current_doc": d["filename"],
+                    }
+                )
             try:
                 dkg = self.extract_document_kg(
                     d["id"],
@@ -902,6 +1102,15 @@ class KnowledgeGraphService:
                 ont = self.get_or_build_ontology(owner_id, force_llm_expand=False)
             except Exception as exc:
                 logger.warning("Global KG doc extraction failed (%s): %s", d["id"], exc)
+            if progress_cb is not None:
+                progress_cb(
+                    {
+                        "processed": b_idx,
+                        "total": batch_total,
+                        "pct": round((b_idx / max(1, batch_total)) * 100),
+                        "current_doc": d["filename"],
+                    }
+                )
 
         # Assemble global graph cleanly from ALL synced document subgraphs so every doc is represented
         synced_cnt = 0
@@ -921,7 +1130,6 @@ class KnowledgeGraphService:
                 }
             )
 
-        # Rank nodes by structural connectivity (degree + doc_count + weight) so connected subgraphs stay rich
         node_degree: dict[str, int] = {}
         for ed in edges_by_key.values():
             node_degree[ed["source"]] = node_degree.get(ed["source"], 0) + 1
@@ -934,12 +1142,14 @@ class KnowledgeGraphService:
                 -(int(n.get("weight") or 1)),
             ),
         )
-        kept_nodes = all_nodes[:150]
+        kept_nodes = all_nodes[:120]
         kept_ids = {n["id"] for n in kept_nodes}
         kept_edges = [
             e for e in sorted(edges_by_key.values(), key=lambda x: (-(int(x.get("doc_count") or 1)), -(int(x.get("weight") or 1))))
             if e["source"] in kept_ids and e["target"] in kept_ids
-        ][:280]
+        ][:260]
+
+        kept_edges = self._connect_global_graph(kept_nodes, kept_edges, doc_meta_by_id)
 
         pending_cnt = max(0, len(completed_docs) - synced_cnt)
         top_names = "、".join(n["label"] for n in kept_nodes[:6])
@@ -955,6 +1165,7 @@ class KnowledgeGraphService:
             "title": "个人图书馆全局本体知识图谱",
             "summary": summary,
             "ontology_version": ont.get("version", 1),
+            "connected": True,
             "total_docs": len(completed_docs),
             "synced_docs": synced_cnt,
             "pending_docs": pending_cnt,
@@ -967,6 +1178,8 @@ class KnowledgeGraphService:
     def get_library_kg(self, owner_id: str) -> dict[str, Any]:
         cached = db.get_library_knowledge_graph(owner_id)
         if cached and cached.get("nodes") is not None:
+            if not cached.get("connected"):
+                return self.sync_library_kg(owner_id, mode="incremental", evolve_ontology=False, max_docs=0)
             docs = db.list_documents(owner_id=owner_id)
             completed_docs = [d for d in docs if d.get("status") == "completed"]
             synced_ids = {d["id"] for d in (cached.get("documents") or [])}

@@ -632,6 +632,55 @@ export const ocrApi = {
     })
   },
 
+  async syncLibraryKgStream(
+    payload: { mode: 'incremental' | 'rebuild'; evolve_ontology: boolean; max_docs: number },
+    handlers: {
+      onProgress?: (p: { processed: number; total: number; pct: number; current_doc: string }) => void
+      onDone?: (res: {
+        knowledge_graph: import('@/types/ocr').KnowledgeGraphData
+        ontology: import('@/types/ocr').LibraryOntology
+      }) => void
+      onError?: (msg: string) => void
+    }
+  ): Promise<void> {
+    const resp = await fetch(`${API_BASE}/ai/library/kg/sync/stream`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    if (resp.status === 401) onUnauthorizedCb?.()
+    if (!resp.ok || !resp.body) {
+      throw new Error(`同步请求失败 (${resp.status})`)
+    }
+    const reader = resp.body.getReader()
+    const decoder = new TextDecoder('utf-8')
+    let buffer = ''
+    const processLine = (line: string) => {
+      const trimmed = line.trim()
+      if (!trimmed.startsWith('data:')) return
+      const jsonStr = trimmed.slice(5).trim()
+      if (!jsonStr) return
+      try {
+        const ev = JSON.parse(jsonStr)
+        if (ev.type === 'progress') handlers.onProgress?.(ev)
+        else if (ev.type === 'done') handlers.onDone?.(ev)
+        else if (ev.type === 'error') handlers.onError?.(String(ev.message || '图谱同步失败'))
+      } catch {
+        // ignore partial chunk
+      }
+    }
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const ln of lines) processLine(ln)
+    }
+    if (buffer.trim()) processLine(buffer)
+  },
+
   getDocumentKg(
     docId: string,
     force = false,
