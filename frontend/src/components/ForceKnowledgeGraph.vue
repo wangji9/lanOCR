@@ -1,16 +1,31 @@
 <template>
-  <div class="kg-card" :class="{ fullscreen: isFullscreen, tall: tall }">
+  <div class="kg-card" :class="{ fullscreen: isFullscreen, tall: tall, dark: darkTheme }">
     <div class="kg-head">
       <div class="kg-title-wrap">
-        <span class="kg-badge">力导向知识图谱</span>
+        <span class="kg-badge">本体知识图谱</span>
         <strong class="kg-title">{{ graph.title || '实体关系网络' }}</strong>
         <span class="kg-counts">
-          {{ visibleNodes.length }}/{{ graph.nodes.length }} 实体 · {{ visibleEdges.length }}/{{ graph.edges.length }} 关系
+          {{ visibleNodes.length }} 实体 · {{ visibleEdges.length }} 关系
           <template v-if="graph.ontology_version"> · 本体 v{{ graph.ontology_version }}</template>
         </span>
       </div>
 
       <div class="kg-tools">
+        <!-- Classic Knowledge Graph Layout Switcher -->
+        <div class="kg-layout-switch" role="group" aria-label="图谱渲染布局切换">
+          <button
+            v-for="mode in LAYOUT_MODES"
+            :key="mode.key"
+            type="button"
+            class="kg-layout-btn"
+            :class="{ on: layoutMode === mode.key }"
+            :title="mode.desc"
+            @click="setLayoutMode(mode.key)"
+          >
+            {{ mode.label }}
+          </button>
+        </div>
+
         <input
           v-model.trim="searchQuery"
           type="search"
@@ -30,21 +45,29 @@
           </option>
         </select>
 
-        <label class="kg-lbl-chk">
+        <label class="kg-lbl-chk" title="显示或隐藏连线上的关系谓词文字（悬浮时仍会自动高亮）">
           <input v-model="showEdgeLabels" type="checkbox" />
           <span>关系词</span>
         </label>
 
-        <button type="button" class="kg-btn" title="放大" @click="zoomBy(1.18)">＋</button>
-        <button type="button" class="kg-btn" title="缩小" @click="zoomBy(0.84)">－</button>
-        <button type="button" class="kg-btn" title="重新散开布局" @click="reheatLayout">重排</button>
-        <button type="button" class="kg-btn" title="自适应居中" @click="resetView">居中</button>
-        <button type="button" class="kg-btn" @click="isFullscreen = !isFullscreen">
+        <button
+          type="button"
+          class="kg-btn"
+          :class="{ on: darkTheme }"
+          title="切换星图深色/浅色学术背景"
+          @click="darkTheme = !darkTheme"
+        >
+          {{ darkTheme ? '浅色' : '星图' }}
+        </button>
+        <button type="button" class="kg-btn" title="重排布局" @click="renderChart(true)">重排</button>
+        <button type="button" class="kg-btn" title="下载高清 PNG 图片" @click="exportPng">导图</button>
+        <button type="button" class="kg-btn" @click="toggleFullscreen">
           {{ isFullscreen ? '还原' : '全屏' }}
         </button>
       </div>
     </div>
 
+    <!-- Interactive Ontology Category Legend Filter -->
     <div class="kg-legend">
       <button
         type="button"
@@ -67,117 +90,23 @@
       </button>
     </div>
 
-    <div
-      ref="canvasWrapRef"
-      class="kg-svg-wrap"
-      @wheel.prevent="onWheel"
-      @pointerdown="onBgPointerDown"
-      @pointermove="onPointerMove"
-      @pointerup="onPointerUp"
-      @pointercancel="onPointerUp"
-    >
-      <svg class="kg-svg" :viewBox="`0 0 ${worldW} ${worldH}`">
-        <defs>
-          <marker
-            id="kg-arrow"
-            viewBox="0 0 10 10"
-            refX="14"
-            refY="5"
-            markerWidth="5.5"
-            markerHeight="5.5"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#94a3b8" />
-          </marker>
-          <marker
-            id="kg-arrow-active"
-            viewBox="0 0 10 10"
-            refX="14"
-            refY="5"
-            markerWidth="6"
-            markerHeight="6"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563eb" />
-          </marker>
-        </defs>
+    <!-- ECharts Interactive High-DPI Canvas -->
+    <div class="kg-canvas-wrap">
+      <div ref="chartElRef" class="kg-echarts-canvas" />
 
-        <g :transform="`translate(${panX}, ${panY}) scale(${scale})`">
-          <!-- Edges -->
-          <g
-            v-for="(e, idx) in simEdges"
-            :key="`${e.source}-${e.target}-${e.relation}-${idx}`"
-            class="kg-edge-g"
-            :opacity="edgeOpacity(e)"
-            @click.stop="selectEdge(e)"
-          >
-            <line
-              :x1="edgeEndCoords(e).x1"
-              :y1="edgeEndCoords(e).y1"
-              :x2="edgeEndCoords(e).x2"
-              :y2="edgeEndCoords(e).y2"
-              :class="['kg-edge-line', { selected: selectedEdgeKey === edgeKey(e) }]"
-              :marker-end="selectedEdgeKey === edgeKey(e) ? 'url(#kg-arrow-active)' : 'url(#kg-arrow)'"
-            />
-            <text
-              v-if="showEdgeLabels && e.relation && (scale >= 0.68 || selectedEdgeKey === edgeKey(e) || selectedNode?.id === e.source || selectedNode?.id === e.target)"
-              :x="((nodeById[e.source]?.x ?? 0) + (nodeById[e.target]?.x ?? 0)) / 2"
-              :y="((nodeById[e.source]?.y ?? 0) + (nodeById[e.target]?.y ?? 0)) / 2 - 5"
-              :class="['kg-edge-lbl', { selected: selectedEdgeKey === edgeKey(e) }]"
-              text-anchor="middle"
-            >
-              {{ e.relation }}
-            </text>
-          </g>
-
-          <!-- Nodes -->
-          <g
-            v-for="n in simNodes"
-            :key="n.id"
-            class="kg-node-g"
-            :transform="`translate(${n.x}, ${n.y})`"
-            :opacity="nodeOpacity(n)"
-            @pointerdown.stop="onNodePointerDown(n, $event)"
-            @click.stop="selectNode(n)"
-          >
-            <circle
-              :r="nodeRadius(n) + 4"
-              fill="transparent"
-            />
-            <circle
-              :r="nodeRadius(n)"
-              :fill="catColor(n.category)"
-              :class="['kg-node-circle', { selected: selectedNode?.id === n.id }]"
-            />
-            <text
-              v-if="n.doc_count && n.doc_count > 1"
-              y="3.5"
-              class="kg-node-badge-num"
-              text-anchor="middle"
-            >
-              {{ n.doc_count }}
-            </text>
-            <text
-              :y="nodeRadius(n) + 14"
-              class="kg-node-lbl"
-              :style="{ fontSize: `${nodeFontSize(n)}px` }"
-              text-anchor="middle"
-            >
-              {{ n.label }}
-            </text>
-          </g>
-        </g>
-      </svg>
+      <div class="kg-hint-pill">
+        滚轮缩放 · 拖拽平移/移点 · 悬停高亮邻接关系 · 点击节点/连线查看原文依据
+      </div>
 
       <!-- Floating Node / Triple Inspector -->
       <div v-if="selectedNode || selectedEdge" class="kg-inspector">
         <template v-if="selectedEdge">
           <div class="kg-ins-top">
             <span class="kg-ins-rel-tag">{{ selectedEdge.relation }}</span>
-            <strong>{{ nodeById[selectedEdge.source]?.label || selectedEdge.source }}</strong>
+            <strong>{{ nodeLabel(selectedEdge.source) }}</strong>
             <span>→</span>
-            <strong>{{ nodeById[selectedEdge.target]?.label || selectedEdge.target }}</strong>
-            <button type="button" class="kg-ins-close" @click="selectedEdge = null">×</button>
+            <strong>{{ nodeLabel(selectedEdge.target) }}</strong>
+            <button type="button" class="kg-ins-close" @click="clearSelection">×</button>
           </div>
           <div v-if="selectedEdge.desc" class="kg-ins-desc">{{ selectedEdge.desc }}</div>
           <div v-if="selectedEdge.evidences?.length" class="kg-evs">
@@ -197,7 +126,7 @@
             <strong>{{ selectedNode.label }}</strong>
             <span class="kg-ins-cat">{{ selectedNode.category }}</span>
             <span v-if="selectedNode.doc_count" class="kg-ins-docs">涉及 {{ selectedNode.doc_count }} 篇文献</span>
-            <button type="button" class="kg-ins-close" @click="selectedNode = null">×</button>
+            <button type="button" class="kg-ins-close" @click="clearSelection">×</button>
           </div>
           <div v-if="selectedNode.desc" class="kg-ins-desc">{{ selectedNode.desc }}</div>
           <div v-if="selectedRelations.length" class="kg-ins-rels">
@@ -206,7 +135,7 @@
               :key="i"
               type="button"
               class="kg-rel-chip"
-              @click="selectEdge(rel.edge)"
+              @click="selectEdgeByObj(rel.edge)"
             >
               {{ rel.text }}
             </button>
@@ -231,8 +160,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import * as echarts from 'echarts/core'
+import { GraphChart } from 'echarts/charts'
+import { TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 import type { KgEdge, KgEvidenceItem, KgNode, KnowledgeGraphData, LibraryOntology } from '@/types/ocr'
+
+echarts.use([GraphChart, TooltipComponent, CanvasRenderer])
+
+type LayoutMode = 'force' | 'circular' | 'concentric' | 'ontology_lanes'
+
+const LAYOUT_MODES: Array<{ key: LayoutMode; label: string; desc: string }> = [
+  { key: 'force', label: '力导向', desc: '斥力自动散开，适合自由探索聚类与枢纽中心' },
+  { key: 'circular', label: '环形和弦', desc: '环形弧线结构，零文字遮挡展示跨文献密集关联' },
+  { key: 'concentric', label: '同心辐射', desc: '按实体连通度由内向外分层辐射，突出核心枢纽' },
+  { key: 'ontology_lanes', label: '本体分层', desc: '按领域本体实体类目分列排布，直观展示跨类目脉络' },
+]
 
 const props = withDefaults(
   defineProps<{
@@ -248,69 +192,46 @@ const emit = defineEmits<{
   (e: 'ask-agent', prompt: string): void
 }>()
 
-interface SimNode extends KgNode {
-  x: number
-  y: number
-  vx: number
-  vy: number
-  deg: number
-}
-
 const PALETTE: Record<string, string> = {
   原典作品: '#2563eb',
-  核心人物: '#d97706',
-  译者与学者: '#4f46e5',
-  出版译本与刊物: '#0284c7',
-  故事母题: '#7c3aed',
-  文化意象与器物: '#db2777',
-  地理空间: '#059669',
-  历史时期: '#b45309',
-  机构与社团: '#0f766e',
-  跨文化事件: '#dc2626',
+  核心人物: '#f59e0b',
+  译者与学者: '#6366f1',
+  出版译本与刊物: '#0ea5e9',
+  故事母题: '#8b5cf6',
+  文化意象与器物: '#ec4899',
+  地理空间: '#10b981',
+  历史时期: '#d97706',
+  机构与社团: '#14b8a6',
+  跨文化事件: '#ef4444',
   文献: '#2563eb',
-  概念: '#7c3aed',
-  自然现象: '#059669',
-  人物: '#d97706',
-  事件: '#dc2626',
-  地域: '#0891b2',
-  学说: '#4f46e5',
+  概念: '#8b5cf6',
+  自然现象: '#10b981',
+  人物: '#f59e0b',
+  事件: '#ef4444',
+  地域: '#06b6d4',
+  学说: '#6366f1',
 }
-const HASH_COLORS = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#db2777', '#0891b2', '#dc2626', '#4f46e5']
+const HASH_COLORS = ['#2563eb', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899', '#06b6d4', '#ef4444', '#6366f1']
 
-const simNodes = ref<SimNode[]>([])
-const simEdges = ref<KgEdge[]>([])
-const selectedNode = ref<SimNode | null>(null)
-const selectedEdge = ref<KgEdge | null>(null)
+const chartElRef = ref<HTMLElement | null>(null)
+const layoutMode = ref<LayoutMode>('force')
+const darkTheme = ref(false)
 const activeCategory = ref('')
 const activeDocId = ref('')
 const searchQuery = ref('')
-const showEdgeLabels = ref(true)
+const showEdgeLabels = ref((props.graph.nodes?.length || 0) <= 26)
 const isFullscreen = ref(false)
-const scale = ref(1)
-const panX = ref(0)
-const panY = ref(0)
-const canvasWrapRef = ref<HTMLElement | null>(null)
+const selectedNode = ref<KgNode | null>(null)
+const selectedEdge = ref<KgEdge | null>(null)
 
-let rafId = 0
-let alpha = 1.0
-let draggingNode: SimNode | null = null
-let panning = false
-let lastClientX = 0
-let lastClientY = 0
-
-function edgeKey(e: KgEdge): string {
-  return `${e.source}->${e.target}::${e.relation}`
-}
-const selectedEdgeKey = computed(() => (selectedEdge.value ? edgeKey(selectedEdge.value) : ''))
+let chartInstance: echarts.ECharts | null = null
+let resizeObs: ResizeObserver | null = null
 
 const visibleNodes = computed(() => {
   const docF = activeDocId.value
   const nodes = props.graph.nodes || []
   if (!docF) return nodes
-  const matchedIds = new Set(
-    nodes.filter((n) => (n.document_ids || []).includes(docF)).map((n) => n.id)
-  )
-  // Also include immediate neighbors linked by doc edges so single-project subgraph is complete
+  const matchedIds = new Set(nodes.filter((n) => (n.document_ids || []).includes(docF)).map((n) => n.id))
   for (const e of props.graph.edges || []) {
     if ((e.document_ids || []).includes(docF)) {
       matchedIds.add(e.source)
@@ -330,23 +251,9 @@ const visibleEdges = computed(() => {
   })
 })
 
-// Dynamic spacious SVG world dimensions prevent node crowding regardless of corpus size
-const worldW = computed(() => {
-  const n = visibleNodes.value.length
-  if (n > 60) return 1800
-  if (n > 28) return 1380
-  return 980
-})
-const worldH = computed(() => {
-  const n = visibleNodes.value.length
-  if (n > 60) return 1120
-  if (n > 28) return 860
-  return 600
-})
-
-const nodeById = computed<Record<string, SimNode>>(() => {
-  const m: Record<string, SimNode> = {}
-  for (const n of simNodes.value) m[n.id] = n
+const nodeMap = computed(() => {
+  const m = new Map<string, KgNode>()
+  for (const n of visibleNodes.value) m.set(n.id, n)
   return m
 })
 
@@ -364,15 +271,18 @@ const categories = computed(() => {
 const selectedRelations = computed(() => {
   if (!selectedNode.value) return []
   const id = selectedNode.value.id
-  const map = nodeById.value
-  return simEdges.value
+  return visibleEdges.value
     .filter((e) => e.source === id || e.target === id)
-    .slice(0, 10)
+    .slice(0, 12)
     .map((e) => ({
       edge: e,
-      text: `${map[e.source]?.label || e.source} —[${e.relation}]→ ${map[e.target]?.label || e.target}`,
+      text: `${nodeLabel(e.source)} —[${e.relation}]→ ${nodeLabel(e.target)}`,
     }))
 })
+
+function nodeLabel(id: string): string {
+  return nodeMap.value.get(id)?.label || id
+}
 
 function catColor(cat: string): string {
   const custom = props.ontology?.entity_types?.find((t) => t.name === cat)?.color
@@ -383,17 +293,24 @@ function catColor(cat: string): string {
   return HASH_COLORS[h % HASH_COLORS.length]
 }
 
-function nodeRadius(n: SimNode): number {
-  const metric = Math.max(1, Number(n.weight) || 2) + (n.deg || 0) * 0.75 + Math.max(0, (n.doc_count || 1) - 1) * 0.9
-  return Math.round(Math.min(28, Math.max(12, 10 + Math.sqrt(metric) * 4.1)))
+function escHtml(raw: string): string {
+  return (raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
 }
 
-function nodeFontSize(n: SimNode): number {
-  const r = nodeRadius(n)
-  return r >= 22 ? 12.5 : r >= 17 ? 11.5 : 10.5
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '')
+  if (clean.length !== 6) return `rgba(99,102,241,${alpha})`
+  const r = parseInt(clean.slice(0, 2), 16)
+  const g = parseInt(clean.slice(2, 4), 16)
+  const b = parseInt(clean.slice(4, 6), 16)
+  return `rgba(${r},${g},${b},${alpha})`
 }
 
-function matchesSearch(n: SimNode): boolean {
+function matchesSearch(n: KgNode): boolean {
   const q = searchQuery.value.toLowerCase()
   if (!q) return true
   return (
@@ -404,66 +321,357 @@ function matchesSearch(n: SimNode): boolean {
   )
 }
 
-function nodeOpacity(n: SimNode): number {
-  if (activeCategory.value && (n.category || '故事母题') !== activeCategory.value) return 0.2
-  if (searchQuery.value) {
-    if (matchesSearch(n)) return 1
-    // Also highlight neighbors connected to a matched node
-    const q = searchQuery.value.toLowerCase()
-    const nbrHit = simEdges.value.some((e) => {
-      if (e.source !== n.id && e.target !== n.id) return false
-      const other = e.source === n.id ? nodeById.value[e.target] : nodeById.value[e.source]
-      return (other && matchesSearch(other)) || (e.relation || '').toLowerCase().includes(q)
+function buildOption(resetPositions = false) {
+  const nodes = visibleNodes.value
+  const edges = visibleEdges.value
+  const nCnt = nodes.length
+
+  const degMap = new Map<string, number>()
+  for (const e of edges) {
+    degMap.set(e.source, (degMap.get(e.source) || 0) + 1)
+    degMap.set(e.target, (degMap.get(e.target) || 0) + 1)
+  }
+
+  // Group nodes by Ontology category for harmonious circular & ontology-lane layouts
+  const catOrder = new Map(categories.value.map((c, idx) => [c.name, idx]))
+  const sortedForLayout = [...nodes].sort((a, b) => {
+    const ca = catOrder.get(a.category || '故事母题') ?? 99
+    const cb = catOrder.get(b.category || '故事母题') ?? 99
+    if (ca !== cb) return ca - cb
+    return (degMap.get(b.id) || 0) - (degMap.get(a.id) || 0)
+  })
+
+  // Precompute fixed coordinates for 'concentric' and 'ontology_lanes' modes
+  const posMap = new Map<string, { x: number; y: number }>()
+  if (layoutMode.value === 'concentric') {
+    const byHub = [...nodes].sort((a, b) => {
+      const sa = (degMap.get(a.id) || 0) * 2 + (a.doc_count || 1) * 3 + (a.weight || 1)
+      const sb = (degMap.get(b.id) || 0) * 2 + (b.doc_count || 1) * 3 + (b.weight || 1)
+      return sb - sa
     })
-    return nbrHit ? 0.85 : 0.16
+    const rings: KgNode[][] = [[], [], [], []]
+    byHub.forEach((n, idx) => {
+      if (idx < 3) rings[0].push(n)
+      else if (idx < 14) rings[1].push(n)
+      else if (idx < 36) rings[2].push(n)
+      else rings[3].push(n)
+    })
+    const ringRadii = [85, 220, 380, 550]
+    rings.forEach((rNodes, rIdx) => {
+      const m = rNodes.length
+      if (!m) return
+      const radius = m === 1 && rIdx === 0 ? 0 : ringRadii[rIdx]
+      rNodes.forEach((nd, i) => {
+        const angle = (i / m) * Math.PI * 2 + rIdx * 0.4
+        posMap.set(nd.id, {
+          x: 600 + Math.cos(angle) * radius * 1.18,
+          y: 420 + Math.sin(angle) * radius * 0.92,
+        })
+      })
+    })
+  } else if (layoutMode.value === 'ontology_lanes') {
+    const cols = new Map<string, KgNode[]>()
+    for (const n of sortedForLayout) {
+      const c = n.category || '故事母题'
+      const arr = cols.get(c) || []
+      arr.push(n)
+      cols.set(c, arr)
+    }
+    const colKeys = Array.from(cols.keys())
+    const colSpan = Math.max(210, Math.min(290, 1450 / Math.max(1, colKeys.length)))
+    colKeys.forEach((ck, cIdx) => {
+      const items = cols.get(ck) || []
+      const rowStep = items.length > 14 ? 54 : items.length > 8 ? 68 : 86
+      const totalH = (items.length - 1) * rowStep
+      const baseX = 140 + cIdx * colSpan
+      items.forEach((nd, rIdx) => {
+        const waveX = (rIdx % 2 === 0 ? -16 : 16) + (items.length > 12 ? ((rIdx % 3) - 1) * 18 : 0)
+        posMap.set(nd.id, {
+          x: baseX + waveX,
+          y: 420 - totalH / 2 + rIdx * rowStep,
+        })
+      })
+    })
   }
-  return 1
-}
 
-function edgeOpacity(e: KgEdge): number {
-  if (selectedEdgeKey.value === edgeKey(e)) return 1
-  const m = nodeById.value
-  const s = m[e.source]
-  const t = m[e.target]
-  if (activeCategory.value) {
-    const hit =
-      (s?.category || '故事母题') === activeCategory.value ||
-      (t?.category || '故事母题') === activeCategory.value
-    return hit ? 0.92 : 0.12
-  }
-  if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase()
-    const hit = (s && matchesSearch(s)) || (t && matchesSearch(t)) || (e.relation || '').toLowerCase().includes(q)
-    return hit ? 0.95 : 0.1
-  }
-  return 0.78
-}
+  const labelFg = darkTheme.value ? '#e2e8f0' : '#1e293b'
+  const labelBorder = darkTheme.value ? '#0f172a' : '#ffffff'
+  const edgeLblFg = darkTheme.value ? '#cbd5e1' : '#475569'
 
-function edgeEndCoords(e: KgEdge): { x1: number; y1: number; x2: number; y2: number } {
-  const s = nodeById.value[e.source]
-  const t = nodeById.value[e.target]
-  if (!s || !t) return { x1: 0, y1: 0, x2: 0, y2: 0 }
-  const dx = t.x - s.x
-  const dy = t.y - s.y
-  const dist = Math.max(1, Math.hypot(dx, dy))
-  const r1 = nodeRadius(s) + 2
-  const r2 = nodeRadius(t) + 6
+  const seriesCategories = categories.value.map((c) => ({
+    name: c.name,
+    itemStyle: { color: catColor(c.name) },
+  }))
+  const catIndexMap = new Map(seriesCategories.map((c, idx) => [c.name, idx]))
+
+  // Compute matched-neighbor highlights if searching
+  const qActive = Boolean(searchQuery.value)
+  const matchedNodeIds = new Set<string>()
+  if (qActive) {
+    for (const n of nodes) {
+      if (matchesSearch(n)) matchedNodeIds.add(n.id)
+    }
+  }
+
+  const eNodes = sortedForLayout.map((nd, idx) => {
+    const deg = degMap.get(nd.id) || 1
+    const rawMetric = Math.max(1, Number(nd.weight) || 2) + deg * 0.8 + Math.max(0, (nd.doc_count || 1) - 1) * 1.4
+    const symbolSize = Math.round(Math.min(54, Math.max(18, 13 + Math.sqrt(rawMetric) * 5.8)))
+    const baseColor = catColor(nd.category || '故事母题')
+    const isSel = selectedNode.value?.id === nd.id
+    const catDimmed = Boolean(activeCategory.value && (nd.category || '故事母题') !== activeCategory.value)
+    const searchDimmed =
+      qActive &&
+      !matchedNodeIds.has(nd.id) &&
+      !edges.some(
+        (e) =>
+          (e.source === nd.id && matchedNodeIds.has(e.target)) ||
+          (e.target === nd.id && matchedNodeIds.has(e.source))
+      )
+    const opacity = catDimmed || searchDimmed ? 0.14 : 1
+
+    const isInside = symbolSize >= 40
+    const pos = posMap.get(nd.id)
+
+    // Initial spiral coordinates give force simulation a spacious head start on reheat/load
+    const theta = idx * 2.39996323
+    const initR = Math.sqrt(idx + 0.5) * 42
+    const initCoords =
+      layoutMode.value === 'concentric' || layoutMode.value === 'ontology_lanes'
+        ? pos
+        : resetPositions
+          ? { x: Math.cos(theta) * initR, y: Math.sin(theta) * initR }
+          : undefined
+
+    return {
+      id: nd.id,
+      name: nd.label,
+      value: nd.doc_count || 1,
+      category: catIndexMap.get(nd.category || '故事母题') ?? 0,
+      symbolSize,
+      ...(initCoords ? { x: initCoords.x, y: initCoords.y } : {}),
+      draggable: true,
+      itemStyle: {
+        color: {
+          type: 'radial',
+          x: 0.35,
+          y: 0.3,
+          r: 0.78,
+          colorStops: [
+            { offset: 0, color: '#ffffff' },
+            { offset: 0.25, color: baseColor },
+            { offset: 1, color: baseColor },
+          ],
+        },
+        borderColor: isSel ? (darkTheme.value ? '#f8fafc' : '#0f172a') : '#ffffff',
+        borderWidth: isSel ? 3.5 : 2,
+        shadowBlur: isSel ? 18 : 10,
+        shadowColor: hexToRgba(baseColor, isSel ? 0.65 : 0.35),
+        opacity,
+      },
+      label: {
+        show: nCnt <= 75 || symbolSize >= 24 || opacity === 1,
+        position: isInside ? 'inside' : 'right',
+        distance: isInside ? 0 : 6,
+        color: isInside ? '#ffffff' : labelFg,
+        fontSize: symbolSize >= 38 ? 12.5 : symbolSize >= 26 ? 11.5 : 10.5,
+        fontWeight: symbolSize >= 32 || isSel ? 600 : 500,
+        textBorderColor: isInside ? 'rgba(15,23,42,0.45)' : labelBorder,
+        textBorderWidth: isInside ? 2 : 3,
+        formatter: () => (nd.label.length > 14 ? `${nd.label.slice(0, 13)}…` : nd.label),
+      },
+      rawNode: nd,
+    }
+  })
+
+  // Stagger curveness automatically when multiple edges connect the same node pair
+  const pairSeen = new Map<string, number>()
+  const eLinks = edges.map((ed) => {
+    const pairKey = [ed.source, ed.target].sort().join('::')
+    const occ = pairSeen.get(pairKey) || 0
+    pairSeen.set(pairKey, occ + 1)
+
+    const baseCurve = layoutMode.value === 'circular' ? 0.32 : layoutMode.value === 'ontology_lanes' ? 0.22 : 0.16
+    const dir = ed.source < ed.target ? 1 : -1
+    const curveness = Number((dir * (baseCurve + occ * 0.14)).toFixed(2))
+    const srcNode = nodeMap.value.get(ed.source)
+    const tgtNode = nodeMap.value.get(ed.target)
+    const isSelEdge =
+      selectedEdge.value &&
+      selectedEdge.value.source === ed.source &&
+      selectedEdge.value.target === ed.target &&
+      selectedEdge.value.relation === ed.relation
+
+    const catMatch =
+      !activeCategory.value ||
+      (srcNode?.category || '故事母题') === activeCategory.value ||
+      (tgtNode?.category || '故事母题') === activeCategory.value
+    const searchMatch =
+      !qActive ||
+      matchedNodeIds.has(ed.source) ||
+      matchedNodeIds.has(ed.target) ||
+      (ed.relation || '').toLowerCase().includes(searchQuery.value.toLowerCase())
+    const lineOpacity = isSelEdge ? 0.98 : catMatch && searchMatch ? (nCnt > 40 ? 0.42 : 0.68) : 0.08
+    const strokeClr = isSelEdge
+      ? '#2563eb'
+      : catColor(srcNode?.category || '故事母题')
+
+    return {
+      source: ed.source,
+      target: ed.target,
+      value: ed.relation,
+      rawEdge: ed,
+      lineStyle: {
+        color: strokeClr,
+        width: isSelEdge ? 3.2 : Math.min(3, 1.2 + Math.max(0, (ed.weight || 1) - 1) * 0.35),
+        curveness,
+        opacity: lineOpacity,
+      },
+      label: {
+        show: Boolean(showEdgeLabels.value || isSelEdge),
+        formatter: ed.relation,
+        fontSize: 10,
+        color: isSelEdge ? '#2563eb' : edgeLblFg,
+        backgroundColor: darkTheme.value ? 'rgba(15,23,42,0.8)' : 'rgba(255,255,255,0.88)',
+        borderRadius: 3,
+        padding: [1, 4],
+      },
+    }
+  })
+
+  const isForce = layoutMode.value === 'force'
+  const isCircular = layoutMode.value === 'circular'
+
   return {
-    x1: s.x + (dx / dist) * r1,
-    y1: s.y + (dy / dist) * r1,
-    x2: t.x - (dx / dist) * r2,
-    y2: t.y - (dy / dist) * r2,
+    backgroundColor: darkTheme.value ? '#0b1120' : 'transparent',
+    animationDurationUpdate: 650,
+    animationEasingUpdate: 'quinticInOut',
+    tooltip: {
+      trigger: 'item',
+      confine: true,
+      backgroundColor: darkTheme.value ? 'rgba(15,23,42,0.95)' : 'rgba(255,255,255,0.97)',
+      borderColor: darkTheme.value ? '#334155' : '#cbd5e1',
+      textStyle: {
+        color: darkTheme.value ? '#f8fafc' : '#0f172a',
+        fontSize: 12,
+      },
+      formatter: (params: any) => {
+        if (params.dataType === 'node') {
+          const nd: KgNode | undefined = params.data?.rawNode
+          if (!nd) return ''
+          const deg = degMap.get(nd.id) || 0
+          return (
+            `<div style="max-width:260px;white-space:normal;line-height:1.5">` +
+            `<div style="font-weight:700;margin-bottom:3px">${escHtml(nd.label)} ` +
+            `<span style="font-size:11px;color:${catColor(nd.category)}">[${escHtml(nd.category)}]</span></div>` +
+            `<div style="font-size:11px;opacity:0.78">关联关系 ${deg} 条 · 涉及 ${nd.doc_count || 1} 篇文献</div>` +
+            (nd.desc ? `<div style="margin-top:4px;font-size:11.5px">${escHtml(nd.desc)}</div>` : '') +
+            `</div>`
+          )
+        }
+        if (params.dataType === 'edge') {
+          const ed: KgEdge | undefined = params.data?.rawEdge
+          if (!ed) return ''
+          return (
+            `<div style="max-width:270px;white-space:normal;line-height:1.5">` +
+            `<div style="font-weight:700">${escHtml(nodeLabel(ed.source))} —[${escHtml(ed.relation)}]→ ${escHtml(nodeLabel(ed.target))}</div>` +
+            (ed.desc ? `<div style="margin-top:4px;font-size:11.5px;opacity:0.88">${escHtml(ed.desc)}</div>` : '') +
+            `</div>`
+          )
+        }
+        return ''
+      },
+    },
+    series: [
+      {
+        type: 'graph',
+        layout: isForce ? 'force' : isCircular ? 'circular' : 'none',
+        roam: true,
+        zoom: isForce ? (nCnt > 60 ? 0.72 : nCnt > 25 ? 0.85 : 1) : 0.88,
+        data: eNodes,
+        links: eLinks,
+        categories: seriesCategories,
+        edgeSymbol: ['none', 'arrow'],
+        edgeSymbolSize: [0, 7],
+        circular: isCircular ? { rotateLabel: true } : undefined,
+        force: isForce
+          ? {
+              initLayout: 'circular',
+              repulsion: Math.max(580, Math.min(2200, 380 + nCnt * 22)),
+              gravity: nCnt > 50 ? 0.045 : 0.06,
+              edgeLength: [120, Math.min(280, 175 + nCnt * 1.4)],
+              friction: 0.58,
+              layoutAnimation: true,
+            }
+          : undefined,
+        labelLayout: {
+          hideOverlap: true,
+        },
+        emphasis: {
+          focus: 'adjacency',
+          scale: 1.15,
+          lineStyle: {
+            width: 3.4,
+            opacity: 0.98,
+          },
+          edgeLabel: {
+            show: true,
+            fontSize: 11,
+            fontWeight: 'bold',
+          },
+        },
+      },
+    ],
   }
 }
 
-function selectNode(n: SimNode) {
-  selectedEdge.value = null
-  selectedNode.value = n
+function renderChart(resetPositions = false) {
+  if (!chartInstance) return
+  chartInstance.setOption(buildOption(resetPositions) as any, { notMerge: true })
 }
 
-function selectEdge(e: KgEdge) {
+function initChart() {
+  if (!chartElRef.value) return
+  if (!chartInstance) {
+    chartInstance = echarts.init(chartElRef.value, undefined, { renderer: 'canvas' })
+    chartInstance.on('click', (params: any) => {
+      if (params.dataType === 'node' && params.data?.rawNode) {
+        selectedEdge.value = null
+        selectedNode.value = params.data.rawNode
+        renderChart(false)
+      } else if (params.dataType === 'edge' && params.data?.rawEdge) {
+        selectedNode.value = null
+        selectedEdge.value = params.data.rawEdge
+        renderChart(false)
+      }
+    })
+  }
+  renderChart(true)
+
+  if (!resizeObs && typeof ResizeObserver !== 'undefined') {
+    resizeObs = new ResizeObserver(() => {
+      chartInstance?.resize()
+    })
+    resizeObs.observe(chartElRef.value)
+  }
+}
+
+function setLayoutMode(mode: LayoutMode) {
+  if (layoutMode.value === mode) return
+  layoutMode.value = mode
+  renderChart(true)
+}
+
+function clearSelection() {
   selectedNode.value = null
-  selectedEdge.value = e
+  selectedEdge.value = null
+  renderChart(false)
+}
+
+function selectEdgeByObj(edge: KgEdge) {
+  selectedNode.value = null
+  selectedEdge.value = edge
+  renderChart(false)
 }
 
 function emitJump(ev: KgEvidenceItem) {
@@ -475,7 +683,7 @@ function emitJump(ev: KgEvidenceItem) {
   })
 }
 
-function askNodeInAgent(n: SimNode) {
+function askNodeInAgent(n: KgNode) {
   emit(
     'ask-agent',
     `请启用 GraphRAG 结合本体知识图谱与馆藏文献原文，深入梳理实体「${n.label}」（${n.category}）的多文献关联网络、关键事件与文化研究意义。`
@@ -483,216 +691,59 @@ function askNodeInAgent(n: SimNode) {
 }
 
 function askEdgeInAgent(e: KgEdge) {
-  const sn = nodeById.value[e.source]?.label || e.source
-  const tn = nodeById.value[e.target]?.label || e.target
+  const sn = nodeLabel(e.source)
+  const tn = nodeLabel(e.target)
   emit(
     'ask-agent',
     `请启用 GraphRAG 结合知识图谱三元组「${sn} —[${e.relation}]→ ${tn}」及关联文献依据，详细考证二者之间的历史/文本脉络与多跳延伸关系。`
   )
 }
 
-function initSimulation() {
-  cancelAnimationFrame(rafId)
-  const nodes = visibleNodes.value
-  const edges = visibleEdges.value
-  const degMap = new Map<string, number>()
-  for (const e of edges) {
-    degMap.set(e.source, (degMap.get(e.source) || 0) + 1)
-    degMap.set(e.target, (degMap.get(e.target) || 0) + 1)
-  }
-
-  const w = worldW.value
-  const h = worldH.value
-  const nLen = Math.max(1, nodes.length)
-  const spiralSpread = Math.min(w, h) * 0.41
-
-  // Golden-angle Fibonacci spiral placement distributes nodes evenly before physics converges
-  simNodes.value = nodes.map((nd, idx) => {
-    const theta = idx * 2.39996323
-    const ratio = Math.sqrt((idx + 0.6) / nLen)
-    const r = ratio * spiralSpread
-    return {
-      ...nd,
-      deg: degMap.get(nd.id) || 1,
-      x: Math.max(70, Math.min(w - 70, w / 2 + Math.cos(theta) * r * 1.25)),
-      y: Math.max(60, Math.min(h - 60, h / 2 + Math.sin(theta) * r * 0.92)),
-      vx: 0,
-      vy: 0,
-    }
+function exportPng() {
+  if (!chartInstance) return
+  const dataUrl = chartInstance.getDataURL({
+    type: 'png',
+    pixelRatio: 2,
+    backgroundColor: darkTheme.value ? '#0b1120' : '#ffffff',
   })
-
-  simEdges.value = edges
-  selectedNode.value = null
-  selectedEdge.value = null
-  scale.value = 1
-  panX.value = 0
-  panY.value = 0
-  alpha = 1.0
-  stepPhysics()
+  const a = document.createElement('a')
+  a.href = dataUrl
+  a.download = `${(props.graph.title || 'knowledge-graph').replace(/[\\/:*?"<>|]/g, '_')}.png`
+  a.click()
 }
 
-function stepPhysics() {
-  const nodes = simNodes.value
-  const edges = simEdges.value
-  const nCnt = nodes.length
-  const w = worldW.value
-  const h = worldH.value
-  const map: Record<string, SimNode> = {}
-  for (const n of nodes) map[n.id] = n
-
-  if (alpha > 0.012 || draggingNode) {
-    const repulse = 9200 + nCnt * 130
-    // 1. Strong pairwise repulsion + strict anti-overlap separation constraint
-    for (let i = 0; i < nCnt; i++) {
-      const a = nodes[i]
-      const ra = nodeRadius(a)
-      for (let j = i + 1; j < nCnt; j++) {
-        const b = nodes[j]
-        const rb = nodeRadius(b)
-        let dx = b.x - a.x
-        let dy = b.y - a.y
-        const distSq = dx * dx + dy * dy + 24
-        const dist = Math.sqrt(distSq)
-        const ux = dx / dist
-        const uy = dy / dist
-
-        // Long-range electrostatic spread force
-        const f = (repulse / distSq) * Math.max(0.28, alpha)
-        if (a !== draggingNode) {
-          a.vx -= ux * f
-          a.vy -= uy * f
-        }
-        if (b !== draggingNode) {
-          b.vx += ux * f
-          b.vy += uy * f
-        }
-
-        // Strict minimum clearance (circles + label padding) so nodes NEVER overlap
-        const minGap = ra + rb + 68
-        if (dist < minGap) {
-          const push = (minGap - dist) * 0.42
-          if (a !== draggingNode && b !== draggingNode) {
-            a.x -= ux * push * 0.5
-            a.y -= uy * push * 0.5
-            b.x += ux * push * 0.5
-            b.y += uy * push * 0.5
-          } else if (a === draggingNode) {
-            b.x += ux * push
-            b.y += uy * push
-          } else {
-            a.x -= ux * push
-            a.y -= uy * push
-          }
-        }
-      }
-    }
-
-    // 2. Elastic edge springs with spacious rest length scaled by node degree
-    const springK = 0.024
-    for (const e of edges) {
-      const s = map[e.source]
-      const t = map[e.target]
-      if (!s || !t) continue
-      const dx = t.x - s.x
-      const dy = t.y - s.y
-      const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy))
-      const restLen = 168 + Math.min(95, (s.deg + t.deg) * 6)
-      const force = (dist - restLen) * springK
-      const fx = (dx / dist) * force
-      const fy = (dy / dist) * force
-      if (s !== draggingNode) {
-        s.vx += fx
-        s.vy += fy
-      }
-      if (t !== draggingNode) {
-        t.vx -= fx
-        t.vy -= fy
-      }
-    }
-
-    // 3. Soft boundary containment + gentle centering
-    for (const n of nodes) {
-      if (n === draggingNode) continue
-      n.vx += (w / 2 - n.x) * 0.0055
-      n.vy += (h / 2 - n.y) * 0.0065
-      n.vx *= 0.8
-      n.vy *= 0.8
-      const pad = nodeRadius(n) + 46
-      n.x = Math.max(pad, Math.min(w - pad, n.x + n.vx))
-      n.y = Math.max(pad, Math.min(h - pad - 12, n.y + n.vy))
-    }
-
-    alpha = draggingNode ? Math.max(alpha, 0.36) : alpha * 0.972
-    rafId = requestAnimationFrame(stepPhysics)
-  }
+async function toggleFullscreen() {
+  isFullscreen.value = !isFullscreen.value
+  await nextTick()
+  window.setTimeout(() => chartInstance?.resize(), 80)
 }
 
-function reheatLayout() {
-  initSimulation()
-}
+watch(
+  () => props.graph,
+  () => {
+    selectedNode.value = null
+    selectedEdge.value = null
+    showEdgeLabels.value = (props.graph.nodes?.length || 0) <= 26
+    renderChart(true)
+  },
+  { deep: true }
+)
 
-function zoomBy(factor: number) {
-  scale.value = Math.max(0.45, Math.min(2.8, Number((scale.value * factor).toFixed(2))))
-}
+watch([activeCategory, searchQuery, showEdgeLabels, darkTheme, activeDocId], () => {
+  renderChart(false)
+})
 
-function resetView() {
-  scale.value = 1
-  panX.value = 0
-  panY.value = 0
-}
+onMounted(async () => {
+  await nextTick()
+  initChart()
+})
 
-function onWheel(ev: WheelEvent) {
-  zoomBy(ev.deltaY < 0 ? 1.12 : 0.9)
-}
-
-function clientToSvgDelta(dx: number, dy: number): [number, number] {
-  const el = canvasWrapRef.value
-  if (!el) return [dx, dy]
-  const rect = el.getBoundingClientRect()
-  const kx = worldW.value / Math.max(1, rect.width)
-  const ky = worldH.value / Math.max(1, rect.height)
-  return [(dx * kx) / scale.value, (dy * ky) / scale.value]
-}
-
-function onNodePointerDown(n: SimNode, ev: PointerEvent) {
-  draggingNode = n
-  selectNode(n)
-  lastClientX = ev.clientX
-  lastClientY = ev.clientY
-  alpha = Math.max(alpha, 0.45)
-  cancelAnimationFrame(rafId)
-  stepPhysics()
-}
-
-function onBgPointerDown(ev: PointerEvent) {
-  panning = true
-  lastClientX = ev.clientX
-  lastClientY = ev.clientY
-}
-
-function onPointerMove(ev: PointerEvent) {
-  const dx = ev.clientX - lastClientX
-  const dy = ev.clientY - lastClientY
-  lastClientX = ev.clientX
-  lastClientY = ev.clientY
-  if (draggingNode) {
-    const [sx, sy] = clientToSvgDelta(dx, dy)
-    draggingNode.x = Math.max(48, Math.min(worldW.value - 48, draggingNode.x + sx))
-    draggingNode.y = Math.max(48, Math.min(worldH.value - 54, draggingNode.y + sy))
-  } else if (panning) {
-    panX.value += dx * 0.9
-    panY.value += dy * 0.9
-  }
-}
-
-function onPointerUp() {
-  draggingNode = null
-  panning = false
-}
-
-watch([() => props.graph, activeDocId], initSimulation, { deep: true })
-onMounted(initSimulation)
-onBeforeUnmount(() => cancelAnimationFrame(rafId))
+onBeforeUnmount(() => {
+  resizeObs?.disconnect()
+  resizeObs = null
+  chartInstance?.dispose()
+  chartInstance = null
+})
 </script>
 
 <style scoped>
@@ -710,17 +761,22 @@ onBeforeUnmount(() => cancelAnimationFrame(rafId))
   inset: 14px;
   width: auto;
   z-index: 250;
-  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.3);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35);
 }
 .kg-head {
   padding: 9px 12px;
-  background: var(--c-panel-subtle, #f8fafc);
+  background: linear-gradient(90deg, #f5f3ff 0%, #f8fafc 100%);
   border-bottom: 1px solid var(--c-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+}
+.kg-card.dark .kg-head {
+  background: #0f172a;
+  border-color: #1e293b;
+  color: #f8fafc;
 }
 .kg-title-wrap {
   display: flex;
@@ -733,17 +789,23 @@ onBeforeUnmount(() => cancelAnimationFrame(rafId))
   font-weight: 700;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(124, 58, 237, 0.12);
+  background: rgba(124, 58, 237, 0.14);
   color: #6d28d9;
   border: 1px solid rgba(124, 58, 237, 0.28);
 }
+.kg-card.dark .kg-badge {
+  color: #c4b5fd;
+  border-color: rgba(167, 139, 250, 0.35);
+}
 .kg-title {
   font-size: 13.5px;
-  color: var(--c-text);
 }
 .kg-counts {
   font-size: 11.5px;
   color: var(--c-text-muted);
+}
+.kg-card.dark .kg-counts {
+  color: #94a3b8;
 }
 .kg-tools {
   display: flex;
@@ -751,9 +813,41 @@ onBeforeUnmount(() => cancelAnimationFrame(rafId))
   flex-wrap: wrap;
   gap: 5px;
 }
+.kg-layout-switch {
+  display: inline-flex;
+  background: #e2e8f0;
+  padding: 2px;
+  border-radius: 7px;
+  gap: 2px;
+}
+.kg-card.dark .kg-layout-switch {
+  background: #1e293b;
+}
+.kg-layout-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #475569;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.kg-card.dark .kg-layout-btn {
+  color: #94a3b8;
+}
+.kg-layout-btn.on {
+  background: #ffffff;
+  color: #6d28d9;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
+}
+.kg-card.dark .kg-layout-btn.on {
+  background: #334155;
+  color: #e9d5ff;
+}
 .kg-search {
   height: 26px;
-  width: 132px;
+  width: 128px;
   padding: 0 8px;
   font-size: 11.5px;
   border-radius: 6px;
@@ -763,7 +857,7 @@ onBeforeUnmount(() => cancelAnimationFrame(rafId))
 }
 .kg-doc-select {
   height: 26px;
-  max-width: 195px;
+  max-width: 185px;
   padding: 0 6px;
   font-size: 11.5px;
   border-radius: 6px;
@@ -787,15 +881,17 @@ onBeforeUnmount(() => cancelAnimationFrame(rafId))
   padding: 2px 8px;
   height: 26px;
   font-size: 11.5px;
+  font-weight: 600;
   border-radius: 6px;
   border: 1px solid var(--c-border);
   background: var(--c-panel);
   color: var(--c-text);
   cursor: pointer;
 }
+.kg-btn.on,
 .kg-btn:hover {
-  border-color: var(--c-accent);
-  color: var(--c-accent);
+  border-color: #6d28d9;
+  color: #6d28d9;
 }
 .kg-legend {
   padding: 6px 12px;
@@ -804,6 +900,10 @@ onBeforeUnmount(() => cancelAnimationFrame(rafId))
   gap: 6px;
   border-bottom: 1px dashed var(--c-border);
   background: #fafbff;
+}
+.kg-card.dark .kg-legend {
+  background: #0f172a;
+  border-color: #1e293b;
 }
 .kg-legend-pill {
   display: inline-flex;
@@ -816,6 +916,11 @@ onBeforeUnmount(() => cancelAnimationFrame(rafId))
   background: var(--c-bg);
   color: var(--c-text-muted);
   cursor: pointer;
+}
+.kg-card.dark .kg-legend-pill {
+  background: #1e293b;
+  border-color: #334155;
+  color: #cbd5e1;
 }
 .kg-legend-pill.active {
   border-color: #6d28d9;
@@ -830,86 +935,52 @@ onBeforeUnmount(() => cancelAnimationFrame(rafId))
   display: inline-block;
   flex-shrink: 0;
 }
-.kg-svg-wrap {
+.kg-canvas-wrap {
   position: relative;
   width: 100%;
-  height: 390px;
-  background: radial-gradient(circle at center, rgba(148, 163, 184, 0.1) 1px, transparent 1px);
-  background-size: 20px 20px;
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
+  height: 440px;
+  background:
+    radial-gradient(circle at 20% 20%, rgba(124, 58, 237, 0.04), transparent 55%),
+    radial-gradient(circle at center, rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+  background-size: auto, 22px 22px;
 }
-.kg-card.tall .kg-svg-wrap {
-  height: 540px;
+.kg-card.tall .kg-canvas-wrap {
+  height: 580px;
 }
-.kg-card.fullscreen .kg-svg-wrap {
+.kg-card.fullscreen .kg-canvas-wrap {
   flex: 1;
   height: auto;
 }
-.kg-svg-wrap:active {
-  cursor: grabbing;
+.kg-card.dark .kg-canvas-wrap {
+  background: #0b1120;
 }
-.kg-svg {
+.kg-echarts-canvas {
   width: 100%;
   height: 100%;
-  display: block;
 }
-.kg-edge-g {
-  cursor: pointer;
-}
-.kg-edge-line {
-  stroke: #94a3b8;
-  stroke-width: 1.5;
-  transition: stroke 0.15s, stroke-width 0.15s;
-}
-.kg-edge-line.selected {
-  stroke: #2563eb;
-  stroke-width: 2.6;
-}
-.kg-edge-lbl {
-  font-size: 9.5px;
-  fill: #64748b;
-  paint-order: stroke;
-  stroke: #ffffff;
-  stroke-width: 3.5px;
-}
-.kg-edge-lbl.selected {
-  fill: #1d4ed8;
-  font-weight: 700;
-}
-.kg-node-g {
-  cursor: pointer;
-}
-.kg-node-circle {
-  stroke: #ffffff;
-  stroke-width: 2.4;
-  filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.18));
-  transition: stroke 0.15s;
-}
-.kg-node-circle.selected {
-  stroke: #0f172a;
-  stroke-width: 3.2;
-}
-.kg-node-badge-num {
-  font-size: 9.5px;
-  font-weight: 700;
-  fill: #ffffff;
+.kg-hint-pill {
+  position: absolute;
+  left: 12px;
+  bottom: 10px;
+  font-size: 10.8px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid #e2e8f0;
+  color: #64748b;
   pointer-events: none;
 }
-.kg-node-lbl {
-  font-weight: 600;
-  fill: #1e293b;
-  paint-order: stroke;
-  stroke: #ffffff;
-  stroke-width: 4px;
+.kg-card.dark .kg-hint-pill {
+  background: rgba(15, 23, 42, 0.78);
+  border-color: #334155;
+  color: #94a3b8;
 }
 .kg-inspector {
   position: absolute;
   right: 12px;
   bottom: 12px;
   z-index: 20;
-  width: min(370px, calc(100% - 24px));
+  width: min(375px, calc(100% - 24px));
   max-height: calc(100% - 24px);
   overflow-y: auto;
   padding: 10px 12px;
@@ -917,7 +988,7 @@ onBeforeUnmount(() => cancelAnimationFrame(rafId))
   border: 1px solid #cbd5e1;
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(8px);
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -928,6 +999,7 @@ onBeforeUnmount(() => cancelAnimationFrame(rafId))
   flex-wrap: wrap;
   gap: 6px;
   font-size: 12.5px;
+  color: #0f172a;
 }
 .kg-ins-cat {
   font-size: 10.5px;
@@ -958,7 +1030,7 @@ onBeforeUnmount(() => cancelAnimationFrame(rafId))
   border: none;
   background: transparent;
   cursor: pointer;
-  color: var(--c-text-muted);
+  color: #64748b;
   font-size: 15px;
 }
 .kg-ins-desc {
@@ -1035,9 +1107,12 @@ onBeforeUnmount(() => cancelAnimationFrame(rafId))
   color: var(--c-text);
 }
 @media (max-width: 768px) {
-  .kg-svg-wrap,
-  .kg-card.tall .kg-svg-wrap {
-    height: 320px;
+  .kg-canvas-wrap,
+  .kg-card.tall .kg-canvas-wrap {
+    height: 340px;
+  }
+  .kg-hint-pill {
+    display: none;
   }
   .kg-inspector {
     right: 8px;
