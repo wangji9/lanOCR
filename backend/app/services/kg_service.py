@@ -427,12 +427,24 @@ class KnowledgeGraphService:
                 return preferred
             return ents[min(fallback_idx, len(ents) - 1)]["name"]
 
-        blob = f"{entity_label} {entity_desc}".lower()
+        lbl_low = (entity_label or "").lower()
+        desc_low = (entity_desc or "").lower()
+        # Match label directly first so descriptions mentioning an author/translator ("阿列克谢耶夫译...") never hijack book/character labels
+        if any(k in lbl_low for k in ("蒲松龄", "阿列克谢耶夫", "卫礼贤", "鲁德斯伯格", "马滕斯", "阿尔芬")):
+            return _pick("译者与学者", 2)
+        if any(k in lbl_low for k in ("狐妖", "狐仙", "女鬼", "主人公", "楚生", "书生", "孔子", "道士")):
+            return _pick("核心人物", 1)
+        if any(k in lbl_low for k in ("《", "》", "志异", "诗集", "文集", "古籍", "典籍", "易经")):
+            return _pick("原典作品", 0)
+        if any(k in lbl_low for k in ("译本", "杂志", "期刊", "研究", "奇闻", "论文", "丛书", "译集", "出版")):
+            return _pick("出版译本与刊物", 3)
+
+        blob = f"{lbl_low} {desc_low}"
         # Sanity override against frequent small-LLM copy-paste of top class ("原典作品") onto famous persons/characters
         if s in ("", "原典作品", "实体"):
-            if any(k in blob for k in ("蒲松龄", "阿列克谢耶夫", "卫礼贤", "作者", "译者", "汉学家", "学者")):
+            if any(k in lbl_low for k in ("作者", "译者", "汉学家", "学者")):
                 return _pick("译者与学者", 2)
-            if any(k in blob for k in ("狐妖", "狐仙", "女鬼", "主人公", "楚生", "书生", "角色")):
+            if any(k in lbl_low for k in ("角色", "人物")):
                 return _pick("核心人物", 1)
 
         # Guardrail 1: Exact or alias match without loose 1-char substring collisions
@@ -450,21 +462,18 @@ class KnowledgeGraphService:
                 if len(s) >= 2 and (e["name"] in s or s in e["name"]):
                     return e["name"]
 
-        # Guardrail 2: Semantic label/desc alignment when LLM gave noisy/unknown label
-        blob = f"{entity_label} {entity_desc}".lower()
-        if any(k in blob for k in ("蒲松龄", "阿列克谢耶夫", "卫礼贤", "译者", "作者", "汉学家", "学者", "教授", "编者")):
+        # Guardrail 2: Semantic alignment using entity label when LLM gave noisy/unknown type
+        if any(k in lbl_low for k in ("译者", "作者", "汉学家", "学者", "教授", "编者")):
             return _pick("译者与学者", 2)
-        if any(k in blob for k in ("主角", "主人公", "人物", "角色", "狐仙", "狐妖", "女鬼", "道士", "书生", "皇帝")):
+        if any(k in lbl_low for k in ("主角", "主人公", "人物", "角色", "皇帝")):
             return _pick("核心人物", 1)
-        if any(k in blob for k in ("《", "》", "志异", "诗集", "文集", "古籍", "典籍")) and "译" not in blob:
-            return _pick("原典作品", 0)
-        if any(k in blob for k in ("译本", "杂志", "期刊", "出版", "丛书", "印本", "version", "edition")):
+        if any(k in lbl_low for k in ("版", "刊", "edition", "version")):
             return _pick("出版译本与刊物", 3)
-        if any(k in blob for k in ("母题", "题材", "主题", "观念", "思想", "寓言", "民俗", "信仰")):
+        if any(k in lbl_low for k in ("母题", "题材", "主题", "观念", "思想", "寓言")):
             return _pick("故事母题", 4)
-        if any(k in blob for k in ("省", "市", "县", "州", "镇", "国", "巴黎", "伦敦", "纽约", "莱比锡", "彼得堡", "淄川", "长山")):
+        if any(k in lbl_low for k in ("省", "市", "县", "州", "镇", "国", "巴黎", "伦敦", "纽约", "莱比锡", "彼得堡", "淄川", "长山")):
             return _pick("地理空间", 6)
-        if re.search(r"(1[5-9]\d{2}|20[0-2]\d|世纪|清代|明代|康熙|雍正|乾隆)", blob):
+        if re.search(r"(1[5-9]\d{2}|20[0-2]\d|世纪|清代|明代|康熙|雍正|乾隆)", lbl_low):
             return _pick("历史时期", 7)
         return _pick("故事母题", 4)
 
