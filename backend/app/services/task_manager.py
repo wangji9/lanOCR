@@ -439,6 +439,10 @@ class OCRTaskManager:
                 should_pause=lambda: self.should_pause(doc_id),
             )
             self._emit_doc_update(doc_id, event_type="doc_translated")
+            if not self.should_pause(doc_id):
+                from app.services.kg_service import kg_service
+
+                kg_service.sync_single_doc_hook(doc_id)
         except Exception as exc:
             logger.warning("Async translation failed for %s: %s", doc_id, exc)
             db.update_document(doc_id, translation_status="failed")
@@ -544,6 +548,10 @@ class OCRTaskManager:
                 except Exception as exc:
                     logger.warning("High-level summary (%s) error for %s: %s", sc, doc_id, exc)
             self._emit_doc_update(doc_id, event_type="doc_summaries_ready")
+            if not pause_fn():
+                from app.services.kg_service import kg_service
+
+                kg_service.sync_single_doc_hook(doc_id)
         except Exception as exc:
             logger.warning("Parallel AI finalization error for %s: %s", doc_id, exc)
         finally:

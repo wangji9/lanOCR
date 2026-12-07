@@ -289,6 +289,10 @@
                 <span>检索并渲染馆藏图片与插图</span>
               </label>
               <label class="rs-chk">
+                <input v-model="store.ragSettings.use_graph_rag" type="checkbox" />
+                <span>开启 GraphRAG（多跳本体知识图谱联合检索）</span>
+              </label>
+              <label class="rs-chk">
                 <input v-model="store.ragSettings.cross_lingual_expand" type="checkbox" />
                 <span>跨语种扩展检索词（中/英/俄/德/法）</span>
               </label>
@@ -519,6 +523,9 @@
                   <ForceKnowledgeGraph
                     v-if="!(store.ragSending && store.streamingRagId === m.id) && m.rag_trace?.knowledge_graph?.nodes?.length"
                     :graph="m.rag_trace.knowledge_graph"
+                    :ontology="store.libraryOntology"
+                    @jump="onGeoJump"
+                    @ask-agent="onGeoAskAgent"
                   />
 
                   <!-- 3b. Interactive Real Map (Gaode / OSM Tiles) when places/routes are grounded -->
@@ -893,6 +900,7 @@ async function resetRagSettings() {
     enable_memory: true,
     memory_turns: 6,
     include_images: true,
+    use_graph_rag: true,
     kg_mode: 'auto',
     map_mode: 'auto',
   })

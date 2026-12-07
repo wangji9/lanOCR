@@ -593,6 +593,54 @@ export const ocrApi = {
     })
   },
 
+  getLibraryOntology(forceExpand = false): Promise<{ ontology: import('@/types/ocr').LibraryOntology }> {
+    return request<{ ontology: import('@/types/ocr').LibraryOntology }>(`/ai/library/ontology?force_expand=${forceExpand}`)
+  },
+
+  expandLibraryOntology(): Promise<{ ontology: import('@/types/ocr').LibraryOntology }> {
+    return request<{ ontology: import('@/types/ocr').LibraryOntology }>('/ai/library/ontology/expand', {
+      method: 'POST',
+    })
+  },
+
+  saveLibraryOntology(
+    payload: import('@/types/ocr').LibraryOntology
+  ): Promise<{ ontology: import('@/types/ocr').LibraryOntology }> {
+    return request<{ ontology: import('@/types/ocr').LibraryOntology }>('/ai/library/ontology', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  },
+
+  getLibraryKg(): Promise<{ knowledge_graph: import('@/types/ocr').KnowledgeGraphData }> {
+    return request<{ knowledge_graph: import('@/types/ocr').KnowledgeGraphData }>('/ai/library/kg')
+  },
+
+  syncLibraryKg(
+    mode: 'incremental' | 'rebuild' = 'incremental',
+    evolveOntology = true,
+    maxDocs = 24
+  ): Promise<{
+    knowledge_graph: import('@/types/ocr').KnowledgeGraphData
+    ontology: import('@/types/ocr').LibraryOntology
+  }> {
+    return request('/ai/library/kg/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, evolve_ontology: evolveOntology, max_docs: maxDocs }),
+    })
+  },
+
+  getDocumentKg(
+    docId: string,
+    force = false,
+    evolveOntology = true
+  ): Promise<{ document_id: string; knowledge_graph: import('@/types/ocr').KnowledgeGraphData }> {
+    const method = force ? 'POST' : 'GET'
+    return request(`/ai/documents/${docId}/kg?force=${force}&evolve_ontology=${evolveOntology}`, { method })
+  },
+
   getVramStatus(): Promise<import('@/types/ocr').VramOverview> {
     return request<import('@/types/ocr').VramOverview>('/system/vram')
   },

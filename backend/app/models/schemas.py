@@ -258,6 +258,7 @@ class RagSettingsPayload(BaseModel):
     enable_memory: bool = True
     memory_turns: int = Field(default=6, ge=0, le=20)
     include_images: bool = True
+    use_graph_rag: bool = True
     kg_mode: Literal["auto", "always", "off"] = "auto"
     map_mode: Literal["auto", "always", "off"] = "auto"
 
@@ -349,6 +350,34 @@ class SystemLogEntry(BaseModel):
     level: str
     logger: str
     message: str
+
+
+class OntologyEntityType(BaseModel):
+    name: str
+    description: str = ""
+    color: str = "#4f46e5"
+    aliases: list[str] = Field(default_factory=list)
+
+
+class OntologyRelationType(BaseModel):
+    name: str
+    description: str = ""
+    source_types: list[str] = Field(default_factory=list)
+    target_types: list[str] = Field(default_factory=list)
+
+
+class OntologyPayload(BaseModel):
+    title: str = "知识库领域本体模型"
+    domain_summary: str = ""
+    version: int = 1
+    entity_types: list[OntologyEntityType] = Field(default_factory=list)
+    relation_types: list[OntologyRelationType] = Field(default_factory=list)
+
+
+class LibraryKgSyncRequest(BaseModel):
+    mode: Literal["incremental", "rebuild"] = "incremental"
+    evolve_ontology: bool = True
+    max_docs: int = Field(default=60, ge=1, le=300)
 
 
 class TaskLogRecord(BaseModel):

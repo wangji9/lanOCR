@@ -264,6 +264,26 @@ class Database:
                     atlas_json TEXT NOT NULL DEFAULT '{}',
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS library_ontologies (
+                    owner_id TEXT PRIMARY KEY,
+                    ontology_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS library_knowledge_graphs (
+                    owner_id TEXT PRIMARY KEY,
+                    graph_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS document_knowledge_graphs (
+                    document_id TEXT PRIMARY KEY,
+                    content_hash TEXT NOT NULL DEFAULT '',
+                    graph_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+                );
                 """
             )
             # Safe migrations for existing databases
@@ -1304,6 +1324,7 @@ class Database:
             "enable_memory": True,
             "memory_turns": 6,
             "include_images": True,
+            "use_graph_rag": True,
             "kg_mode": "auto",
             "map_mode": "auto",
         }
@@ -1720,6 +1741,97 @@ class Database:
                 (owner_id, json.dumps(atlas, ensure_ascii=False), utc_now()),
             )
         return atlas
+
+    # --- Domain Ontology & Persistent Knowledge Graph Storage (Global + Per-Document) ---
+    def get_library_ontology(self, owner_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT ontology_json FROM library_ontologies WHERE owner_id = ?",
+                (owner_id,),
+            ).fetchone()
+        if not row or not row["ontology_json"]:
+            return None
+        try:
+            data = json.loads(row["ontology_json"])
+            return data if isinstance(data, dict) else None
+        except json.JSONDecodeError:
+            return None
+
+    def save_library_ontology(self, owner_id: str, ontology: dict[str, Any]) -> dict[str, Any]:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO library_ontologies (owner_id, ontology_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(owner_id) DO UPDATE SET
+                    ontology_json = excluded.ontology_json,
+                    updated_at = excluded.updated_at
+                """,
+                (owner_id, json.dumps(ontology, ensure_ascii=False), utc_now()),
+            )
+        return ontology
+
+    def get_library_knowledge_graph(self, owner_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT graph_json FROM library_knowledge_graphs WHERE owner_id = ?",
+                (owner_id,),
+            ).fetchone()
+        if not row or not row["graph_json"]:
+            return None
+        try:
+            data = json.loads(row["graph_json"])
+            return data if isinstance(data, dict) else None
+        except json.JSONDecodeError:
+            return None
+
+    def save_library_knowledge_graph(self, owner_id: str, graph: dict[str, Any]) -> dict[str, Any]:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO library_knowledge_graphs (owner_id, graph_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(owner_id) DO UPDATE SET
+                    graph_json = excluded.graph_json,
+                    updated_at = excluded.updated_at
+                """,
+                (owner_id, json.dumps(graph, ensure_ascii=False), utc_now()),
+            )
+        return graph
+
+    def get_document_knowledge_graph(self, document_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT content_hash, graph_json FROM document_knowledge_graphs WHERE document_id = ?",
+                (document_id,),
+            ).fetchone()
+        if not row or not row["graph_json"]:
+            return None
+        try:
+            data = json.loads(row["graph_json"])
+            if isinstance(data, dict):
+                data.setdefault("content_hash", row["content_hash"] or "")
+                return data
+            return None
+        except json.JSONDecodeError:
+            return None
+
+    def save_document_knowledge_graph(
+        self, document_id: str, graph: dict[str, Any], content_hash: str = ""
+    ) -> dict[str, Any]:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO document_knowledge_graphs (document_id, content_hash, graph_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(document_id) DO UPDATE SET
+                    content_hash = excluded.content_hash,
+                    graph_json = excluded.graph_json,
+                    updated_at = excluded.updated_at
+                """,
+                (document_id, content_hash, json.dumps(graph, ensure_ascii=False), utc_now()),
+            )
+        return graph
 
 
 db = Database()

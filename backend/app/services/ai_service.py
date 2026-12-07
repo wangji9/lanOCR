@@ -1606,26 +1606,32 @@ class PaddleAIService:
         answer_text: str,
         citations: list[dict[str, Any]],
         kg_reason: str = "",
+        base_subgraph: dict[str, Any] | None = None,
+        ontology: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        """Extract structured entities & relations from synthesized answer + citations for force-directed KG."""
+        """Extract structured entities & relations aligned with ontology and merged with GraphRAG multi-hop subgraph."""
         cite_brief = "\n".join(
             f"- 《{c.get('filename', '')}》(第{c.get('page_number', 1)}页, {c.get('language_name', '')}): {str(c.get('zh_excerpt') or c.get('excerpt') or '')[:100]}"
             for c in citations[:12]
         )
+        ent_types_str = "|".join(e["name"] for e in ((ontology or {}).get("entity_types") or [])) or "原典作品|核心人物|译者与学者|出版译本与刊物|故事母题|文化意象与器物|地理空间|跨文化事件"
+        rel_types_str = "、".join(r["name"] for r in ((ontology or {}).get("relation_types") or []))
         prompt = (
-            "请基于以下研究问答结论与文献依据，抽取结构化知识图谱 JSON（用于前端力导向图可视化），严格只输出一个 JSON 对象：\n"
+            "请基于以下领域本体、研究问答结论与文献依据，抽取结构化知识图谱 JSON（用于前端力导向图可视化），严格只输出一个 JSON 对象：\n"
             "{\n"
             '  "title": "知识图谱主题名称",\n'
             '  "summary": "2~3句简明文字说明：解读图谱核心聚类结构、主要关联链路与研究发现",\n'
             '  "nodes": [\n'
-            '    {"id": "n1", "label": "简短实体名(<=16字)", "category": "文献|人物|概念|自然现象|事件|地域", "weight": 4, "desc": "实体简述"}\n'
+            f'    {{"id": "n1", "label": "简短实体名(<=16字)", "category": "{ent_types_str}", "weight": 4, "desc": "实体简述"}}\n'
             "  ],\n"
             '  "edges": [\n'
             '    {"source": "n1", "target": "n2", "relation": "关系短标签(<=8字)"}\n'
             "  ]\n"
             "}\n"
             "要求：\n"
-            "1. 提取 8~16 个关键节点（涵盖核心概念/现象、代表文献、人物或地域）和 8~24 条强关联边；\n"
+            "1. 提取 8~16 个关键节点（优先对齐上述本体类别）和 8~24 条强关联边"
+            + (f"（推荐关系词：{rel_types_str}）" if rel_types_str else "")
+            + "；\n"
             "2. edges 的 source 和 target 必须严格匹配 nodes 中已定义的 id；\n"
             "3. label 与 relation 简洁明了，不要过长。\n\n"
             f"用户问题：{question}\n"
@@ -1698,8 +1704,65 @@ class PaddleAIService:
                     seen_edges.add((src, tgt, rel))
                     edges_out.append({"source": src, "target": tgt, "relation": rel})
 
+            # Merge grounded GraphRAG library subgraph entities/triples cleanly so persistent KG & citations reinforce the answer graph
+            if isinstance(base_subgraph, dict) and base_subgraph.get("nodes"):
+                for bn in base_subgraph["nodes"][:14]:
+                    if not isinstance(bn, dict):
+                        continue
+                    blbl = str(bn.get("label") or "").strip()
+                    if not blbl:
+                        continue
+                    if blbl in label_to_id:
+                        existing_id = label_to_id[blbl]
+                        for nd_o in nodes_out:
+                            if nd_o["id"] == existing_id:
+                                if bn.get("evidences"):
+                                    nd_o["evidences"] = bn["evidences"]
+                                if bn.get("document_ids"):
+                                    nd_o["document_ids"] = bn["document_ids"]
+                                    nd_o["doc_count"] = bn.get("doc_count") or len(bn["document_ids"])
+                                break
+                    elif len(nodes_out) < 22:
+                        nid = str(bn.get("id") or f"g{len(nodes_out) + 1}")
+                        if nid in valid_ids:
+                            nid = f"g{len(nodes_out) + 1}"
+                        valid_ids.add(nid)
+                        label_to_id[blbl] = nid
+                        nodes_out.append(
+                            {
+                                "id": nid,
+                                "label": blbl[:24],
+                                "category": str(bn.get("category") or "概念"),
+                                "weight": int(bn.get("weight") or 3),
+                                "desc": str(bn.get("desc") or "")[:140],
+                                "document_ids": list(bn.get("document_ids") or []),
+                                "doc_count": int(bn.get("doc_count") or 1),
+                                "evidences": list(bn.get("evidences") or []),
+                            }
+                        )
+                base_id_to_lbl = {bn["id"]: bn.get("label", "") for bn in base_subgraph["nodes"] if isinstance(bn, dict)}
+                for be in (base_subgraph.get("edges") or [])[:20]:
+                    if not isinstance(be, dict):
+                        continue
+                    sl = base_id_to_lbl.get(be.get("source", ""), "")
+                    tl = base_id_to_lbl.get(be.get("target", ""), "")
+                    s_id = label_to_id.get(sl, "")
+                    t_id = label_to_id.get(tl, "")
+                    rel_b = str(be.get("relation") or "关联")[:14]
+                    if s_id and t_id and s_id != t_id and (s_id, t_id, rel_b) not in seen_edges:
+                        seen_edges.add((s_id, t_id, rel_b))
+                        edges_out.append(
+                            {
+                                "source": s_id,
+                                "target": t_id,
+                                "relation": rel_b,
+                                "desc": str(be.get("desc") or "")[:140],
+                                "evidences": list(be.get("evidences") or []),
+                            }
+                        )
+
             if len(nodes_out) < 3:
-                return None
+                return base_subgraph if (base_subgraph and len(base_subgraph.get("nodes") or []) >= 2) else None
             return {
                 "title": str(data.get("title") or "文献关联知识图谱").strip()[:60],
                 "summary": str(data.get("summary") or "").strip()[:360],
@@ -1708,7 +1771,7 @@ class PaddleAIService:
             }
         except Exception as exc:
             logger.debug("KG extraction skipped: %s", exc)
-            return None
+            return base_subgraph if (base_subgraph and len(base_subgraph.get("nodes") or []) >= 2) else None
 
     @staticmethod
     def _parse_year_int(val: Any, fallback_text: str = "") -> int | None:
@@ -2747,6 +2810,7 @@ class PaddleAIService:
         enable_memory = bool(cfg.get("enable_memory", True))
         memory_turns = max(0, min(20, int(cfg.get("memory_turns", 6))))
         include_images = bool(cfg.get("include_images", True))
+        use_graph_rag = bool(cfg.get("use_graph_rag", True))
         kg_mode = str(cfg.get("kg_mode", "auto"))
         map_mode = str(cfg.get("map_mode", "auto"))
 
@@ -2891,6 +2955,66 @@ class PaddleAIService:
         agent_steps.append(step1_done)
         yield f"data: {json.dumps({'type': 'agent_step', 'step': step1_done}, ensure_ascii=False)}\n\n"
 
+        # === Agent Step 1.5: Ontology-Guided GraphRAG Multi-Hop Subgraph Retrieval ===
+        from app.services.kg_service import kg_service
+
+        graph_rag_res: dict[str, Any] = {
+            "hit": False,
+            "nodes": [],
+            "edges": [],
+            "triple_lines": [],
+            "expansion_terms": [],
+            "boost_blocks": {},
+            "subgraph": None,
+        }
+        active_ontology = kg_service.get_or_build_ontology(owner_id or "", force_llm_expand=False) if owner_id else None
+        if use_graph_rag and owner_id:
+            gr_t0 = time.perf_counter()
+            gr_running = {
+                "step": "graphrag",
+                "title": "本体知识图谱多跳检索 (GraphRAG)",
+                "status": "running",
+                "thought": "正在基于领域本体遍历个人图书馆知识图谱，执行 1~2 跳实体邻域扩展与语义三元组召回...",
+            }
+            yield f"data: {json.dumps({'type': 'agent_step', 'step': gr_running}, ensure_ascii=False)}\n\n"
+            try:
+                graph_rag_res = kg_service.query_graph_rag_subgraph(
+                    owner_id=owner_id,
+                    question=enriched_query,
+                    query_terms=list(weighted_terms.keys()),
+                    allowed_doc_ids=resolved_ids if target_ids is not None else None,
+                    max_hops=2,
+                )
+            except Exception as exc:
+                logger.warning("GraphRAG subgraph lookup failed: %s", exc)
+            for gterm in graph_rag_res.get("expansion_terms") or []:
+                gl = str(gterm or "").strip().lower()
+                if len(gl) >= 2:
+                    weighted_terms.setdefault(gl, (2.1, False))
+            gr_done = {
+                "step": "graphrag",
+                "title": "本体知识图谱多跳检索 (GraphRAG)",
+                "status": "done",
+                "duration_ms": round((time.perf_counter() - gr_t0) * 1000),
+                "thought": (
+                    f"命中图谱种子实体「{'、'.join(graph_rag_res.get('seed_labels', [])[:4])}」，"
+                    f"完成 2 跳扩展并召回 {len(graph_rag_res.get('edges') or [])} 条知识三元组，将关联页块注入混合检索权重。"
+                    if graph_rag_res.get("hit")
+                    else "当前图谱中尚无高度重合的实体邻域，将继续执行跨语种全文深度检索。"
+                ),
+                "badges": (
+                    [
+                        f"种子 {len(graph_rag_res.get('seed_labels') or [])} 个",
+                        f"三元组 {len(graph_rag_res.get('edges') or [])} 条",
+                        f"扩展词 {len(graph_rag_res.get('expansion_terms') or [])} 个",
+                    ]
+                    if graph_rag_res.get("hit")
+                    else ["全库正文检索兜底"]
+                ),
+            }
+            agent_steps.append(gr_done)
+            yield f"data: {json.dumps({'type': 'agent_step', 'step': gr_done}, ensure_ascii=False)}\n\n"
+
         # === Agent Step 2: Multi-Lingual Corpus Scan & Initial Retrieval ===
         step2_t0 = time.perf_counter()
         step2_running = {
@@ -2940,6 +3064,20 @@ class PaddleAIService:
         avg_len = sum(e["len"] for e in entries) / num_blocks if entries else 300.0
 
         scored = self._score_rag_entries(entries, weighted_terms, idf_map, avg_len)
+        boost_blocks: dict[str, float] = graph_rag_res.get("boost_blocks") or {}
+        if boost_blocks:
+            boosted_scored: list[tuple[float, float, list[str], dict[str, Any]]] = []
+            for raw_sc, sim, m_terms, ent in scored:
+                gb = float(boost_blocks.get(ent["block_id"], 0.0))
+                if gb > 0:
+                    new_raw = raw_sc + gb
+                    new_sim = min(0.99, sim + min(0.28, gb * 0.05))
+                    m_ext = list(dict.fromkeys([*m_terms, "GraphRAG实体"]))
+                    boosted_scored.append((new_raw, new_sim, m_ext, ent))
+                else:
+                    boosted_scored.append((raw_sc, sim, m_terms, ent))
+            boosted_scored.sort(key=lambda row: (-row[0], -row[1]))
+            scored = boosted_scored
         filtered = [row for row in scored if row[1] >= min_sim]
         if not filtered and scored:
             filtered = scored[: min(8, top_k)]
@@ -3163,6 +3301,13 @@ class PaddleAIService:
         )
 
         summary_block = ("\n相关命中文档摘要参考：\n" + "\n".join(matched_summaries) + "\n") if matched_summaries else ""
+        graph_rag_block = (
+            "\n【GraphRAG 领域本体与知识图谱多跳三元组依据】\n"
+            + "\n".join(graph_rag_res.get("triple_lines") or [])
+            + "\n"
+            if graph_rag_res.get("triple_lines")
+            else ""
+        )
         att_prompt_block = ("\n【用户随问上传的图片/文档内容】\n" + "\n\n".join(att_blocks) + "\n") if att_blocks else ""
         expanded_preview = {k: v for k, v in cross_map.items() if v}
 
@@ -3206,6 +3351,8 @@ class PaddleAIService:
             "memory_used_turns": len(recent_history) // 2,
             "needs_kg": should_render_kg,
             "kg_reason": kg_reason,
+            "use_graph_rag": use_graph_rag,
+            "graph_rag_triples": len(graph_rag_res.get("edges") or []),
             "needs_map": should_render_map,
             "map_reason": map_reason,
             "settings": {
@@ -3220,6 +3367,7 @@ class PaddleAIService:
                 "agent_multi_round": agent_multi_round,
                 "enable_memory": enable_memory,
                 "include_images": include_images,
+                "use_graph_rag": use_graph_rag,
                 "kg_mode": kg_mode,
                 "map_mode": map_mode,
             },
@@ -3234,6 +3382,7 @@ class PaddleAIService:
             f"【智能体研究大纲】目标：{plan.get('intent', '')}\n{outline_str}\n"
             f"【馆藏文献样例】{catalog_str}\n"
             f"{summary_block}"
+            f"{graph_rag_block}"
             f"{att_prompt_block}"
             f"{image_prompt_block}\n"
             f"【输出规范与要求】\n{detail_instruction}\n\n"
@@ -3262,8 +3411,17 @@ class PaddleAIService:
         runtime_info = self.resolve_runtime_llm("general")
         char_limit = 16000 if runtime_info["is_local"] else 38000
         kg_cb = (
-            (lambda full_ans: self._extract_rag_knowledge_graph(q, full_ans, citations, kg_reason=kg_reason))
-            if should_render_kg
+            (
+                lambda full_ans: self._extract_rag_knowledge_graph(
+                    q,
+                    full_ans,
+                    citations,
+                    kg_reason=kg_reason,
+                    base_subgraph=graph_rag_res.get("subgraph"),
+                    ontology=active_ontology,
+                )
+            )
+            if (should_render_kg or graph_rag_res.get("hit")) and kg_mode != "off"
             else None
         )
         geo_cb = (

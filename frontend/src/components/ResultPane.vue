@@ -27,6 +27,10 @@
           <Icon name="mapPin" :size="17" />
           地图
         </button>
+        <button :class="{ on: store.resultTab === 'kg' }" @click="openKgTab">
+          <Icon name="network" :size="17" />
+          知识图谱
+        </button>
         <button :class="{ on: store.resultTab === 'chat' }" @click="store.resultTab = 'chat'">
           <Icon name="chat" :size="17" />
           智能对话
@@ -208,6 +212,45 @@
         <GeoMapCard
           v-else
           :map-data="store.docGeoMap"
+          :tall="true"
+          @jump="onDocGeoJump"
+          @ask-agent="onDocGeoAskAgent"
+        />
+      </div>
+
+      <!-- Document Project Knowledge Graph Tab -->
+      <div v-else-if="store.resultTab === 'kg'" class="map-panel">
+        <div class="ai-bar">
+          <div class="map-head-title">
+            <strong>单项目本体知识图谱（并同步融入全局图谱）</strong>
+            <span class="map-head-sub">基于图书馆统一领域本体抽取三元组与语义关系，支持点击节点溯源与 GraphRAG 追问</span>
+          </div>
+          <button
+            class="btn btn-primary"
+            :disabled="store.docKgLoading || doc.status !== 'completed'"
+            @click="store.loadDocumentKg(true)"
+          >
+            {{ store.docKgLoading ? '抽取三元组中...' : '重抽并同步全局图谱' }}
+          </button>
+        </div>
+
+        <div v-if="store.docKgLoading && !store.docKgGraph?.nodes?.length" class="empty">
+          正在基于领域本体挖掘本文档实体与三元组关系...
+        </div>
+        <div v-else-if="!store.docKgGraph || !store.docKgGraph.nodes?.length" class="empty map-empty-box">
+          <span>{{ store.docKgGraph?.summary || '点击上方按钮抽取当前项目文献的本体知识图谱' }}</span>
+          <button
+            class="btn btn-primary"
+            :disabled="store.docKgLoading || doc.status !== 'completed'"
+            @click="store.loadDocumentKg(true)"
+          >
+            立即生成本文知识图谱
+          </button>
+        </div>
+        <ForceKnowledgeGraph
+          v-else
+          :graph="store.docKgGraph"
+          :ontology="store.libraryOntology"
           :tall="true"
           @jump="onDocGeoJump"
           @ask-agent="onDocGeoAskAgent"
@@ -401,6 +444,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import katex from 'katex'
 import Icon from './Icon.vue'
 import GeoMapCard from './GeoMapCard.vue'
+import ForceKnowledgeGraph from './ForceKnowledgeGraph.vue'
 import { useOcrStore } from '@/stores/ocrStore'
 import { BLOCK_LABEL_ZH, type BlockItem, type SummaryItem, type SummaryScope } from '@/types/ocr'
 
@@ -555,6 +599,16 @@ function openMapTab() {
   store.resultTab = 'map'
   if (doc.value && !store.docGeoMap && doc.value.status === 'completed') {
     void store.loadDocumentGeoMap(false)
+  }
+}
+
+function openKgTab() {
+  store.resultTab = 'kg'
+  if (doc.value && !store.docKgGraph && doc.value.status === 'completed') {
+    void store.loadDocumentKg(false)
+  }
+  if (!store.libraryOntology) {
+    void store.loadLibraryOntology(false)
   }
 }
 

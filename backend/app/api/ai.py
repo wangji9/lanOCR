@@ -18,12 +18,15 @@ from app.models.schemas import (
     AIProfileTestResult,
     GlobalRagMessageOut,
     GlobalRagRequest,
+    LibraryKgSyncRequest,
+    OntologyPayload,
     RagSessionCreate,
     RagSessionOut,
     RagSessionUpdate,
     RagSettingsPayload,
 )
 from app.services.ai_service import ai_service
+from app.services.kg_service import kg_service
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -296,3 +299,88 @@ def rebuild_library_geo_atlas(
 ) -> dict[str, Any]:
     atlas = ai_service.get_or_build_library_geo_atlas(owner_id=user["id"], force=force)
     return {"geo_map": atlas}
+
+
+# --- Ontology, Incremental Global Knowledge Graph & Per-Document Subgraph ---
+@router.get("/library/ontology")
+def get_library_ontology(
+    force_expand: bool = Query(False),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    ont = kg_service.get_or_build_ontology(owner_id=user["id"], force_llm_expand=force_expand)
+    return {"ontology": ont}
+
+
+@router.post("/library/ontology/expand")
+def expand_library_ontology(
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    ont = kg_service.get_or_build_ontology(owner_id=user["id"], force_llm_expand=True)
+    return {"ontology": ont}
+
+
+@router.put("/library/ontology")
+def update_library_ontology(
+    body: OntologyPayload,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    ont = kg_service.save_manual_ontology(owner_id=user["id"], payload=body.model_dump())
+    return {"ontology": ont}
+
+
+@router.get("/library/kg")
+def get_library_knowledge_graph(
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    kg = kg_service.get_library_kg(owner_id=user["id"])
+    return {"knowledge_graph": kg}
+
+
+@router.post("/library/kg/sync")
+def sync_library_knowledge_graph(
+    body: LibraryKgSyncRequest | None = None,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    req = body or LibraryKgSyncRequest()
+    kg = kg_service.sync_library_kg(
+        owner_id=user["id"],
+        mode=req.mode,
+        evolve_ontology=req.evolve_ontology,
+        max_docs=req.max_docs,
+    )
+    ont = kg_service.get_or_build_ontology(owner_id=user["id"], force_llm_expand=False)
+    return {"knowledge_graph": kg, "ontology": ont}
+
+
+@router.get("/documents/{doc_id}/kg")
+def get_document_knowledge_graph(
+    doc_id: str,
+    force: bool = Query(False),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    try:
+        kg = kg_service.extract_document_kg(doc_id, owner_id=user["id"], force=force, evolve_ontology=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"document_id": doc_id, "knowledge_graph": kg}
+
+
+@router.post("/documents/{doc_id}/kg")
+def rebuild_document_knowledge_graph(
+    doc_id: str,
+    force: bool = Query(True),
+    evolve_ontology: bool = Query(True),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    try:
+        kg = kg_service.extract_document_kg(
+            doc_id,
+            owner_id=user["id"],
+            force=force,
+            evolve_ontology=evolve_ontology,
+        )
+        # Re-assemble cached global KG cleanly without incurring extra LLM cost
+        kg_service.sync_library_kg(owner_id=user["id"], mode="incremental", evolve_ontology=False, max_docs=0)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"document_id": doc_id, "knowledge_graph": kg}

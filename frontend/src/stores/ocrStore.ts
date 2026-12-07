@@ -12,6 +12,8 @@ import type {
   DocumentSummary,
   GeoMapData,
   GlobalRagMessage,
+  KnowledgeGraphData,
+  LibraryOntology,
   PreprocessMode,
   RagAttachment,
   RagSession,
@@ -32,7 +34,7 @@ export interface ReaderSettings {
   showInlineTranslation: boolean
 }
 
-export type WorkspaceTab = 'doc' | 'translate' | 'json' | 'edit' | 'summary' | 'map' | 'chat'
+export type WorkspaceTab = 'doc' | 'translate' | 'json' | 'edit' | 'summary' | 'map' | 'kg' | 'chat'
 
 export const useOcrStore = defineStore('ocr', () => {
   const authReady = ref(false)
@@ -113,6 +115,12 @@ export const useOcrStore = defineStore('ocr', () => {
   const docGeoLoading = ref(false)
   const libraryGeoAtlas = ref<GeoMapData | null>(null)
   const libraryAtlasLoading = ref(false)
+  const docKgGraph = ref<KnowledgeGraphData | null>(null)
+  const docKgLoading = ref(false)
+  const libraryKgGraph = ref<KnowledgeGraphData | null>(null)
+  const libraryKgLoading = ref(false)
+  const libraryOntology = ref<LibraryOntology | null>(null)
+  const ontologyLoading = ref(false)
 
   const chatMessages = ref<ChatMessage[]>([])
   const chatSending = ref(false)
@@ -143,6 +151,7 @@ export const useOcrStore = defineStore('ocr', () => {
     enable_memory: true,
     memory_turns: 6,
     include_images: true,
+    use_graph_rag: true,
     kg_mode: 'auto',
     map_mode: 'auto',
   })
@@ -364,10 +373,13 @@ export const useOcrStore = defineStore('ocr', () => {
       docSearchHits.value = []
       view.value = 'workspace'
       docGeoMap.value = null
+      docKgGraph.value = null
       if (window.innerWidth < 1100) sidebarOpen.value = false
       loadDocumentExtras(docId)
       if (resultTab.value === 'map' && detail.status === 'completed') {
         void loadDocumentGeoMap(false)
+      } else if (resultTab.value === 'kg' && detail.status === 'completed') {
+        void loadDocumentKg(false)
       }
       if (blockId) {
         window.setTimeout(() => {
@@ -790,6 +802,9 @@ export const useOcrStore = defineStore('ocr', () => {
     summariesByScope.value = { document: [], page: [], section: [] }
     docGeoMap.value = null
     libraryGeoAtlas.value = null
+    docKgGraph.value = null
+    libraryKgGraph.value = null
+    libraryOntology.value = null
     aiProfiles.value = []
     ragSessions.value = []
     activeRagSessionId.value = ''
@@ -836,6 +851,75 @@ export const useOcrStore = defineStore('ocr', () => {
       showError(err?.message || '地名地图解析失败')
     } finally {
       docGeoLoading.value = false
+    }
+  }
+
+  async function loadLibraryOntology(forceExpand = false) {
+    ontologyLoading.value = true
+    try {
+      const res = forceExpand ? await ocrApi.expandLibraryOntology() : await ocrApi.getLibraryOntology(false)
+      libraryOntology.value = res.ontology
+    } catch (err: any) {
+      showError(err?.message || '领域本体加载或扩展失败')
+    } finally {
+      ontologyLoading.value = false
+    }
+  }
+
+  async function saveLibraryOntology(payload: LibraryOntology) {
+    ontologyLoading.value = true
+    try {
+      const res = await ocrApi.saveLibraryOntology(payload)
+      libraryOntology.value = res.ontology
+    } catch (err: any) {
+      showError(err?.message || '保存领域本体失败')
+    } finally {
+      ontologyLoading.value = false
+    }
+  }
+
+  async function loadLibraryKg() {
+    libraryKgLoading.value = true
+    try {
+      const [kgRes, ontRes] = await Promise.all([ocrApi.getLibraryKg(), ocrApi.getLibraryOntology(false)])
+      libraryKgGraph.value = kgRes.knowledge_graph
+      libraryOntology.value = ontRes.ontology
+    } catch (err: any) {
+      showError(err?.message || '加载全局知识图谱失败')
+    } finally {
+      libraryKgLoading.value = false
+    }
+  }
+
+  async function syncLibraryKg(mode: 'incremental' | 'rebuild' = 'incremental', evolveOntology = true, maxDocs = 24) {
+    libraryKgLoading.value = true
+    try {
+      const res = await ocrApi.syncLibraryKg(mode, evolveOntology, maxDocs)
+      libraryKgGraph.value = res.knowledge_graph
+      libraryOntology.value = res.ontology
+    } catch (err: any) {
+      showError(err?.message || '同步更新全局知识图谱失败')
+    } finally {
+      libraryKgLoading.value = false
+    }
+  }
+
+  async function loadDocumentKg(force = false) {
+    const doc = activeDocument.value
+    if (!doc) return
+    docKgLoading.value = true
+    try {
+      const res = await ocrApi.getDocumentKg(doc.id, force, true)
+      if (activeDocument.value?.id === doc.id) {
+        docKgGraph.value = res.knowledge_graph
+      }
+      if (force) {
+        void loadLibraryKg()
+      }
+    } catch (err: any) {
+      showError(err?.message || '单篇知识图谱提取失败')
+    } finally {
+      docKgLoading.value = false
     }
   }
 
@@ -1316,6 +1400,12 @@ export const useOcrStore = defineStore('ocr', () => {
     docGeoLoading,
     libraryGeoAtlas,
     libraryAtlasLoading,
+    docKgGraph,
+    docKgLoading,
+    libraryKgGraph,
+    libraryKgLoading,
+    libraryOntology,
+    ontologyLoading,
     chatMessages,
     chatSending,
     streamingMsgId,
@@ -1338,6 +1428,11 @@ export const useOcrStore = defineStore('ocr', () => {
     generateSummaries,
     loadDocumentGeoMap,
     loadLibraryGeoAtlas,
+    loadLibraryOntology,
+    saveLibraryOntology,
+    loadLibraryKg,
+    syncLibraryKg,
+    loadDocumentKg,
     sendChat,
     clearChat,
     reprocess,

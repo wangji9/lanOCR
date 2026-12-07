@@ -232,12 +232,13 @@ export interface RagSettings {
   enable_memory: boolean
   memory_turns: number
   include_images: boolean
+  use_graph_rag: boolean
   kg_mode: 'auto' | 'always' | 'off'
   map_mode: 'auto' | 'always' | 'off'
 }
 
 export interface AgentStep {
-  step: 'plan' | 'retrieve' | 'reflect' | 'synthesize' | 'kg' | string
+  step: 'plan' | 'graphrag' | 'retrieve' | 'reflect' | 'synthesize' | 'kg' | string
   title: string
   status: 'running' | 'done' | string
   duration_ms?: number
@@ -260,25 +261,79 @@ export interface RagRetrievedImage {
   similarity?: number
 }
 
+export interface KgEvidenceItem {
+  document_id: string
+  filename: string
+  page_index: number
+  page_number: number
+  block_id: string
+  excerpt: string
+}
+
 export interface KgNode {
   id: string
   label: string
   category: string
   weight?: number
   desc?: string
+  aliases?: string[]
+  document_ids?: string[]
+  doc_count?: number
+  evidences?: KgEvidenceItem[]
 }
 
 export interface KgEdge {
+  id?: string
   source: string
   target: string
   relation: string
+  weight?: number
+  desc?: string
+  document_ids?: string[]
+  doc_count?: number
+  evidences?: KgEvidenceItem[]
+}
+
+export interface KgDocumentEntry {
+  id: string
+  filename: string
+  primary_language?: string
+  triple_count: number
+  entity_count: number
 }
 
 export interface KnowledgeGraphData {
   title: string
   summary?: string
+  ontology_version?: number
+  total_docs?: number
+  synced_docs?: number
+  pending_docs?: number
   nodes: KgNode[]
   edges: KgEdge[]
+  documents?: KgDocumentEntry[]
+}
+
+export interface OntologyEntityType {
+  name: string
+  description: string
+  color: string
+  aliases: string[]
+}
+
+export interface OntologyRelationType {
+  name: string
+  description: string
+  source_types: string[]
+  target_types: string[]
+}
+
+export interface LibraryOntology {
+  title: string
+  domain_summary: string
+  version: number
+  entity_types: OntologyEntityType[]
+  relation_types: OntologyRelationType[]
 }
 
 export type GeoStageType = 'origin' | 'translation' | 'diffusion' | 'mention'

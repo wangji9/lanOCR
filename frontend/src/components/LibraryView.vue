@@ -37,6 +37,15 @@
             <Icon name="mapPin" :size="17" />
             {{ atlasOpen ? '收起全库地图' : '全库时空传播地图' }}
           </button>
+          <button
+            v-if="store.documents.length"
+            class="btn"
+            :class="{ 'btn-primary': kgOpen }"
+            @click="toggleLibraryKg"
+          >
+            <Icon name="network" :size="17" />
+            {{ kgOpen ? '收起全局图谱' : '全局知识图谱' }}
+          </button>
           <button class="btn btn-primary" @click="store.goHome()">
             <Icon name="plus" :size="17" />
             上传新文档
@@ -117,6 +126,94 @@
           @ask-agent="onAtlasAskAgent"
         />
       </section>
+
+      <!-- Global Ontology-Driven Knowledge Graph & GraphRAG Hub -->
+      <section v-if="kgOpen && store.documents.length" class="atlas-panel">
+        <div class="atlas-head">
+          <div class="atlas-title-block">
+            <h3>全局本体知识图谱 · GraphRAG 中枢</h3>
+            <p class="atlas-sub">
+              先构建并可扩展领域本体（Ontology），再从全库及新增文献中挖掘三元组与语义关系；支持在全局图谱中筛选单个项目、手动扩充本体并接入智能体 GraphRAG 多跳检索。
+            </p>
+          </div>
+          <div class="atlas-acts">
+            <button
+              class="btn"
+              :disabled="store.ontologyLoading || store.libraryKgLoading"
+              @click="openOntologyEditor"
+            >
+              <Icon name="sliders" :size="16" />
+              本体管理/手动扩充 (v{{ store.libraryOntology?.version || 1 }})
+            </button>
+            <button
+              class="btn"
+              :disabled="store.libraryKgLoading"
+              @click="store.syncLibraryKg('incremental', true, 16)"
+            >
+              <Icon name="refresh" :size="16" />
+              {{
+                store.libraryKgLoading
+                  ? '图谱挖掘更新中...'
+                  : `增量更新新增文献${store.libraryKgGraph?.pending_docs ? ` (+${store.libraryKgGraph.pending_docs})` : ''}`
+              }}
+            </button>
+            <button
+              class="btn"
+              :disabled="store.libraryKgLoading"
+              @click="askKgInRag"
+            >
+              <Icon name="sparkles" :size="16" />
+              智能体 GraphRAG 研判
+            </button>
+            <button
+              class="btn btn-primary"
+              :disabled="store.libraryKgLoading"
+              @click="store.syncLibraryKg('rebuild', true, 24)"
+            >
+              基于本体全库重抽
+            </button>
+          </div>
+        </div>
+
+        <div v-if="store.libraryOntology" class="kg-ont-bar">
+          <span class="ont-bar-lbl">当前本体（{{ store.libraryOntology.title }}）：</span>
+          <span
+            v-for="et in store.libraryOntology.entity_types"
+            :key="et.name"
+            class="ont-bar-tag"
+            :title="et.description"
+          >
+            <i :style="{ background: et.color }" />{{ et.name }}
+          </span>
+        </div>
+
+        <div v-if="store.libraryKgLoading && !store.libraryKgGraph?.nodes?.length" class="atlas-loading">
+          正在基于领域本体抽提文献三元组并构建力导向知识图谱...
+        </div>
+        <div v-else-if="!store.libraryKgGraph || !store.libraryKgGraph.nodes?.length" class="atlas-loading">
+          <span>{{ store.libraryKgGraph?.summary || '点击“增量更新新增文献”从已完成文献中挖掘本体三元组' }}</span>
+          <button class="btn btn-primary" @click="store.syncLibraryKg('incremental', true, 16)">
+            立即构建全局知识图谱
+          </button>
+        </div>
+        <ForceKnowledgeGraph
+          v-else
+          :graph="store.libraryKgGraph"
+          :ontology="store.libraryOntology"
+          :tall="true"
+          @jump="onAtlasJump"
+          @ask-agent="onAtlasAskAgent"
+        />
+      </section>
+
+      <OntologyEditorModal
+        v-if="ontologyModalOpen && store.libraryOntology"
+        :ontology="store.libraryOntology"
+        :loading="store.ontologyLoading || store.libraryKgLoading"
+        @close="ontologyModalOpen = false"
+        @expand="store.loadLibraryOntology(true)"
+        @save="onSaveOntology"
+      />
 
       <!-- Search + Language / Country / Category / Time Filters -->
       <div class="filter-bar">
@@ -333,11 +430,15 @@
 import { computed, reactive, ref } from 'vue'
 import Icon from './Icon.vue'
 import GeoMapCard from './GeoMapCard.vue'
+import ForceKnowledgeGraph from './ForceKnowledgeGraph.vue'
+import OntologyEditorModal from './OntologyEditorModal.vue'
 import { useOcrStore } from '@/stores/ocrStore'
-import { STATUS_ZH, type DocumentSummary } from '@/types/ocr'
+import { STATUS_ZH, type DocumentSummary, type LibraryOntology } from '@/types/ocr'
 
 const store = useOcrStore()
 const atlasOpen = ref(false)
+const kgOpen = ref(false)
+const ontologyModalOpen = ref(false)
 const brokenThumbs = reactive<Record<string, boolean>>({})
 const editingDoc = ref<DocumentSummary | null>(null)
 const savingMeta = ref(false)
@@ -437,6 +538,33 @@ function onAtlasJump(payload: { document_id: string; page_index: number; block_i
 function askAtlasInRag() {
   store.openGlobalRag('all', [])
   void store.sendGlobalRag('请结合馆藏全部文献，梳理其中的核心人物、故事流转、母题演绎与多语种出版传译历程，并用地图标注路径与时间节点。')
+}
+
+function toggleLibraryKg() {
+  kgOpen.value = !kgOpen.value
+  if (kgOpen.value && !store.libraryKgGraph && !store.libraryKgLoading) {
+    void store.loadLibraryKg()
+  }
+}
+
+async function openOntologyEditor() {
+  if (!store.libraryOntology) {
+    await store.loadLibraryOntology(false)
+  }
+  ontologyModalOpen.value = true
+}
+
+async function onSaveOntology(payload: LibraryOntology, rebuildAfter: boolean) {
+  await store.saveLibraryOntology(payload)
+  ontologyModalOpen.value = false
+  if (rebuildAfter) {
+    await store.syncLibraryKg('rebuild', false, 24)
+  }
+}
+
+function askKgInRag() {
+  store.openGlobalRag('all', [])
+  void store.sendGlobalRag('请启用 GraphRAG 基于全局本体知识图谱与全部馆藏文献，深度梳理核心实体、人物关系、故事母题演变及跨语种译介关联网络。')
 }
 
 function onAtlasAskAgent(prompt: string) {
@@ -831,6 +959,39 @@ function onAtlasAskAgent(prompt: string) {
   border-radius: 14px;
   border: 1px solid var(--c-border);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.2);
+}
+.kg-ont-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px dashed var(--c-border);
+  margin-bottom: 10px;
+}
+.ont-bar-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+.ont-bar-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid var(--c-border);
+  color: var(--c-text);
+}
+.ont-bar-tag i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
 }
 .edit-head {
   padding: 16px 20px;
