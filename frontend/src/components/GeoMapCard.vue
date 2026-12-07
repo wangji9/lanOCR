@@ -2100,28 +2100,6 @@ onBeforeUnmount(() => {
   display: none !important;
 }
 
-.geo-card.landscape-rotated {
-  inset: auto;
-  top: 50%;
-  left: 50%;
-  width: 100dvh;
-  height: 100dvw;
-  transform: translate(-50%, -50%) rotate(90deg);
-  z-index: 330;
-  border-radius: 0;
-  border: none;
-}
-
-.geo-card.landscape-rotated .geo-canvas-wrap {
-  flex: 1 1 auto;
-  min-height: 0;
-  height: auto !important;
-}
-
-.geo-card.landscape-rotated .geo-leaflet {
-  height: 100% !important;
-}
-
 @media (max-width: 768px) {
   .mobile-only-btn {
     display: inline-flex;
@@ -2236,5 +2214,45 @@ onBeforeUnmount(() => {
     padding: 7px 10px;
     gap: 6px;
   }
+}
+
+.geo-card.fullscreen.landscape-rotated {
+  position: fixed;
+  inset: auto;
+  right: auto;
+  bottom: auto;
+  top: 50%;
+  left: 50%;
+  width: 100dvh;
+  height: 100dvw;
+  transform: translate(-50%, -50%) rotate(90deg);
+  z-index: 330;
+  border-radius: 0;
+  border: none;
+  margin: 0;
+}
+
+.geo-card.fullscreen.landscape-rotated .geo-head {
+  padding: 6px 12px;
+  flex-wrap: nowrap;
+}
+
+.geo-card.fullscreen.landscape-rotated .geo-tools {
+  width: auto;
+  flex-wrap: nowrap;
+}
+
+.geo-card.fullscreen.landscape-rotated .geo-counts {
+  display: none;
+}
+
+.geo-card.fullscreen.landscape-rotated .geo-canvas-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto !important;
+}
+
+.geo-card.fullscreen.landscape-rotated .geo-leaflet {
+  height: 100% !important;
 }
 </style>

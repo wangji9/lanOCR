@@ -329,14 +329,18 @@ const activeApiText = computed(() => {
 
 @media (max-width: 720px) {
   .app-header {
-    padding: 0 10px 0 6px;
+    padding: 0 8px 0 6px;
     gap: 6px;
   }
-  .left,
-  .right {
+  .left {
     gap: 6px;
+    flex-shrink: 0;
   }
   .right {
+    gap: 5px;
+    flex: 1 1 0;
+    min-width: 0;
+    justify-content: flex-end;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -348,19 +352,21 @@ const activeApiText = computed(() => {
     height: 28px;
   }
   .brand-name {
-    font-size: 16px;
+    font-size: 15.5px;
     letter-spacing: 0.02em;
   }
   .header-api-btn,
-  .proc-badge {
+  .proc-badge,
+  .user-pill {
     display: none;
   }
   .header-ctrl-btn,
   .header-resume-btn,
   .header-rag-btn {
-    height: 32px;
-    padding: 0 10px;
-    font-size: 13px;
+    height: 30px;
+    padding: 0 9px;
+    font-size: 12.5px;
+    flex-shrink: 0;
   }
 }
 

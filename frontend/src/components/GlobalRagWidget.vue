@@ -325,6 +325,7 @@
               <button type="button" class="btn btn-primary picker-mini" :disabled="savingSettings" @click="persistRagSettings">
                 {{ savingSettings ? '保存中...' : '保存参数设置' }}
               </button>
+              <button type="button" class="btn picker-mini" @click="settingsOpen = false">收起</button>
             </div>
           </div>
 
