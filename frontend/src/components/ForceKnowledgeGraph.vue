@@ -2,7 +2,7 @@
   <div class="kg-card" :class="{ fullscreen: isFullscreen, tall: tall, dark: darkTheme }">
     <div class="kg-head">
       <div class="kg-title-wrap">
-        <span class="kg-badge">Neo4j 本体知识图谱</span>
+        <span class="kg-badge">Neo4j 知识图谱</span>
         <strong class="kg-title">{{ graph.title || '实体关系网络' }}</strong>
         <span class="kg-counts">
           {{ visibleNodes.length }} 实体 · {{ visibleEdges.length }} 关系
@@ -44,15 +44,15 @@
           </option>
         </select>
 
-        <label class="kg-lbl-chk" title="显示或隐藏连线上的关系词（悬停时始终高清高亮）">
+        <label class="kg-lbl-chk" title="显示或隐藏连线上的关系词（悬停时自动高亮）">
           <input v-model="showEdgeLabels" type="checkbox" />
           <span>关系词</span>
         </label>
 
         <button type="button" class="kg-btn" title="放大" @click="zoomBy(1.22)">＋</button>
         <button type="button" class="kg-btn" title="缩小" @click="zoomBy(0.82)">－</button>
-        <button type="button" class="kg-btn" title="自适应缩放居中" @click="resetView">居中</button>
-        <button type="button" class="kg-btn" title="重新力导向散开" @click="renderChart(true)">重排</button>
+        <button type="button" class="kg-btn" title="适应画面居中" @click="resetView">居中</button>
+        <button type="button" class="kg-btn" title="重新散开布局" @click="renderChart(true)">重排</button>
         <button
           type="button"
           class="kg-btn"
@@ -91,7 +91,7 @@
       </button>
     </div>
 
-    <!-- Interactive Canvas (Wheel strictly zooms graph, Mouse drags canvas & nodes smoothly) -->
+    <!-- Full-Width Interactive Canvas (Wheel strictly zooms, Mouse drags smoothly) -->
     <div class="kg-canvas-wrap" @wheel.prevent>
       <div ref="chartElRef" class="kg-echarts-canvas" />
 
@@ -165,10 +165,10 @@ echarts.use([GraphChart, TooltipComponent, CanvasRenderer])
 type LayoutMode = 'force' | 'circular' | 'concentric' | 'ontology_lanes'
 
 const LAYOUT_MODES: Array<{ key: LayoutMode; label: string; desc: string }> = [
-  { key: 'force', label: '力导向', desc: 'Neo4j 动态力导向星图，分散清晰、指向明确' },
-  { key: 'circular', label: '环形和弦', desc: '环形弧线排布，无重叠展示跨文献关联' },
-  { key: 'concentric', label: '同心辐射', desc: '按连通度分层辐射，突出核心枢纽节点' },
-  { key: 'ontology_lanes', label: '本体聚类', desc: '按领域本体类目分簇网格排布，清晰无遮挡' },
+  { key: 'force', label: '力导向', desc: '全宽自适应 Neo4j 力导向网络，分散清晰、指向明确' },
+  { key: 'circular', label: '椭圆和弦', desc: '全宽椭圆环带排布，零重叠展示跨文献关联' },
+  { key: 'concentric', label: '同心辐射', desc: '全宽同心椭圆分层辐射，突出核心枢纽节点' },
+  { key: 'ontology_lanes', label: '本体聚类', desc: '按本体类目比例分块平铺，占满画幅无遮挡' },
 ]
 
 const props = withDefaults(
@@ -185,7 +185,7 @@ const emit = defineEmits<{
   (e: 'ask-agent', prompt: string): void
 }>()
 
-// Vibrant Neo4j-inspired crisp node palette
+// Vibrant Neo4j-inspired crisp sphere colors
 const NEO4J_PALETTE: Record<string, string> = {
   原典作品: '#4C8EDA',
   核心人物: '#F79767',
@@ -222,6 +222,9 @@ const selectedEdge = ref<KgEdge | null>(null)
 
 let chartInstance: echarts.ECharts | null = null
 let resizeObs: ResizeObserver | null = null
+let cachedCoords = new Map<string, { x: number; y: number }>()
+let lastLayoutSig = ''
+let animTimer: number | null = null
 
 const visibleNodes = computed(() => {
   const docF = activeDocId.value
@@ -237,14 +240,24 @@ const visibleNodes = computed(() => {
   return nodes.filter((n) => matchedIds.has(n.id))
 })
 
+// Enforce strictly AT MOST ONE edge between any unordered pair {a, b}
 const visibleEdges = computed(() => {
   const validIds = new Set(visibleNodes.value.map((n) => n.id))
   const docF = activeDocId.value
-  return (props.graph.edges || []).filter((e) => {
-    if (!validIds.has(e.source) || !validIds.has(e.target)) return false
-    if (docF && e.document_ids?.length && !e.document_ids.includes(docF)) return false
-    return true
-  })
+  const pairSeen = new Set<string>()
+  const out: KgEdge[] = []
+  const rawList = [...(props.graph.edges || [])].sort(
+    (a, b) => (b.doc_count || 1) - (a.doc_count || 1) || (b.weight || 1) - (a.weight || 1)
+  )
+  for (const e of rawList) {
+    if (!validIds.has(e.source) || !validIds.has(e.target) || e.source === e.target) continue
+    if (docF && e.document_ids?.length && !e.document_ids.includes(docF)) continue
+    const pairKey = e.source < e.target ? `${e.source}::${e.target}` : `${e.target}::${e.source}`
+    if (pairSeen.has(pairKey)) continue
+    pairSeen.add(pairKey)
+    out.push(e)
+  }
+  return out
 })
 
 const nodeMap = computed(() => {
@@ -317,21 +330,18 @@ function matchesSearch(n: KgNode): boolean {
   )
 }
 
-function defaultZoomFor(count: number, mode: LayoutMode): number {
-  if (mode === 'circular') return count > 60 ? 0.68 : 0.8
-  if (mode === 'ontology_lanes') return count > 60 ? 0.64 : 0.78
-  if (mode === 'concentric') return count > 60 ? 0.62 : 0.76
-  // Bounded zoom so force constellation fits comfortably inside viewport without clipping edges
-  if (count > 85) return 0.56
-  if (count > 45) return 0.66
-  if (count > 22) return 0.78
-  return 0.92
-}
+/**
+ * Compute spacious full-width landscape coordinates matched to the real container aspect ratio
+ * so the graph fills both left & right width evenly with zero node/label collisions.
+ */
+function computeLayoutCoords(nodes: KgNode[], edges: KgEdge[], mode: LayoutMode): Map<string, { x: number; y: number }> {
+  const out = new Map<string, { x: number; y: number }>()
+  if (!nodes.length) return out
 
-function buildOption(resetPositions = false) {
-  const nodes = visibleNodes.value
-  const edges = visibleEdges.value
-  const nCnt = nodes.length
+  const rectW = Math.max(760, chartElRef.value?.clientWidth || 1400)
+  const rectH = Math.max(460, chartElRef.value?.clientHeight || 720)
+  const W = rectW
+  const H = rectH
 
   const degMap = new Map<string, number>()
   for (const e of edges) {
@@ -340,16 +350,36 @@ function buildOption(resetPositions = false) {
   }
 
   const catOrder = new Map(categories.value.map((c, idx) => [c.name, idx]))
-  const sortedForLayout = [...nodes].sort((a, b) => {
+  const sortedNodes = [...nodes].sort((a, b) => {
     const ca = catOrder.get(a.category || '故事母题') ?? 99
     const cb = catOrder.get(b.category || '故事母题') ?? 99
     if (ca !== cb) return ca - cb
     return (degMap.get(b.id) || 0) - (degMap.get(a.id) || 0)
   })
 
-  // Compute airy, non-overlapping 2D cluster positions for concentric & ontology_lanes
-  const posMap = new Map<string, { x: number; y: number }>()
-  if (layoutMode.value === 'concentric') {
+  if (mode === 'circular') {
+    // Full-width dual-ellipse chord layout: inner ring for major hubs, outer wide ellipse for remaining nodes
+    const outerNodes = sortedNodes.length > 52 ? sortedNodes.slice(0, Math.ceil(sortedNodes.length * 0.65)) : sortedNodes
+    const innerNodes = sortedNodes.length > 52 ? sortedNodes.slice(outerNodes.length) : []
+
+    outerNodes.forEach((n, idx) => {
+      const ang = (idx / outerNodes.length) * Math.PI * 2 - Math.PI / 2
+      out.set(n.id, {
+        x: W / 2 + Math.cos(ang) * (W * 0.45),
+        y: H / 2 + Math.sin(ang) * (H * 0.42),
+      })
+    })
+    innerNodes.forEach((n, idx) => {
+      const ang = (idx / innerNodes.length) * Math.PI * 2
+      out.set(n.id, {
+        x: W / 2 + Math.cos(ang) * (W * 0.25),
+        y: H / 2 + Math.sin(ang) * (H * 0.24),
+      })
+    })
+    return out
+  }
+
+  if (mode === 'concentric') {
     const byHub = [...nodes].sort((a, b) => {
       const sa = (degMap.get(a.id) || 0) * 2 + (a.doc_count || 1) * 3 + (a.weight || 1)
       const sb = (degMap.get(b.id) || 0) * 2 + (b.doc_count || 1) * 3 + (b.weight || 1)
@@ -359,68 +389,190 @@ function buildOption(resetPositions = false) {
     byHub.forEach((n, idx) => {
       if (idx < 3) rings[0].push(n)
       else if (idx < 14) rings[1].push(n)
-      else if (idx < 40) rings[2].push(n)
+      else if (idx < 42) rings[2].push(n)
       else rings[3].push(n)
     })
-    const ringRadii = [80, 210, 360, 510]
+    const factors = [0.1, 0.23, 0.35, 0.46]
     rings.forEach((rNodes, rIdx) => {
       const m = rNodes.length
       if (!m) return
-      const radius = m === 1 && rIdx === 0 ? 0 : ringRadii[rIdx]
+      const fx = m === 1 && rIdx === 0 ? 0 : factors[rIdx] * W
+      const fy = m === 1 && rIdx === 0 ? 0 : factors[rIdx] * H
       rNodes.forEach((nd, i) => {
-        const angle = (i / m) * Math.PI * 2 + rIdx * 0.45
-        posMap.set(nd.id, {
-          x: Math.cos(angle) * radius * 1.15,
-          y: Math.sin(angle) * radius * 0.88,
+        const ang = (i / m) * Math.PI * 2 + rIdx * 0.38
+        out.set(nd.id, {
+          x: W / 2 + Math.cos(ang) * fx,
+          y: H / 2 + Math.sin(ang) * fy,
         })
       })
     })
-  } else if (layoutMode.value === 'ontology_lanes') {
-    // Arrange categories as spaced 2D sector grids (NEVER a single cramped vertical line!)
+    return out
+  }
+
+  if (mode === 'ontology_lanes') {
+    // Proportional horizontal shelves across full landscape width (no tall vertical pill stacks!)
     const groups = new Map<string, KgNode[]>()
-    for (const n of sortedForLayout) {
+    for (const n of sortedNodes) {
       const c = n.category || '故事母题'
       const arr = groups.get(c) || []
       arr.push(n)
       groups.set(c, arr)
     }
     const keys = Array.from(groups.keys())
-    const gridCols = Math.max(2, Math.min(4, Math.ceil(Math.sqrt(keys.length))))
-    const cellW = 540
-    const cellH = 420
-    const startX = -((gridCols - 1) * cellW) / 2
-    const rowsCount = Math.ceil(keys.length / gridCols)
-    const startY = -((rowsCount - 1) * cellH) / 2
+    // Allocate 2 horizontal rows of category zones across full width
+    const rowCount = keys.length > 5 ? 2 : 1
+    const perRow = Math.ceil(keys.length / rowCount)
+    const rowGap = 36
+    const usableH = H - (rowCount - 1) * rowGap
+    const rowH = usableH / rowCount
 
-    keys.forEach((ck, gIdx) => {
-      const items = groups.get(ck) || []
-      const gx = gIdx % gridCols
-      const gy = Math.floor(gIdx / gridCols)
-      const cx = startX + gx * cellW
-      const cy = startY + gy * cellH
+    for (let r = 0; r < rowCount; r++) {
+      const rowKeys = keys.slice(r * perRow, (r + 1) * perRow)
+      const totalItemsInRow = rowKeys.reduce((acc, k) => acc + Math.max(2, (groups.get(k) || []).length), 0)
+      let cursorX = 0
+      const boxY = r * (rowH + rowGap)
 
-      // Sub-grid inside category cluster with generous 115px x 88px spacing
-      const subCols = Math.max(2, Math.min(4, Math.ceil(Math.sqrt(items.length))))
-      const subRows = Math.ceil(items.length / subCols)
-      const stepX = 122
-      const stepY = 92
-      items.forEach((nd, iIdx) => {
-        const sx = iIdx % subCols
-        const sy = Math.floor(iIdx / subCols)
-        const offsetX = sy % 2 === 1 ? 26 : 0
-        posMap.set(nd.id, {
-          x: cx + (sx - (subCols - 1) / 2) * stepX + offsetX,
-          y: cy + (sy - (subRows - 1) / 2) * stepY,
+      rowKeys.forEach((ck) => {
+        const items = groups.get(ck) || []
+        const weightShare = Math.max(2, items.length) / Math.max(1, totalItemsInRow)
+        const boxW = Math.max(120, weightShare * W - 20)
+        const cols = Math.max(1, Math.min(items.length, Math.round(Math.sqrt(items.length * (boxW / Math.max(1, rowH)) * 1.15))))
+        const rows = Math.max(1, Math.ceil(items.length / cols))
+        const cellW = boxW / cols
+        const cellH = rowH / rows
+
+        items.forEach((nd, iIdx) => {
+          const cx = iIdx % cols
+          const cy = Math.floor(iIdx / cols)
+          const stagger = cy % 2 === 1 && cols > 1 ? cellW * 0.14 : 0
+          out.set(nd.id, {
+            x: cursorX + (cx + 0.5) * cellW + stagger,
+            y: boxY + (cy + 0.5) * cellH,
+          })
         })
+        cursorX += weightShare * W
       })
-    })
+    }
+    return out
   }
 
-  const labelOutsideFg = darkTheme.value ? '#f8fafc' : '#0f172a'
-  const labelOutsideBg = darkTheme.value ? 'rgba(15,23,42,0.86)' : 'rgba(255,255,255,0.92)'
+  // Default: 'force' — Anisotropic Widescreen Force-Directed Solver matching exact Neo4j dispersion & bounding box!
+  const nCnt = sortedNodes.length
+  const sim = sortedNodes.map((nd, idx) => {
+    const theta = idx * 2.39996323
+    const radRatio = Math.sqrt((idx + 0.5) / Math.max(1, nCnt))
+    const deg = degMap.get(nd.id) || 1
+    const sz = Math.round(Math.min(46, Math.max(24, 18 + Math.sqrt(Math.max(1, Number(nd.weight) || 2) + deg * 0.9) * 4.5)))
+    return {
+      id: nd.id,
+      r: sz / 2,
+      x: W / 2 + Math.cos(theta) * radRatio * (W * 0.44),
+      y: H / 2 + Math.sin(theta) * radRatio * (H * 0.42),
+      vx: 0,
+      vy: 0,
+    }
+  })
+
+  const simById = new Map(sim.map((s) => [s.id, s]))
+  const padX = 52
+  const padY = 42
+  const repulseStrength = Math.max(2400, 1400 + nCnt * 36)
+  const iterations = 210
+
+  for (let iter = 0; iter < iterations; iter++) {
+    const cooling = Math.max(0.12, 1 - iter / iterations)
+
+    // 1. Pairwise anisotropic repulsion + horizontal label-clearance separation
+    for (let i = 0; i < nCnt; i++) {
+      const a = sim[i]
+      for (let j = i + 1; j < nCnt; j++) {
+        const b = sim[j]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        // Scale dy weakly during distance check so clusters naturally elongate horizontally across the wide canvas!
+        const scaledDistSq = dx * dx * 0.65 + dy * dy * 1.45 + 64
+        const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy))
+        const ux = dx / dist
+        const uy = dy / dist
+
+        const rep = (repulseStrength / scaledDistSq) * cooling
+        a.vx -= ux * rep * 1.25
+        a.vy -= uy * rep * 0.85
+        b.vx += ux * rep * 1.25
+        b.vy += uy * rep * 0.85
+
+        // Strict non-overlapping circle + bottom-label clearance
+        const reqX = a.r + b.r + 74
+        const reqY = a.r + b.r + 56
+        if (Math.abs(dx) < reqX && Math.abs(dy) < reqY) {
+          const pushX = ((reqX - Math.abs(dx)) * 0.22) * (dx >= 0 ? -1 : 1)
+          const pushY = ((reqY - Math.abs(dy)) * 0.22) * (dy >= 0 ? -1 : 1)
+          a.x += pushX
+          a.y += pushY
+          b.x -= pushX
+          b.y -= pushY
+        }
+      }
+    }
+
+    // 2. Edge springs
+    for (const e of edges) {
+      const s = simById.get(e.source)
+      const t = simById.get(e.target)
+      if (!s || !t) continue
+      const dx = t.x - s.x
+      const dy = t.y - s.y
+      const dist = Math.max(1, Math.hypot(dx, dy))
+      const rest = Math.max(88, Math.min(165, 118 + (s.r + t.r) * 0.7))
+      const f = (dist - rest) * 0.045 * Math.max(0.3, cooling)
+      const fx = (dx / dist) * f
+      const fy = (dy / dist) * f
+      s.vx += fx
+      s.vy += fy
+      t.vx -= fx
+      t.vy -= fy
+    }
+
+    // 3. Landscape gravity (gentler on X so sides fill out cleanly, firmer on Y) + clamping inside viewport!
+    for (const nd of sim) {
+      nd.vx += (W / 2 - nd.x) * 0.008
+      nd.vy += (H / 2 - nd.y) * 0.022
+      nd.vx *= 0.76
+      nd.vy *= 0.76
+      nd.x = Math.max(padX, Math.min(W - padX, nd.x + nd.vx))
+      nd.y = Math.max(padY, Math.min(H - padY - 14, nd.y + nd.vy))
+    }
+  }
+
+  for (const s of sim) {
+    out.set(s.id, { x: Number(s.x.toFixed(1)), y: Number(s.y.toFixed(1)) })
+  }
+  return out
+}
+
+function buildOption(recomputeLayout = false) {
+  const nodes = visibleNodes.value
+  const edges = visibleEdges.value
+  const nCnt = nodes.length
+
+  const curSig = `${layoutMode.value}:${activeDocId.value}:${nodes.map((n) => n.id).join(',')}:${edges.length}`
+  if (recomputeLayout || curSig !== lastLayoutSig || !cachedCoords.size) {
+    cachedCoords = computeLayoutCoords(nodes, edges, layoutMode.value)
+    lastLayoutSig = curSig
+  }
+
+  const degMap = new Map<string, number>()
+  for (const e of edges) {
+    degMap.set(e.source, (degMap.get(e.source) || 0) + 1)
+    degMap.set(e.target, (degMap.get(e.target) || 0) + 1)
+  }
+
+  // Uniform high-contrast black text (white only if user turns on dark starfield mode)
+  const labelFg = darkTheme.value ? '#f1f5f9' : '#0f172a'
+  const labelBg = darkTheme.value ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.92)'
   const edgeLblFg = darkTheme.value ? '#f8fafc' : '#0f172a'
-  const edgeLblBg = darkTheme.value ? 'rgba(30,41,59,0.95)' : '#ffffff'
-  const edgeLblBorder = darkTheme.value ? '#64748b' : '#94a3b8'
+  const edgeLblBg = darkTheme.value ? 'rgba(15,23,42,0.94)' : '#ffffff'
+  const edgeLblBorder = darkTheme.value ? '#64748b' : '#64748b'
 
   const seriesCategories = categories.value.map((c) => ({
     name: c.name,
@@ -436,11 +588,11 @@ function buildOption(resetPositions = false) {
     }
   }
 
-  const eNodes = sortedForLayout.map((nd, idx) => {
+  const eNodes = nodes.map((nd) => {
     const deg = degMap.get(nd.id) || 1
-    const rawMetric = Math.max(1, Number(nd.weight) || 2) + deg * 0.9 + Math.max(0, (nd.doc_count || 1) - 1) * 1.6
-    // Neo4j larger readable nodes (28px - 62px)
-    const symbolSize = Math.round(Math.min(62, Math.max(28, 22 + Math.sqrt(rawMetric) * 6.2)))
+    const rawMetric = Math.max(1, Number(nd.weight) || 2) + deg * 0.85 + Math.max(0, (nd.doc_count || 1) - 1) * 1.4
+    // Clean Neo4j sphere size scaled moderately so labels sit cleanly below without circle-text overflow
+    const symbolSize = Math.round(Math.min(46, Math.max(22, 16 + Math.sqrt(rawMetric) * 4.5)))
     const baseColor = catColor(nd.category || '故事母题')
     const isSel = selectedNode.value?.id === nd.id
     const catDimmed = Boolean(activeCategory.value && (nd.category || '故事母题') !== activeCategory.value)
@@ -452,19 +604,8 @@ function buildOption(resetPositions = false) {
           (e.source === nd.id && matchedNodeIds.has(e.target)) ||
           (e.target === nd.id && matchedNodeIds.has(e.source))
       )
-    const opacity = catDimmed || searchDimmed ? 0.14 : 1
-
-    const insideCircle = symbolSize >= 36 && nd.label.length <= 6
-    const pos = posMap.get(nd.id)
-
-    const theta = idx * 2.39996323
-    const initR = Math.sqrt(idx + 0.5) * 44
-    const initCoords =
-      layoutMode.value === 'concentric' || layoutMode.value === 'ontology_lanes'
-        ? pos
-        : resetPositions
-          ? { x: Math.cos(theta) * initR, y: Math.sin(theta) * initR }
-          : undefined
+    const opacity = catDimmed || searchDimmed ? 0.15 : 1
+    const pos = cachedCoords.get(nd.id) || { x: 400, y: 300 }
 
     return {
       id: nd.id,
@@ -472,49 +613,41 @@ function buildOption(resetPositions = false) {
       value: nd.doc_count || 1,
       category: catIndexMap.get(nd.category || '故事母题') ?? 0,
       symbolSize,
-      ...(initCoords ? { x: initCoords.x, y: initCoords.y } : {}),
+      x: pos.x,
+      y: pos.y,
       draggable: true,
       itemStyle: {
         color: baseColor,
         borderColor: isSel ? (darkTheme.value ? '#fef08a' : '#0f172a') : '#ffffff',
-        borderWidth: isSel ? 4 : 2.6,
-        shadowBlur: isSel ? 18 : 8,
-        shadowColor: hexToRgba(baseColor, isSel ? 0.65 : 0.35),
+        borderWidth: isSel ? 3.8 : 2.4,
+        shadowBlur: isSel ? 16 : 6,
+        shadowColor: hexToRgba(baseColor, isSel ? 0.65 : 0.3),
         opacity,
       },
+      // UNIFORM BLACK TEXT cleanly outside bottom of sphere — NEVER inside, NEVER mixed colors
       label: {
-        show: nCnt <= 90 || symbolSize >= 30 || opacity === 1,
-        position: insideCircle ? 'inside' : 'bottom',
-        distance: insideCircle ? 0 : 5,
-        color: insideCircle ? '#ffffff' : labelOutsideFg,
-        backgroundColor: insideCircle ? 'transparent' : labelOutsideBg,
-        borderRadius: insideCircle ? 0 : 4,
-        padding: insideCircle ? 0 : [1, 5],
-        fontSize: symbolSize >= 46 ? 12.5 : 11.5,
-        fontWeight: 600,
-        formatter: () => (nd.label.length > 10 && insideCircle ? `${nd.label.slice(0, 9)}…` : nd.label.length > 14 ? `${nd.label.slice(0, 13)}…` : nd.label),
+        show: nCnt <= 130 || opacity === 1,
+        position: 'bottom',
+        distance: 4,
+        color: labelFg,
+        backgroundColor: labelBg,
+        borderRadius: 3,
+        padding: [1, 4],
+        fontSize: symbolSize >= 36 ? 12 : 11,
+        fontWeight: symbolSize >= 32 || isSel ? 600 : 500,
+        formatter: () => (nd.label.length > 14 ? `${nd.label.slice(0, 13)}…` : nd.label),
       },
       rawNode: nd,
     }
   })
 
-  const pairSeen = new Map<string, number>()
   const eLinks = edges.map((ed) => {
-    const pairKey = [ed.source, ed.target].sort().join('::')
-    const occ = pairSeen.get(pairKey) || 0
-    pairSeen.set(pairKey, occ + 1)
-
-    const baseCurve = layoutMode.value === 'circular' ? 0.3 : layoutMode.value === 'ontology_lanes' ? 0.18 : 0.14
-    const dir = ed.source < ed.target ? 1 : -1
-    const curveness = Number((dir * (baseCurve + occ * 0.12)).toFixed(2))
     const srcNode = nodeMap.value.get(ed.source)
     const tgtNode = nodeMap.value.get(ed.target)
     const isSelEdge =
       selectedEdge.value &&
       selectedEdge.value.source === ed.source &&
-      selectedEdge.value.target === ed.target &&
-      selectedEdge.value.relation === ed.relation
-
+      selectedEdge.value.target === ed.target
     const catMatch =
       !activeCategory.value ||
       (srcNode?.category || '故事母题') === activeCategory.value ||
@@ -524,8 +657,8 @@ function buildOption(resetPositions = false) {
       matchedNodeIds.has(ed.source) ||
       matchedNodeIds.has(ed.target) ||
       (ed.relation || '').toLowerCase().includes(searchQuery.value.toLowerCase())
-    const lineOpacity = isSelEdge ? 1 : catMatch && searchMatch ? (darkTheme.value ? 0.72 : 0.78) : 0.1
-    const strokeClr = isSelEdge ? '#2563eb' : darkTheme.value ? '#64748b' : '#475569'
+    const lineOpacity = isSelEdge ? 1 : catMatch && searchMatch ? (darkTheme.value ? 0.78 : 0.82) : 0.1
+    const strokeClr = isSelEdge ? '#2563eb' : darkTheme.value ? '#94a3b8' : '#475569'
 
     return {
       source: ed.source,
@@ -534,8 +667,8 @@ function buildOption(resetPositions = false) {
       rawEdge: ed,
       lineStyle: {
         color: strokeClr,
-        width: isSelEdge ? 3.2 : Math.min(3.0, 1.6 + Math.max(0, (ed.weight || 1) - 1) * 0.35),
-        curveness,
+        width: isSelEdge ? 3.2 : Math.min(2.8, 1.6 + Math.max(0, (ed.weight || 1) - 1) * 0.35),
+        curveness: layoutMode.value === 'circular' ? 0.22 : 0.08,
         opacity: lineOpacity,
       },
       label: {
@@ -548,18 +681,15 @@ function buildOption(resetPositions = false) {
         borderColor: isSelEdge ? '#2563eb' : edgeLblBorder,
         borderWidth: 1,
         borderRadius: 4,
-        padding: [2, 5],
+        padding: [2, 6],
       },
     }
   })
 
-  const isForce = layoutMode.value === 'force'
-  const isCircular = layoutMode.value === 'circular'
-
   return {
     backgroundColor: darkTheme.value ? '#0f172a' : '#f8fafc',
-    animationDurationUpdate: 550,
-    animationEasingUpdate: 'quinticInOut',
+    animationDurationUpdate: 680,
+    animationEasingUpdate: 'cubicOut',
     tooltip: {
       trigger: 'item',
       confine: true,
@@ -599,33 +729,24 @@ function buildOption(resetPositions = false) {
     series: [
       {
         type: 'graph',
-        layout: isForce ? 'force' : isCircular ? 'circular' : 'none',
+        layout: 'none',
+        left: 26,
+        right: 26,
+        top: 24,
+        bottom: 34,
         roam: true,
-        scaleLimit: { min: 0.2, max: 4.5 },
-        center: ['50%', '50%'],
-        zoom: defaultZoomFor(nCnt, layoutMode.value),
+        scaleLimit: { min: 0.25, max: 4.5 },
         data: eNodes,
         links: eLinks,
         categories: seriesCategories,
         edgeSymbol: ['none', 'arrow'],
         edgeSymbolSize: [0, 10],
-        circular: isCircular ? { rotateLabel: true } : undefined,
-        force: isForce
-          ? {
-              initLayout: 'circular',
-              repulsion: Math.max(460, Math.min(1300, 320 + nCnt * 11)),
-              gravity: nCnt > 55 ? 0.16 : 0.12,
-              edgeLength: [95, 168],
-              friction: 0.62,
-              layoutAnimation: true,
-            }
-          : undefined,
         labelLayout: {
           hideOverlap: true,
         },
         emphasis: {
           focus: 'adjacency',
-          scale: 1.16,
+          scale: 1.18,
           lineStyle: {
             width: 3.6,
             opacity: 1,
@@ -634,10 +755,12 @@ function buildOption(resetPositions = false) {
             show: true,
             fontSize: 11.5,
             fontWeight: 'bold',
-            color: '#1d4ed8',
+            color: '#0f172a',
             backgroundColor: '#ffffff',
             borderColor: '#2563eb',
             borderWidth: 1,
+            borderRadius: 4,
+            padding: [2, 6],
           },
         },
       },
@@ -645,29 +768,21 @@ function buildOption(resetPositions = false) {
   }
 }
 
-function renderChart(resetPositions = false) {
+function renderChart(recomputeLayout = false) {
   if (!chartInstance) return
-  chartInstance.setOption(buildOption(resetPositions) as any, { notMerge: true })
+  chartInstance.setOption(buildOption(recomputeLayout) as any, { notMerge: true })
 }
 
 function zoomBy(factor: number) {
   if (!chartInstance) return
   const opt = chartInstance.getOption() as any
-  const curZoom = opt?.series?.[0]?.zoom ?? 0.8
-  const nextZoom = Math.max(0.2, Math.min(4.5, Number((curZoom * factor).toFixed(2))))
+  const curZoom = opt?.series?.[0]?.zoom ?? 1
+  const nextZoom = Math.max(0.25, Math.min(4.5, Number((curZoom * factor).toFixed(2))))
   chartInstance.setOption({ series: [{ zoom: nextZoom }] })
 }
 
 function resetView() {
-  if (!chartInstance) return
-  chartInstance.setOption({
-    series: [
-      {
-        center: ['50%', '50%'],
-        zoom: defaultZoomFor(visibleNodes.value.length, layoutMode.value),
-      },
-    ],
-  })
+  renderChart(true)
 }
 
 function initChart() {
@@ -690,7 +805,11 @@ function initChart() {
 
   if (!resizeObs && typeof ResizeObserver !== 'undefined') {
     resizeObs = new ResizeObserver(() => {
-      chartInstance?.resize()
+      if (animTimer !== null) window.clearTimeout(animTimer)
+      animTimer = window.setTimeout(() => {
+        chartInstance?.resize()
+        renderChart(true)
+      }, 120)
     })
     resizeObs.observe(chartElRef.value)
   }
@@ -755,7 +874,10 @@ function exportPng() {
 async function toggleFullscreen() {
   isFullscreen.value = !isFullscreen.value
   await nextTick()
-  window.setTimeout(() => chartInstance?.resize(), 80)
+  window.setTimeout(() => {
+    chartInstance?.resize()
+    renderChart(true)
+  }, 80)
 }
 
 watch(
@@ -779,6 +901,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  if (animTimer !== null) window.clearTimeout(animTimer)
   resizeObs?.disconnect()
   resizeObs = null
   chartInstance?.dispose()
@@ -978,7 +1101,7 @@ onBeforeUnmount(() => {
 .kg-canvas-wrap {
   position: relative;
   width: 100%;
-  height: 460px;
+  height: 540px;
   background: #f8fafc;
   cursor: grab;
   overflow: hidden;
@@ -987,7 +1110,7 @@ onBeforeUnmount(() => {
   cursor: grabbing;
 }
 .kg-card.tall .kg-canvas-wrap {
-  height: 600px;
+  height: 760px;
 }
 .kg-card.fullscreen .kg-canvas-wrap {
   flex: 1;
@@ -1126,7 +1249,7 @@ onBeforeUnmount(() => {
 @media (max-width: 768px) {
   .kg-canvas-wrap,
   .kg-card.tall .kg-canvas-wrap {
-    height: 360px;
+    height: 400px;
   }
   .kg-inspector {
     right: 8px;

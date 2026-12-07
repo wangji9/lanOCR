@@ -735,7 +735,7 @@ class KnowledgeGraphService:
             if not src_id or not tgt_id or src_id == tgt_id:
                 continue
             rel = self._resolve_ontology_relation(rel_raw, ont)
-            ekey = (src_id, tgt_id, rel)
+            ekey = (min(src_id, tgt_id), max(src_id, tgt_id))
             if ekey not in doc_edge_map:
                 doc_edge_map[ekey] = {
                     "id": f"r_{len(doc_edge_map) + 1}",
@@ -843,11 +843,12 @@ class KnowledgeGraphService:
             if not src or not tgt or src == tgt:
                 continue
             rel = self._resolve_ontology_relation(str(ed.get("relation") or ""), ontology)
-            ekey = (src, tgt, rel)
+            # Collapse duplicate/reverse parallel edges into at most one canonical edge per unordered node pair
+            pair_key = (min(src, tgt), max(src, tgt))
             doc_ids = list(ed.get("document_ids") or [])
             evs = list(ed.get("evidences") or [])
-            if ekey not in edges_by_key:
-                edges_by_key[ekey] = {
+            if pair_key not in edges_by_key:
+                edges_by_key[pair_key] = {
                     "id": f"e_{len(edges_by_key) + 1}",
                     "source": src,
                     "target": tgt,
@@ -859,8 +860,10 @@ class KnowledgeGraphService:
                     "evidences": evs[:3],
                 }
             else:
-                ged = edges_by_key[ekey]
+                ged = edges_by_key[pair_key]
                 ged["weight"] = min(15, int(ged.get("weight") or 1) + 1)
+                if ged.get("relation") in ("关联", "跨文献互证", "同源关联") and rel not in ("关联", "跨文献互证", "同源关联"):
+                    ged["relation"] = rel
                 ged["document_ids"] = list(dict.fromkeys([*(ged.get("document_ids") or []), *doc_ids]))
                 ged["doc_count"] = len(ged["document_ids"]) or 1
                 seen_ev = {(e.get("document_id"), int(e.get("page_index") or 0)) for e in ged["evidences"]}
@@ -1166,6 +1169,7 @@ class KnowledgeGraphService:
             "summary": summary,
             "ontology_version": ont.get("version", 1),
             "connected": True,
+            "single_edge_pairs": True,
             "total_docs": len(completed_docs),
             "synced_docs": synced_cnt,
             "pending_docs": pending_cnt,
@@ -1178,7 +1182,7 @@ class KnowledgeGraphService:
     def get_library_kg(self, owner_id: str) -> dict[str, Any]:
         cached = db.get_library_knowledge_graph(owner_id)
         if cached and cached.get("nodes") is not None:
-            if not cached.get("connected"):
+            if not cached.get("connected") or not cached.get("single_edge_pairs"):
                 return self.sync_library_kg(owner_id, mode="incremental", evolve_ontology=False, max_docs=0)
             docs = db.list_documents(owner_id=owner_id)
             completed_docs = [d for d in docs if d.get("status") == "completed"]
