@@ -578,6 +578,14 @@ export const ocrApi = {
     })
   },
 
+  getDocumentGeoMap(docId: string, force = false): Promise<{ document_id: string; geo_map: import('@/types/ocr').GeoMapData }> {
+    const method = force ? 'POST' : 'GET'
+    return request<{ document_id: string; geo_map: import('@/types/ocr').GeoMapData }>(
+      `/ai/documents/${docId}/geo-map?force=${force}`,
+      { method }
+    )
+  },
+
   getVramStatus(): Promise<import('@/types/ocr').VramOverview> {
     return request<import('@/types/ocr').VramOverview>('/system/vram')
   },

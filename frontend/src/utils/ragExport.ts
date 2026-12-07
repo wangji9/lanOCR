@@ -50,6 +50,20 @@ export function buildRagMarkdownExport(title: string, messages: GlobalRagMessage
         lines.push('')
       }
 
+      if (m.rag_trace?.geo_map?.points?.length) {
+        const gm = m.rag_trace.geo_map
+        lines.push(`### 地理定位分布：${gm.title}`, '')
+        if (gm.summary) lines.push(gm.summary, '')
+        lines.push('| 地名 | 现代标准地名 | 经纬度 (WGS-84) | 出处与说明 |', '|---|---|---|---|')
+        for (const pt of gm.points) {
+          const srcTxt = pt.filename ? `《${pt.filename}》p.${pt.page_number || 1}` : pt.source || ''
+          lines.push(
+            `| ${pt.name} | ${pt.modern_name} | ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)} | ${pt.context || ''} ${srcTxt} |`
+          )
+        }
+        lines.push('')
+      }
+
       if (m.rag_trace?.images?.length) {
         lines.push('### 关联文献图片索引', '')
         for (const im of m.rag_trace.images) {

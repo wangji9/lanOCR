@@ -10,6 +10,7 @@ import type {
   DocumentDetail,
   DocumentSearchHit,
   DocumentSummary,
+  GeoMapData,
   GlobalRagMessage,
   PreprocessMode,
   RagAttachment,
@@ -31,7 +32,7 @@ export interface ReaderSettings {
   showInlineTranslation: boolean
 }
 
-export type WorkspaceTab = 'doc' | 'translate' | 'json' | 'edit' | 'summary' | 'chat'
+export type WorkspaceTab = 'doc' | 'translate' | 'json' | 'edit' | 'summary' | 'map' | 'chat'
 
 export const useOcrStore = defineStore('ocr', () => {
   const authReady = ref(false)
@@ -108,6 +109,8 @@ export const useOcrStore = defineStore('ocr', () => {
     section: [],
   })
   const summaryLoading = ref(false)
+  const docGeoMap = ref<GeoMapData | null>(null)
+  const docGeoLoading = ref(false)
 
   const chatMessages = ref<ChatMessage[]>([])
   const chatSending = ref(false)
@@ -139,6 +142,7 @@ export const useOcrStore = defineStore('ocr', () => {
     memory_turns: 6,
     include_images: true,
     kg_mode: 'auto',
+    map_mode: 'auto',
   })
 
   const exportOpen = ref(false)
@@ -357,8 +361,12 @@ export const useOcrStore = defineStore('ocr', () => {
       docSearchQuery.value = ''
       docSearchHits.value = []
       view.value = 'workspace'
+      docGeoMap.value = null
       if (window.innerWidth < 1100) sidebarOpen.value = false
       loadDocumentExtras(docId)
+      if (resultTab.value === 'map' && detail.status === 'completed') {
+        void loadDocumentGeoMap(false)
+      }
       if (blockId) {
         window.setTimeout(() => {
           document.getElementById(`result-block-${blockId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -778,6 +786,7 @@ export const useOcrStore = defineStore('ocr', () => {
     docSearchHits.value = []
     chatMessages.value = []
     summariesByScope.value = { document: [], page: [], section: [] }
+    docGeoMap.value = null
     aiProfiles.value = []
     ragSessions.value = []
     activeRagSessionId.value = ''
@@ -797,6 +806,22 @@ export const useOcrStore = defineStore('ocr', () => {
     await Promise.all(tasks)
     connectEvents()
     if (!healthTimer) healthTimer = window.setInterval(refreshHealth, 15000)
+  }
+
+  async function loadDocumentGeoMap(force = false) {
+    const doc = activeDocument.value
+    if (!doc) return
+    docGeoLoading.value = true
+    try {
+      const res = await ocrApi.getDocumentGeoMap(doc.id, force)
+      if (activeDocument.value?.id === doc.id) {
+        docGeoMap.value = res.geo_map
+      }
+    } catch (err: any) {
+      showError(err?.message || '地名地图解析失败')
+    } finally {
+      docGeoLoading.value = false
+    }
   }
 
   async function init() {
@@ -1272,6 +1297,8 @@ export const useOcrStore = defineStore('ocr', () => {
     summaryScope,
     summariesByScope,
     summaryLoading,
+    docGeoMap,
+    docGeoLoading,
     chatMessages,
     chatSending,
     streamingMsgId,
@@ -1292,6 +1319,7 @@ export const useOcrStore = defineStore('ocr', () => {
     saveBlockEdit,
     triggerTranslate,
     generateSummaries,
+    loadDocumentGeoMap,
     sendChat,
     clearChat,
     reprocess,

@@ -237,6 +237,15 @@
               </label>
 
               <label class="rs-field">
+                <span>真实地图展示策略</span>
+                <select v-model="store.ragSettings.map_mode" class="select rs-select">
+                  <option value="auto">智能体按地名自动定位（推荐）</option>
+                  <option value="always">每次均尝试定位渲染地图</option>
+                  <option value="off">关闭地图展示</option>
+                </select>
+              </label>
+
+              <label class="rs-field">
                 <span>对话记忆轮数</span>
                 <select v-model.number="store.ragSettings.memory_turns" class="select rs-select">
                   <option :value="2">近 2 轮</option>
@@ -512,6 +521,13 @@
                     :graph="m.rag_trace.knowledge_graph"
                   />
 
+                  <!-- 3b. Interactive Real Map (Gaode / OSM Tiles) when places/routes are grounded -->
+                  <GeoMapCard
+                    v-if="!(store.ragSending && store.streamingRagId === m.id) && m.rag_trace?.geo_map?.points?.length"
+                    :map-data="m.rag_trace.geo_map"
+                    @jump="onGeoJump"
+                  />
+
                   <!-- 4. Retrieved Literature Figures & Page Images Gallery (After Answer) -->
                   <div
                     v-if="!(store.ragSending && store.streamingRagId === m.id) && m.rag_trace?.images?.length"
@@ -725,6 +741,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import ForceKnowledgeGraph from './ForceKnowledgeGraph.vue'
+import GeoMapCard from './GeoMapCard.vue'
 import { useOcrStore } from '@/stores/ocrStore'
 import { renderMarkdown } from '@/utils/markdown'
 import { exportRagConversation } from '@/utils/ragExport'
@@ -876,6 +893,7 @@ async function resetRagSettings() {
     memory_turns: 6,
     include_images: true,
     kg_mode: 'auto',
+    map_mode: 'auto',
   })
   settingsSavedTip.value = '已恢复默认参数'
   window.setTimeout(() => {
@@ -910,6 +928,10 @@ function doExport(fmt: 'md' | 'html' | 'json') {
   exportMenuOpen.value = false
   const cur = store.ragSessions.find((s) => s.id === store.activeRagSessionId)
   exportRagConversation(fmt, cur?.title || '文澜智析智能体问答记录', store.ragMessages)
+}
+
+function onGeoJump(payload: { document_id: string; page_index: number; block_id: string }) {
+  void jumpToSource(payload.document_id, payload.page_index, payload.block_id)
 }
 
 async function copyAnswer(id: string, txt: string) {

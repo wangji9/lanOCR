@@ -239,6 +239,25 @@ class Database:
                     model_label TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS geo_cache (
+                    query_key TEXT PRIMARY KEY,
+                    name TEXT NOT NULL DEFAULT '',
+                    modern_name TEXT NOT NULL DEFAULT '',
+                    lat REAL NOT NULL,
+                    lng REAL NOT NULL,
+                    country TEXT NOT NULL DEFAULT '',
+                    admin_level TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS document_geo_maps (
+                    document_id TEXT PRIMARY KEY,
+                    map_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+                );
                 """
             )
             # Safe migrations for existing databases
@@ -1280,6 +1299,7 @@ class Database:
             "memory_turns": 6,
             "include_images": True,
             "kg_mode": "auto",
+            "map_mode": "auto",
         }
         raw = self.get_setting(f"rag_settings_json:{user_id}", "") if user_id else ""
         if not raw:
@@ -1601,6 +1621,71 @@ class Database:
             d["doc_summary"] = sum_map.get(d["id"], "")
             docs_out.append(d)
         return docs_out, [dict(r) for r in blk_rows]
+
+    # --- Geocoding Cache & Per-Document Geo Map Storage ---
+    def get_geo_cache(self, query_key: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT modern_name, lat, lng, country, admin_level, source FROM geo_cache WHERE query_key = ?",
+                (query_key.strip().lower(),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def set_geo_cache(self, query_key: str, raw_name: str, data: dict[str, Any]) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO geo_cache (query_key, name, modern_name, lat, lng, country, admin_level, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(query_key) DO UPDATE SET
+                    modern_name = excluded.modern_name,
+                    lat = excluded.lat,
+                    lng = excluded.lng,
+                    country = excluded.country,
+                    admin_level = excluded.admin_level,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    query_key.strip().lower(),
+                    raw_name[:120],
+                    str(data.get("modern_name") or "")[:120],
+                    float(data["lat"]),
+                    float(data["lng"]),
+                    str(data.get("country") or "")[:60],
+                    str(data.get("admin_level") or "")[:40],
+                    str(data.get("source") or "OSM地理编码")[:40],
+                    utc_now(),
+                ),
+            )
+
+    def get_document_geo_map(self, document_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT map_json FROM document_geo_maps WHERE document_id = ?",
+                (document_id,),
+            ).fetchone()
+        if not row or not row["map_json"]:
+            return None
+        try:
+            data = json.loads(row["map_json"])
+            return data if isinstance(data, dict) else None
+        except json.JSONDecodeError:
+            return None
+
+    def save_document_geo_map(self, document_id: str, geo_map: dict[str, Any]) -> dict[str, Any]:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO document_geo_maps (document_id, map_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(document_id) DO UPDATE SET
+                    map_json = excluded.map_json,
+                    updated_at = excluded.updated_at
+                """,
+                (document_id, json.dumps(geo_map, ensure_ascii=False), utc_now()),
+            )
+        return geo_map
 
 
 db = Database()

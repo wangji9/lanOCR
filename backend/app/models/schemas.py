@@ -259,6 +259,7 @@ class RagSettingsPayload(BaseModel):
     memory_turns: int = Field(default=6, ge=0, le=20)
     include_images: bool = True
     kg_mode: Literal["auto", "always", "off"] = "auto"
+    map_mode: Literal["auto", "always", "off"] = "auto"
 
 
 class RagSessionCreate(BaseModel):

@@ -252,3 +252,29 @@ def stream_rag_chat(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.get("/documents/{doc_id}/geo-map")
+def get_document_geo_map(
+    doc_id: str,
+    force: bool = Query(False),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    try:
+        geo_map = ai_service.get_or_extract_document_geo_map(doc_id, force=force, owner_id=user["id"])
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"document_id": doc_id, "geo_map": geo_map}
+
+
+@router.post("/documents/{doc_id}/geo-map")
+def refresh_document_geo_map(
+    doc_id: str,
+    force: bool = Query(True),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    try:
+        geo_map = ai_service.get_or_extract_document_geo_map(doc_id, force=force, owner_id=user["id"])
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"document_id": doc_id, "geo_map": geo_map}

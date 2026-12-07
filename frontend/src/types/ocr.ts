@@ -233,6 +233,7 @@ export interface RagSettings {
   memory_turns: number
   include_images: boolean
   kg_mode: 'auto' | 'always' | 'off'
+  map_mode: 'auto' | 'always' | 'off'
 }
 
 export interface AgentStep {
@@ -280,6 +281,38 @@ export interface KnowledgeGraphData {
   edges: KgEdge[]
 }
 
+export interface GeoMapPoint {
+  id: string
+  name: string
+  modern_name: string
+  lat: number
+  lng: number
+  country?: string
+  admin_level?: string
+  category?: string
+  source?: string
+  context?: string
+  document_id?: string
+  filename?: string
+  page_index?: number
+  page_number?: number
+  block_id?: string
+  excerpt?: string
+}
+
+export interface GeoMapRoute {
+  from_id: string
+  to_id: string
+  label: string
+}
+
+export interface GeoMapData {
+  title: string
+  summary?: string
+  points: GeoMapPoint[]
+  routes: GeoMapRoute[]
+}
+
 export interface RagAttachment {
   id: string
   filename: string
@@ -319,9 +352,12 @@ export interface RagTrace {
   agent_steps?: AgentStep[]
   images?: RagRetrievedImage[]
   knowledge_graph?: KnowledgeGraphData
+  geo_map?: GeoMapData
   memory_used_turns?: number
   needs_kg?: boolean
   kg_reason?: string
+  needs_map?: boolean
+  map_reason?: string
   settings?: Partial<RagSettings>
 }
 

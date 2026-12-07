@@ -17,6 +17,7 @@ import httpx
 
 from app.core.config import settings
 from app.core.database import db
+from app.services.geo_service import geo_service
 from app.services.model_scheduler import model_scheduler
 
 logger = logging.getLogger("lanocr.ai")
@@ -992,6 +993,7 @@ class PaddleAIService:
         emit_citations_after: bool = False,
         synth_step_base: dict[str, Any] | None = None,
         kg_extractor: Callable[[str], dict[str, Any] | None] | None = None,
+        geo_extractor: Callable[[str], dict[str, Any] | None] | None = None,
     ) -> Iterator[str]:
         """Shared OpenAI-compatible SSE token streamer used by both per-doc chat and global RAG."""
         if not emit_citations_after:
@@ -1144,6 +1146,45 @@ class PaddleAIService:
             if rag_trace is not None:
                 rag_trace["agent_steps"] = list(rag_trace.get("agent_steps") or []) + [kg_done]
             yield f"data: {json.dumps({'type': 'agent_step', 'step': kg_done}, ensure_ascii=False)}\n\n"
+
+        if geo_extractor is not None:
+            map_t0 = time.perf_counter()
+            map_running = {
+                "step": "map",
+                "title": "地名识别与真实地理定位",
+                "status": "running",
+                "thought": "检测到检索内容或问题涉及地理位置/地名，正在抽取并校对经纬度坐标以渲染交互式真实地图...",
+            }
+            yield f"data: {json.dumps({'type': 'agent_step', 'step': map_running}, ensure_ascii=False)}\n\n"
+            geo_data = geo_extractor(full_answer)
+            map_ms = round((time.perf_counter() - map_t0) * 1000)
+            if geo_data and geo_data.get("points"):
+                if rag_trace is not None:
+                    rag_trace["geo_map"] = geo_data
+                p_cnt = len(geo_data.get("points") or [])
+                r_cnt = len(geo_data.get("routes") or [])
+                badges_m = [f"{p_cnt} 处坐标定位"]
+                if r_cnt:
+                    badges_m.append(f"{r_cnt} 条路径")
+                map_done = {
+                    "step": "map",
+                    "title": "地名识别与真实地理定位",
+                    "status": "done",
+                    "duration_ms": map_ms,
+                    "thought": f"已完成地理信息核验：定位 {p_cnt} 处真实地理坐标，可在高德/OSM 地图上交互查看并跳转原文。",
+                    "badges": badges_m,
+                }
+            else:
+                map_done = {
+                    "step": "map",
+                    "title": "地名识别与真实地理定位",
+                    "status": "done",
+                    "duration_ms": map_ms,
+                    "thought": "经核验当前文献依据中未包含可精确定位的实体地名，已跳过地图渲染。",
+                }
+            if rag_trace is not None:
+                rag_trace["agent_steps"] = list(rag_trace.get("agent_steps") or []) + [map_done]
+            yield f"data: {json.dumps({'type': 'agent_step', 'step': map_done}, ensure_ascii=False)}\n\n"
 
         if emit_citations_after:
             if rag_trace is not None:
@@ -1304,8 +1345,9 @@ class PaddleAIService:
         cross_lingual_expand: bool = True,
         memory_summary: str = "",
         kg_mode: str = "auto",
+        map_mode: str = "auto",
     ) -> dict[str, Any]:
-        """Decompose user query into sub-queries, memory-aware reasoning, cross-lingual terms, and KG decision."""
+        """Decompose user query into sub-queries, memory-aware reasoning, cross-lingual terms, KG & map decisions."""
         lang_desc = "、".join(f"{k}({v}篇)" for k, v in list(lang_counts.items())[:8]) or "多语种文献"
         lang_rule = (
             '2. "cross_lingual_terms" 列出 zh/en/ru/de/fr 五个语种各自 5~8 个简洁单词级核心词汇（优先单词而非长短语，如风/雨/雷/电/cloud/rain/thunder/ветер/regen，不含停用词）；\n'
@@ -1322,6 +1364,8 @@ class PaddleAIService:
             '  "thinking": "2~3句智能体思考分析：阐明为何这样拆解、如何结合前置对话记忆（如有）、需跨哪些语种检索",\n'
             '  "needs_kg": true,\n'
             '  "kg_reason": "一句话判断该问题是否适合用知识图谱展示实体/概念/文献关联网络及原因",\n'
+            '  "needs_map": false,\n'
+            '  "map_reason": "一句话判断该问题是否涉及地名、城市、国家、地域分布或路线轨迹及是否适合地图可视化",\n'
             '  "sub_queries": [\n'
             '    {"title": "子任务1标题", "focus": "检索聚焦点", "keywords": ["关键词1", "关键词2"]},\n'
             '    {"title": "子任务2标题", "focus": "检索聚焦点", "keywords": ["关键词3", "关键词4"]}\n'
@@ -1332,12 +1376,15 @@ class PaddleAIService:
             "1. sub_queries 拆解为 2~4 个互不重叠的分析维度或子问题；\n"
             f"{lang_rule}"
             "3. 若问题涉及多人物/多概念/多文献关联对比、演化脉络或系统分类，则 needs_kg=true；若是简单释义、单条事实或直译核对，则 needs_kg=false；\n"
-            "4. thinking 必须体现严谨的研究思路与多文档覆盖意识。\n\n"
+            "4. 若问题涉及地点、地名、产地、历史郡县/城市、国家地域对比、迁徙/传播路径，则 needs_map=true；\n"
+            "5. thinking 必须体现严谨的研究思路与多文档覆盖意识。\n\n"
             f"用户问题：{question}"
         )
         base_strong, _, _ = self._tokenize_multilingual(question)
         kg_keywords = ("图谱", "关系", "网络", "脉络", "对比", "演变", "体系", "结构", "关联", "总结", "全面")
+        map_keywords = ("地图", "地名", "地点", "位置", "地理", "分布", "路线", "轨迹", "起源", "哪里", "何处", "城市", "国家", "省份", "地域")
         heuristic_kg = any(kw in question for kw in kg_keywords)
+        heuristic_map = any(kw in question for kw in map_keywords) or bool(geo_service.scan_text_mentions(question, max_hits=2))
         fallback = {
             "intent": "跨语种多文档综合研究与溯源",
             "thinking": (
@@ -1346,6 +1393,8 @@ class PaddleAIService:
             ),
             "needs_kg": heuristic_kg if kg_mode == "auto" else (kg_mode == "always"),
             "kg_reason": "问题涉及多文献/多实体交叉关联，适合以力导向知识图谱辅助可视化。" if heuristic_kg else "问题聚焦具体事实查询。",
+            "needs_map": heuristic_map if map_mode == "auto" else (map_mode == "always"),
+            "map_reason": "涉及地名或地理空间分布，适合渲染交互式地图标注位置与出处。" if heuristic_map else "问题未显式指定地理坐标查询。",
             "sub_queries": [
                 {"title": "核心概念与直接记述定位", "focus": question[:40], "keywords": base_strong[:6] or [question[:12]]},
                 {"title": "跨语种异名同义与对比综合", "focus": "不同语种文献中的关联描写与异同", "keywords": base_strong[:4]},
@@ -1419,11 +1468,20 @@ class PaddleAIService:
                         final_kg = False
                     else:
                         final_kg = ai_kg or heuristic_kg
+                    ai_map = bool(data.get("needs_map", heuristic_map))
+                    if map_mode == "always":
+                        final_map = True
+                    elif map_mode == "off":
+                        final_map = False
+                    else:
+                        final_map = ai_map or heuristic_map
                     return {
                         "intent": str(data.get("intent") or fallback["intent"]).strip()[:80],
                         "thinking": str(data.get("thinking") or fallback["thinking"]).strip()[:380],
                         "needs_kg": final_kg,
                         "kg_reason": str(data.get("kg_reason") or fallback["kg_reason"]).strip()[:140],
+                        "needs_map": final_map,
+                        "map_reason": str(data.get("map_reason") or fallback["map_reason"]).strip()[:140],
                         "sub_queries": subs_out or fallback["sub_queries"],
                         "cross_lingual_terms": cross_out,
                     }
@@ -1650,6 +1708,384 @@ class PaddleAIService:
             logger.debug("KG extraction skipped: %s", exc)
             return None
 
+    def _build_geo_map_from_candidates(
+        self,
+        title: str,
+        summary: str,
+        raw_places: list[dict[str, Any]],
+        raw_routes: list[dict[str, Any]],
+        citations_by_rank: dict[int, dict[str, Any]],
+        fallback_items: list[dict[str, Any]],
+        doc_map: dict[str, dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Resolve extracted place entries through GeoService and attach exact document citations."""
+        points_out: list[dict[str, Any]] = []
+        seen_coord_keys: set[str] = set()
+        name_to_pid: dict[str, str] = {}
+
+        def _attach_citation(item: dict[str, Any], name_hint: str) -> dict[str, Any]:
+            rank_val = item.get("citation_rank")
+            cite: dict[str, Any] | None = None
+            if isinstance(rank_val, int) and rank_val in citations_by_rank:
+                cite = citations_by_rank[rank_val]
+            elif fallback_items:
+                low_name = name_hint.lower()
+                for fb in fallback_items:
+                    txt_fb = f"{fb.get('zh_excerpt', '')} {fb.get('orig_excerpt', '')} {fb.get('excerpt', '')}".lower()
+                    if low_name and low_name in txt_fb:
+                        cite = fb
+                        break
+                if cite is None:
+                    cite = fallback_items[0]
+            if not cite:
+                return {}
+            did = str(cite.get("document_id") or "")
+            pidx = int(cite.get("page_index") or 0)
+            return {
+                "document_id": did,
+                "filename": str(cite.get("filename") or (doc_map.get(did) or {}).get("filename") or ""),
+                "page_index": pidx,
+                "page_number": int(cite.get("page_number") or (pidx + 1)),
+                "block_id": str(cite.get("block_id") or ""),
+                "excerpt": str(cite.get("zh_excerpt") or cite.get("excerpt") or "")[:160],
+            }
+
+        for idx, pl in enumerate(raw_places[:24]):
+            if not isinstance(pl, dict):
+                continue
+            pname = str(pl.get("name") or "").strip()[:32]
+            mquery = str(pl.get("modern_query") or pname).strip()[:64]
+            if not pname and not mquery:
+                continue
+            geo = geo_service.geocode(
+                pname or mquery,
+                modern_query=mquery,
+                fallback_lat=pl.get("lat"),
+                fallback_lng=pl.get("lng"),
+            )
+            if not geo:
+                continue
+            coord_key = f"{round(float(geo['lat']), 3)}:{round(float(geo['lng']), 3)}:{geo.get('modern_name', '')}"
+            pid = str(pl.get("id") or f"p{len(points_out) + 1}").strip()
+            if coord_key in seen_coord_keys:
+                existing_pid = name_to_pid.get(geo.get("modern_name", ""), "")
+                if existing_pid and pname:
+                    name_to_pid[pname] = existing_pid
+                continue
+            seen_coord_keys.add(coord_key)
+            name_to_pid[pname or mquery] = pid
+            name_to_pid[str(geo.get("modern_name") or pname)] = pid
+            cite_meta = _attach_citation(pl, pname or mquery)
+            points_out.append(
+                {
+                    "id": pid,
+                    "name": pname or str(geo.get("modern_name") or mquery),
+                    "modern_name": str(geo.get("modern_name") or pname),
+                    "lat": float(geo["lat"]),
+                    "lng": float(geo["lng"]),
+                    "country": str(geo.get("country") or ""),
+                    "admin_level": str(geo.get("admin_level") or "地点"),
+                    "category": str(pl.get("category") or geo.get("admin_level") or "地名").strip()[:16],
+                    "source": str(geo.get("source") or "权威地理库"),
+                    "context": str(pl.get("context") or "").strip()[:180],
+                    **cite_meta,
+                }
+            )
+
+        if not points_out:
+            return None
+
+        valid_pids = {p["id"] for p in points_out}
+        routes_out: list[dict[str, Any]] = []
+        seen_routes: set[tuple[str, str, str]] = set()
+        for rt in raw_routes[:20]:
+            if not isinstance(rt, dict):
+                continue
+            src = str(rt.get("from_id") or rt.get("source") or "").strip()
+            tgt = str(rt.get("to_id") or rt.get("target") or "").strip()
+            src = src if src in valid_pids else name_to_pid.get(src, "")
+            tgt = tgt if tgt in valid_pids else name_to_pid.get(tgt, "")
+            lbl = str(rt.get("label") or rt.get("relation") or "关联").strip()[:20]
+            if src and tgt and src != tgt and (src, tgt, lbl) not in seen_routes:
+                seen_routes.add((src, tgt, lbl))
+                routes_out.append({"from_id": src, "to_id": tgt, "label": lbl})
+
+        return {
+            "title": (title or "知识库地名分布交互地图").strip()[:60],
+            "summary": (summary or f"共定位 {len(points_out)} 处文献提及地理位置，点击地图标点可查看原句出处与精准跳转。").strip()[:360],
+            "points": points_out,
+            "routes": routes_out,
+        }
+
+    def _extract_rag_geo_map(
+        self,
+        question: str,
+        answer_text: str,
+        citations: list[dict[str, Any]],
+        doc_map: dict[str, dict[str, Any]],
+        map_reason: str = "",
+    ) -> dict[str, Any] | None:
+        """Extract grounded geographic locations from answer + citations and geocode them reliably."""
+        citations_by_rank = {int(c.get("rank") or (idx + 1)): c for idx, c in enumerate(citations)}
+        cite_brief = "\n".join(
+            f"[#{c.get('rank', idx + 1)}] 《{c.get('filename', '')}》(第{c.get('page_number', 1)}页): "
+            f"{str(c.get('zh_excerpt') or c.get('excerpt') or '')[:140]}"
+            for idx, c in enumerate(citations[:14])
+        )
+        # Deterministic gazetteer scan hints across answer + citations
+        det_hits = geo_service.scan_text_mentions(
+            f"{answer_text[:2800]}\n" + "\n".join(str(c.get("zh_excerpt") or c.get("excerpt") or "") for c in citations[:14]),
+            max_hits=14,
+        )
+        det_names = "、".join(h["matched_name"] for h in det_hits) or "暂无预设词典命中"
+
+        prompt = (
+            "请从以下研究问答结论与检索依据中提取**真实存在的地理位置/地名**，严格只输出一个 JSON 对象（不要 markdown 代码块）：\n"
+            "{\n"
+            '  "title": "地图主题标题（例如：文献提及地域与传播路线分布图）",\n'
+            '  "summary": "1~2句简明地理分布总结",\n'
+            '  "places": [\n'
+            '    {"id": "p1", "name": "原文地名(如蒲州/莱比锡)", "modern_query": "现代标准地理检索词(如山西永济市 / Leipzig, Germany)", '
+            '"category": "城市|古地名|省区|国家|山川名胜|机构", "context": "该地名在文献中的情节或论断(<=45字)", '
+            '"citation_rank": 1, "lat": 34.8655, "lng": 110.4472}\n'
+            "  ],\n"
+            '  "routes": [\n'
+            '    {"from_id": "p1", "to_id": "p2", "label": "简短关联/路线说明"}\n'
+            "  ]\n"
+            "}\n"
+            "要求：\n"
+            "1. 只提取文本或依据中真实出现的国家、省州、城市、古地名、山川名胜或知名机构地点，最多 16 个；\n"
+            "2. 对古代地名（如蒲州、长安、金陵、益都、登州），请在 modern_query 填写对应的现代标准行政区名称；\n"
+            "3. citation_rank 填写最相关依据的编号整数；lat/lng 尽量给出大致经纬度（后台会用地理库再次校准）；\n"
+            "4. 若确实没有任何可定位地名，places 返回空数组 []。\n\n"
+            f"用户问题：{question}\n"
+            f"预扫描参考地名：{det_names}\n"
+            f"分析说明：{map_reason}\n\n"
+            f"依据片段：\n{cite_brief}\n\n"
+            f"回答正文摘要：\n{answer_text[:3000]}"
+        )
+        raw_places: list[dict[str, Any]] = []
+        raw_routes: list[dict[str, Any]] = []
+        title = "文献地名真实分布地图"
+        summary = ""
+        try:
+            raw = self._chat_completion(
+                [
+                    {"role": "system", "content": "只输出严格合法的单 JSON 对象，用作文献地名抽取与地理定位。"},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.1,
+                max_tokens=1600,
+                task_type="general",
+                json_mode=True,
+            )
+            m = re.search(r"\{[\s\S]*\}", raw)
+            if m:
+                raw_json = m.group(0)
+                try:
+                    data = json.loads(raw_json)
+                except json.JSONDecodeError:
+                    repaired = re.sub(r'",\s*、\s*"', '", "', raw_json)
+                    repaired = re.sub(r',\s*([\]}])', r'\1', repaired)
+                    data = json.loads(repaired)
+                if isinstance(data, dict):
+                    title = str(data.get("title") or title)
+                    summary = str(data.get("summary") or "")
+                    if isinstance(data.get("places"), list):
+                        raw_places = [x for x in data["places"] if isinstance(x, dict)]
+                    if isinstance(data.get("routes"), list):
+                        raw_routes = [x for x in data["routes"] if isinstance(x, dict)]
+        except Exception as exc:
+            logger.debug("LLM geo extraction fallback to gazetteer hits: %s", exc)
+
+        # Ensure deterministic gazetteer hits discovered in cited snippets aren't dropped
+        existing_names = {str(p.get("name") or "").strip().lower() for p in raw_places}
+        for dh in det_hits:
+            mname = dh["matched_name"]
+            if mname.lower() not in existing_names and dh["modern_name"].lower() not in existing_names:
+                raw_places.append(
+                    {
+                        "id": f"g{len(raw_places) + 1}",
+                        "name": mname,
+                        "modern_query": dh["modern_name"],
+                        "category": dh.get("admin_level") or "地名",
+                        "context": f"文献依据中提及“{mname}”",
+                        "lat": dh["lat"],
+                        "lng": dh["lng"],
+                    }
+                )
+
+        return self._build_geo_map_from_candidates(
+            title=title,
+            summary=summary,
+            raw_places=raw_places,
+            raw_routes=raw_routes,
+            citations_by_rank=citations_by_rank,
+            fallback_items=citations,
+            doc_map=doc_map,
+        )
+
+    def get_or_extract_document_geo_map(
+        self,
+        doc_id: str,
+        force: bool = False,
+        owner_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Return cached or freshly extracted interactive geo-map data for a single document."""
+        doc = db.get_document(doc_id, owner_id=owner_id)
+        if not doc:
+            raise ValueError("文档不存在")
+
+        if not force:
+            cached = db.get_document_geo_map(doc_id)
+            if cached and cached.get("points") is not None:
+                return cached
+
+        pages = db.get_document_pages_with_blocks(doc_id)
+        doc_map = {doc_id: doc}
+        block_citations: list[dict[str, Any]] = []
+        page_digests: list[str] = []
+        det_place_candidates: dict[str, dict[str, Any]] = {}
+
+        for p in pages:
+            pidx = int(p.get("page_index") or 0)
+            p_lines: list[str] = []
+            for b in p.get("blocks", []):
+                zh = (b.get("translated_content") or "").strip()
+                orig = (b.get("edited_content") or b.get("content") or "").strip()
+                txt = zh or orig
+                if not txt:
+                    continue
+                p_lines.append(txt[:280])
+                hits = geo_service.scan_text_mentions(f"{zh}\n{orig}", max_hits=6)
+                for h in hits:
+                    mod_key = h["modern_name"]
+                    if mod_key not in det_place_candidates:
+                        det_place_candidates[mod_key] = {
+                            "id": f"d{len(det_place_candidates) + 1}",
+                            "name": h["matched_name"],
+                            "modern_query": h["modern_name"],
+                            "category": h.get("admin_level") or "地名",
+                            "context": txt[:90],
+                            "lat": h["lat"],
+                            "lng": h["lng"],
+                            "citation_rank": len(block_citations) + 1,
+                        }
+                        block_citations.append(
+                            {
+                                "rank": len(block_citations) + 1,
+                                "document_id": doc_id,
+                                "filename": doc["filename"],
+                                "page_index": pidx,
+                                "page_number": pidx + 1,
+                                "block_id": b["id"],
+                                "zh_excerpt": txt[:180],
+                                "excerpt": txt[:160],
+                            }
+                        )
+            if p_lines:
+                page_digests.append(f"[第 {pidx + 1} 页] " + " ".join(p_lines)[:360])
+
+        # Also run LLM extraction across page digests to capture nuanced/obscure local or foreign places
+        llm_places: list[dict[str, Any]] = []
+        llm_routes: list[dict[str, Any]] = []
+        title = f"《{doc['filename']}》地理分布图"
+        summary = ""
+        if page_digests:
+            digest_text = "\n".join(page_digests[:24])[:6500]
+            prompt = (
+                "请从以下文档各页内容摘要中识别所有出现过的真实地名、城市、国家、古代郡县或研究机构位置，"
+                "严格只输出一个 JSON 对象：\n"
+                "{\n"
+                '  "title": "本文档地理空间分布图",\n'
+                '  "summary": "1~2句概述文档涉及的主要地理区域或空间线索",\n'
+                '  "places": [\n'
+                '    {"id": "p1", "name": "地名", "modern_query": "现代标准地理名称", "category": "城市|古地名|国家|山川名胜|机构", '
+                '"page_number": 1, "context": "原文提及语境(<=45字)", "lat": 39.9, "lng": 116.4}\n'
+                "  ],\n"
+                '  "routes": [{"from_id": "p1", "to_id": "p2", "label": "线索说明"}]\n'
+                "}\n"
+                "若文档中无任何明确地理地名，places 返回 []。\n\n"
+                f"文档名称：《{doc['filename']}》\n"
+                f"内容摘要：\n{digest_text}"
+            )
+            try:
+                raw = self._chat_completion(
+                    [
+                        {"role": "system", "content": "只输出合法的单 JSON 对象，用作单文档地名地理定位抽取。"},
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.1,
+                    max_tokens=1500,
+                    task_type="general",
+                    json_mode=True,
+                )
+                m = re.search(r"\{[\s\S]*\}", raw)
+                if m:
+                    data = json.loads(re.sub(r',\s*([\]}])', r'\1', m.group(0)))
+                    if isinstance(data, dict):
+                        summary = str(data.get("summary") or "")
+                        if isinstance(data.get("places"), list):
+                            for pl in data["places"]:
+                                if not isinstance(pl, dict):
+                                    continue
+                                pnum = max(1, int(pl.get("page_number") or 1))
+                                pidx = min(max(0, len(pages) - 1), pnum - 1) if pages else 0
+                                target_blk = ""
+                                target_exc = str(pl.get("context") or "")
+                                if pages and pidx < len(pages):
+                                    for b in pages[pidx].get("blocks", []):
+                                        btxt = (b.get("translated_content") or b.get("edited_content") or b.get("content") or "").strip()
+                                        if str(pl.get("name") or "").lower() in btxt.lower() or not target_blk:
+                                            target_blk = b["id"]
+                                            if str(pl.get("name") or "").lower() in btxt.lower():
+                                                target_exc = btxt[:160]
+                                                break
+                                c_rank = len(block_citations) + 1
+                                block_citations.append(
+                                    {
+                                        "rank": c_rank,
+                                        "document_id": doc_id,
+                                        "filename": doc["filename"],
+                                        "page_index": pidx,
+                                        "page_number": pidx + 1,
+                                        "block_id": target_blk,
+                                        "zh_excerpt": target_exc[:180],
+                                        "excerpt": target_exc[:160],
+                                    }
+                                )
+                                llm_places.append({**pl, "citation_rank": c_rank})
+                        if isinstance(data.get("routes"), list):
+                            llm_routes = [r for r in data["routes"] if isinstance(r, dict)]
+            except Exception as exc:
+                logger.debug("Single-doc LLM geo extraction fallback (%s): %s", doc_id, exc)
+
+        combined_places = list(det_place_candidates.values())
+        seen_low = {str(p.get("name") or "").lower() for p in combined_places}
+        for lp in llm_places:
+            ln = str(lp.get("name") or "").strip().lower()
+            if ln and ln not in seen_low:
+                seen_low.add(ln)
+                combined_places.append(lp)
+
+        citations_by_rank = {c["rank"]: c for c in block_citations}
+        built = self._build_geo_map_from_candidates(
+            title=title,
+            summary=summary,
+            raw_places=combined_places,
+            raw_routes=llm_routes,
+            citations_by_rank=citations_by_rank,
+            fallback_items=block_citations,
+            doc_map=doc_map,
+        )
+        final_map = built or {
+            "title": title,
+            "summary": "暂未在本文档中识别到可定位的明确地名或地理区域。",
+            "points": [],
+            "routes": [],
+        }
+        return db.save_document_geo_map(doc_id, final_map)
+
     @staticmethod
     def _score_rag_entries(
         entries: list[dict[str, Any]],
@@ -1727,6 +2163,7 @@ class PaddleAIService:
         memory_turns = max(0, min(20, int(cfg.get("memory_turns", 6))))
         include_images = bool(cfg.get("include_images", True))
         kg_mode = str(cfg.get("kg_mode", "auto"))
+        map_mode = str(cfg.get("map_mode", "auto"))
 
         target_ids = document_ids if (scope_mode in ("selected", "current") and document_ids) else None
         docs, blocks = db.query_rag_corpus(target_ids, owner_id=owner_id or None)
@@ -1828,11 +2265,14 @@ class PaddleAIService:
             cross_lingual_expand=cross_lingual_expand,
             memory_summary=memory_summary,
             kg_mode=kg_mode,
+            map_mode=map_mode,
         )
         cross_map: dict[str, list[str]] = plan.get("cross_lingual_terms") or {}
         sub_queries: list[dict[str, Any]] = plan.get("sub_queries") or []
         should_render_kg = bool(plan.get("needs_kg", False)) and kg_mode != "off"
         kg_reason = str(plan.get("kg_reason") or "")
+        planned_map = bool(plan.get("needs_map", False))
+        map_reason = str(plan.get("map_reason") or "")
 
         weighted_terms: dict[str, tuple[float, bool]] = {}
         for t in base_strong:
@@ -2154,6 +2594,16 @@ class PaddleAIService:
         agent_steps.append(step4_running)
         yield f"data: {json.dumps({'type': 'agent_step', 'step': step4_running}, ensure_ascii=False)}\n\n"
 
+        # Detect geographical mentions across retrieved snippets to decide real-map rendering
+        evidence_text_blob = "\n".join(str(c.get("zh_excerpt") or c.get("excerpt") or "") for c in citations[:16])
+        geo_mentions_in_hits = geo_service.scan_text_mentions(evidence_text_blob, max_hits=6)
+        if map_mode == "off":
+            should_render_map = False
+        elif map_mode == "always":
+            should_render_map = True
+        else:
+            should_render_map = planned_map or len(geo_mentions_in_hits) >= 2
+
         rag_trace = {
             "corpus_docs": len(docs),
             "corpus_blocks": len(blocks),
@@ -2171,6 +2621,8 @@ class PaddleAIService:
             "memory_used_turns": len(recent_history) // 2,
             "needs_kg": should_render_kg,
             "kg_reason": kg_reason,
+            "needs_map": should_render_map,
+            "map_reason": map_reason,
             "settings": {
                 "top_k": top_k,
                 "max_per_doc": max_per_doc,
@@ -2184,6 +2636,7 @@ class PaddleAIService:
                 "enable_memory": enable_memory,
                 "include_images": include_images,
                 "kg_mode": kg_mode,
+                "map_mode": map_mode,
             },
         }
 
@@ -2228,6 +2681,11 @@ class PaddleAIService:
             if should_render_kg
             else None
         )
+        geo_cb = (
+            (lambda full_ans: self._extract_rag_geo_map(q, full_ans, citations, doc_map, map_reason=map_reason))
+            if should_render_map
+            else None
+        )
         yield from self._stream_sse_chat(
             messages,
             citations,
@@ -2250,6 +2708,7 @@ class PaddleAIService:
             emit_citations_after=True,
             synth_step_base=step4_running,
             kg_extractor=kg_cb,
+            geo_extractor=geo_cb,
         )
 
 

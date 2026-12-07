@@ -23,6 +23,10 @@
           <Icon name="sparkles" :size="17" />
           AI总结
         </button>
+        <button :class="{ on: store.resultTab === 'map' }" @click="openMapTab">
+          <Icon name="mapPin" :size="17" />
+          地图
+        </button>
         <button :class="{ on: store.resultTab === 'chat' }" @click="store.resultTab = 'chat'">
           <Icon name="chat" :size="17" />
           智能对话
@@ -170,6 +174,43 @@
             <p class="sum-text">{{ item.content }}</p>
           </article>
         </div>
+      </div>
+
+      <!-- Document Interactive Geo Map Tab -->
+      <div v-else-if="store.resultTab === 'map'" class="map-panel">
+        <div class="ai-bar">
+          <div class="map-head-title">
+            <strong>文档地名空间定位</strong>
+            <span class="map-head-sub">自动提取文献中的古今地名并在真实地图标注坐标与原句出处</span>
+          </div>
+          <button
+            class="btn btn-primary"
+            :disabled="store.docGeoLoading || doc.status !== 'completed'"
+            @click="store.loadDocumentGeoMap(true)"
+          >
+            {{ store.docGeoLoading ? '定位识别中...' : '重新识别地名' }}
+          </button>
+        </div>
+
+        <div v-if="store.docGeoLoading && !store.docGeoMap?.points?.length" class="empty">
+          正在扫描全文地名并校对地理坐标...
+        </div>
+        <div v-else-if="!store.docGeoMap || !store.docGeoMap.points?.length" class="empty map-empty-box">
+          <span>{{ store.docGeoMap?.summary || '点击下方按钮扫描当前文档中的地名并渲染交互式地图' }}</span>
+          <button
+            class="btn btn-primary"
+            :disabled="store.docGeoLoading || doc.status !== 'completed'"
+            @click="store.loadDocumentGeoMap(true)"
+          >
+            立即识别文档地名与地图
+          </button>
+        </div>
+        <GeoMapCard
+          v-else
+          :map-data="store.docGeoMap"
+          :tall="true"
+          @jump="onDocGeoJump"
+        />
       </div>
 
       <!-- Grounded Q&A Chat Tab -->
@@ -358,6 +399,7 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import katex from 'katex'
 import Icon from './Icon.vue'
+import GeoMapCard from './GeoMapCard.vue'
 import { useOcrStore } from '@/stores/ocrStore'
 import { BLOCK_LABEL_ZH, type BlockItem, type SummaryItem, type SummaryScope } from '@/types/ocr'
 
@@ -506,6 +548,18 @@ function openSummaryTab() {
   if (doc.value && !store.summariesByScope[store.summaryScope]?.length && doc.value.status === 'completed') {
     store.generateSummaries(store.summaryScope, false)
   }
+}
+
+function openMapTab() {
+  store.resultTab = 'map'
+  if (doc.value && !store.docGeoMap && doc.value.status === 'completed') {
+    void store.loadDocumentGeoMap(false)
+  }
+}
+
+function onDocGeoJump(payload: { document_id: string; page_index: number; block_id: string }) {
+  store.resultTab = 'doc'
+  store.jumpToSearchHit({ page_index: payload.page_index, block_id: payload.block_id })
 }
 
 function selectSummaryScope(scope: SummaryScope) {
@@ -951,6 +1005,25 @@ async function copyAll() {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+.map-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.map-head-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.map-head-sub {
+  font-size: 12px;
+  color: var(--c-muted);
+}
+.map-empty-box {
+  flex-direction: column;
+  gap: 12px;
+  text-align: center;
 }
 .ai-bar {
   display: flex;
