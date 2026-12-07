@@ -417,46 +417,72 @@ function buildCurvedArc(a: [number, number], b: [number, number], curveSign = 1)
 }
 
 function buildTileLayers(kind: BasemapKind): L.Layer[] {
-  const onErr = () => {
-    tileErrCount += 1
-    if (tileErrCount >= 6 && kind !== 'osm') {
-      tileWarning.value = '高德底图加载受限，已自动切换国际标准底图'
-      setBasemap('osm')
-    } else if (tileErrCount >= 8) {
-      tileWarning.value = '当前网络底图瓦片加载缓慢，坐标点位与传播路径仍可正常交互'
-    }
+  const attachGuards = (layer: L.TileLayer) => {
+    layer.on('tileloadstart', (ev: any) => {
+      if (ev?.tile) {
+        ev.tile.referrerPolicy = 'no-referrer'
+      }
+    })
+    layer.on('tileerror', () => {
+      tileErrCount += 1
+      if (tileErrCount >= 6 && kind !== 'osm') {
+        tileWarning.value = '高德底图加载受限，已自动切换国际标准底图'
+        setBasemap('osm')
+      } else if (tileErrCount >= 8) {
+        tileWarning.value = '当前网络底图瓦片加载缓慢，坐标点位与传播路径仍可正常交互'
+      }
+    })
+    return layer
   }
 
   if (kind === 'amap_vec') {
-    const vec = L.tileLayer(
-      'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
-      { subdomains: ['1', '2', '3', '4'], maxZoom: 18, minZoom: 2, attribution: '高德地图' }
-    )
-    vec.on('tileerror', onErr)
-    return [vec]
+    // AutoNavi vector tiles only serve non-empty tiles at z >= 3; minNativeZoom=3 ensures z=2 scales z=3 cleanly
+    return [
+      attachGuards(
+        L.tileLayer(
+          'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}',
+          {
+            subdomains: ['1', '2', '3', '4'],
+            minNativeZoom: 3,
+            minZoom: 2,
+            maxZoom: 18,
+            attribution: '高德地图',
+          }
+        )
+      ),
+    ]
   }
 
   if (kind === 'amap_sat') {
-    const sat = L.tileLayer(
-      'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
-      { subdomains: ['1', '2', '3', '4'], maxZoom: 18, minZoom: 2, attribution: '高德卫星' }
+    const sat = attachGuards(
+      L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}', {
+        subdomains: ['1', '2', '3', '4'],
+        minNativeZoom: 1,
+        minZoom: 2,
+        maxZoom: 18,
+        attribution: '高德卫星',
+      })
     )
-    const road = L.tileLayer(
-      'https://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}',
-      { subdomains: ['1', '2', '3', '4'], maxZoom: 18, minZoom: 2, opacity: 0.9 }
-    )
-    sat.on('tileerror', onErr)
+    const road = L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}', {
+      subdomains: ['1', '2', '3', '4'],
+      minNativeZoom: 3,
+      minZoom: 2,
+      maxZoom: 18,
+      opacity: 0.9,
+    })
     return [sat, road]
   }
 
-  const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    subdomains: ['a', 'b', 'c'],
-    maxZoom: 18,
-    minZoom: 2,
-    attribution: '© OpenStreetMap',
-  })
-  osm.on('tileerror', onErr)
-  return [osm]
+  // Esri ArcGIS World Street Map works reliably in both mainland China and overseas networks (WGS-84)
+  return [
+    attachGuards(
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+        minZoom: 2,
+        maxZoom: 18,
+        attribution: 'Esri World Street Map',
+      })
+    ),
+  ]
 }
 
 function applyTiles() {
@@ -707,12 +733,17 @@ function initMap() {
   if (!mapElRef.value || mapInstance) return
   mapInstance = L.map(mapElRef.value, {
     center: [35.0, 105.0],
-    zoom: 3,
+    zoom: 4,
+    minZoom: 2,
+    maxZoom: 18,
     zoomControl: true,
     attributionControl: true,
   })
   applyTiles()
   renderOverlays(true)
+
+  window.setTimeout(() => mapInstance?.invalidateSize(), 120)
+  window.setTimeout(() => mapInstance?.invalidateSize(), 360)
 
   if (typeof ResizeObserver !== 'undefined') {
     resizeObs = new ResizeObserver(() => {
@@ -1451,6 +1482,11 @@ onBeforeUnmount(() => {
 }
 
 /* Global un-scoped Leaflet styling */
+:deep(.leaflet-tile) {
+  max-width: none !important;
+  max-height: none !important;
+}
+
 :deep(.geo-pin-wrapper),
 :deep(.geo-arc-badge-wrap) {
   background: transparent;
