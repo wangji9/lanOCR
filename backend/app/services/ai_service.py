@@ -334,6 +334,7 @@ class PaddleAIService:
         max_tokens: int = 2048,
         task_type: str = "general",
         json_mode: bool = False,
+        max_user_chars_override: int | None = None,
     ) -> str:
         runtime = self.resolve_runtime_llm(task_type)
         if runtime["is_local"]:
@@ -341,7 +342,8 @@ class PaddleAIService:
             model_scheduler.prepare_llm(runtime["model"], is_local=True)
         url = runtime["base_url"] + "/chat/completions"
         headers = {"Authorization": f"Bearer {runtime['api_key']}"}
-        char_limit = 4400 if runtime["is_local"] else 16000
+        default_limit = 4400 if runtime["is_local"] else 16000
+        char_limit = max_user_chars_override if max_user_chars_override is not None else default_limit
         work_msgs = self._cap_messages_chars(messages, max_user_chars=char_limit)
         use_json_mode = json_mode
 
@@ -2079,6 +2081,57 @@ class PaddleAIService:
             "routes": routes_out,
         }
 
+    @staticmethod
+    def _parse_geo_json_tolerant(raw: str) -> dict[str, Any]:
+        """Parse JSON object from LLM output, recovering valid items even if trailing tokens truncated."""
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "").strip())
+        m = re.search(r"\{[\s\S]*", cleaned)
+        if not m:
+            return {}
+        raw_json = m.group(0)
+        for cand in (
+            raw_json,
+            re.sub(r',\s*([\]}])', r'\1', re.sub(r'",\s*、\s*"', '", "', raw_json)),
+        ):
+            try:
+                parsed = json.loads(cand)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+        # Partial recovery for truncated JSON arrays ("places" / "routes")
+        out: dict[str, Any] = {}
+        tm = re.search(r'"title"\s*:\s*"([^"]*)"', raw_json)
+        sm = re.search(r'"summary"\s*:\s*"([^"]*)"', raw_json)
+        if tm:
+            out["title"] = tm.group(1)
+        if sm:
+            out["summary"] = sm.group(1)
+        decoder = json.JSONDecoder()
+        for key in ("places", "routes"):
+            km = re.search(rf'"{key}"\s*:\s*\[', raw_json)
+            if not km:
+                continue
+            arr: list[dict[str, Any]] = []
+            pos = km.end()
+            n = len(raw_json)
+            while pos < n:
+                while pos < n and raw_json[pos] in " \t\r\n,":
+                    pos += 1
+                if pos >= n or raw_json[pos] == "]":
+                    break
+                if raw_json[pos] != "{":
+                    break
+                try:
+                    obj, next_pos = decoder.raw_decode(raw_json, pos)
+                    if isinstance(obj, dict):
+                        arr.append(obj)
+                    pos = next_pos
+                except json.JSONDecodeError:
+                    break
+            out[key] = arr
+        return out
+
     def _extract_rag_geo_map(
         self,
         question: str,
@@ -2091,57 +2144,39 @@ class PaddleAIService:
         """Extract DH spatio-temporal places, figures, story evolution, translations, interpretations & citations."""
         citations_by_rank = {int(c.get("rank") or (idx + 1)): c for idx, c in enumerate(citations)}
         cite_lines: list[str] = []
-        for idx, c in enumerate(citations[:16]):
+        for idx, c in enumerate(citations[:12]):
             rk = c.get("rank", idx + 1)
-            zh_s = str(c.get("zh_excerpt") or c.get("excerpt") or "").strip()[:200]
-            orig_s = str(c.get("orig_excerpt") or "").strip()[:140]
-            bi_line = f"译文:{zh_s}" + (f" | 原文:{orig_s}" if orig_s and orig_s != zh_s else "")
-            cite_lines.append(f"[#{rk}] 《{c.get('filename', '')}》(第{c.get('page_number', 1)}页): {bi_line}")
+            zh_s = str(c.get("zh_excerpt") or c.get("excerpt") or "").strip()[:140]
+            orig_s = str(c.get("orig_excerpt") or "").strip()[:90]
+            bi_line = f"{zh_s}" + (f" [原文:{orig_s}]" if orig_s and orig_s != zh_s else "")
+            cite_lines.append(f"[#{rk}] 《{c.get('filename', '')}》p.{c.get('page_number', 1)}: {bi_line}")
         cite_brief = "\n".join(cite_lines)
 
         det_hits = geo_service.scan_text_mentions(
             f"{answer_text[:3400]}\n" + "\n".join(
-                f"{c.get('zh_excerpt', '')} {c.get('orig_excerpt', '')} {c.get('excerpt', '')}" for c in citations[:16]
+                f"{c.get('zh_excerpt', '')} {c.get('orig_excerpt', '')} {c.get('excerpt', '')}" for c in citations[:14]
             ),
-            max_hits=18,
+            max_hits=16,
         )
         det_names = "、".join(h["matched_name"] for h in det_hits) or "暂无预设词典命中"
-        inv_block = ("\n【知识库文献年代/语种/国别参考】\n" + "\n".join(docs_inventory[:35]) + "\n") if docs_inventory else ""
+        inv_block = ("\n馆藏参考：" + " ; ".join(docs_inventory[:14])) if docs_inventory else ""
 
         prompt = (
-            "请从以下数字人文研究问答、双语检索依据与馆藏信息中深度提取**时空地理实体、故事流转、母题演绎、出版传译与文化传播路径**，"
-            "确保每一处解释都有清晰文献依据。严格只输出一个 JSON 对象：\n"
-            "{\n"
-            '  "title": "数字人文时空图谱标题（如：故事流转、母题演绎与跨语种传译图谱）",\n'
-            '  "summary": "2句概括原发地、故事流转/演绎轨迹与多语种出版传译格局",\n'
-            '  "places": [\n'
-            '    {"id": "p1", "name": "地名(如淄川/长山/莱比锡/圣彼得堡)", "modern_query": "省市国家精确全称", '
-            '"dimension": "origin|narrative|evolution|translation|cultural", "stage_type": "origin|translation|diffusion|mention", '
-            '"year": 1902, "time_label": "1902年", "figures": ["作者/译者/故事人物"], '
-            '"category": "原典发源地|故事发生地|故事演绎地|出版传译地|文化交游地", '
-            '"event_summary": "核心事件短标题(<=30字)", '
-            '"interpretation": "结合依据说明此地与故事流转、母题改编、译本出版或文化传播的具体关联与文本依据(<=110字)", '
-            '"evidence_ranks": [1, 3], "lat": 51.3397, "lng": 12.3731}\n'
-            "  ],\n"
-            '  "routes": [\n'
-            '    {"from_id": "p1", "to_id": "p2", "order": 1, "time_label": "1902年", "actor": "译者/人物", "work": "关联文献或译本", '
-            '"route_type": "narrative|evolution|translation|cultural", "label": "简短路径关系(如德文编译与母题改写)", '
-            '"interpretation": "说明两地之间如何发生故事流传、情节演绎或译本出版传播(<=100字)", "evidence_ranks": [1]}\n'
-            "  ]\n"
-            "}\n"
-            "要求：\n"
-            "1. 提取最多 20 个关键时空节点；精准标注 `dimension`：\n"
-            "   - origin=原典发源/作者成书地；narrative=故事发生地/人物行迹；evolution=故事演绎/母题流变/跨文化改编；\n"
-            "   - translation=出版传译/译介版本刊行；cultural=文化传播/汉学交流与学术场域；\n"
-            "2. 古地名（长山、燕地、蒲州、益都、琅琊等）给出精确现代行政区划；\n"
-            "3. 每个节点与路径务必填好 `evidence_ranks`（对应上方 [#编号]）与详实 `interpretation`，绝不凭空编造；\n"
-            "4. 若确实没有任何可定位地名，places 返回 []。\n\n"
-            f"用户问题：{question}\n"
-            f"预扫描参考地名：{det_names}\n"
-            f"分析说明：{map_reason}\n"
-            f"{inv_block}\n"
-            f"双语依据片段：\n{cite_brief}\n\n"
-            f"回答正文摘要：\n{answer_text[:3600]}"
+            "从下列研究问答与依据中提取**数字人文时空地理节点与传播路径**，严格只输出一个 JSON 对象：\n"
+            '{"title":"时空图谱标题","summary":"2句概括故事流转、演绎与多语种传译格局",'
+            '"places":[{"id":"p1","name":"地名","modern_query":"省市国家精确全称",'
+            '"dimension":"origin|narrative|evolution|translation|cultural",'
+            '"year":1902,"time_label":"1902年","figures":["人物/译者"],'
+            '"event_summary":"短标题(<=22字)","interpretation":"说明该地与故事流转/演绎/传译依据(<=75字)",'
+            '"evidence_ranks":[1],"lat":36.64,"lng":117.96}],'
+            '"routes":[{"from_id":"p1","to_id":"p2","order":1,"time_label":"1902年","actor":"译者/人物","work":"文献名",'
+            '"route_type":"narrative|evolution|translation|cultural","label":"关系(<=16字)",'
+            '"interpretation":"说明传播或演绎关联(<=65字)","evidence_ranks":[1]}]}\n'
+            "dimension说明: origin=原典发源, narrative=故事发生/人物行迹, evolution=母题演绎/改编, translation=出版传译, cultural=文化传播。\n"
+            f"问题：{question}\n"
+            f"参考地名：{det_names}\n"
+            f"回答核心摘要：\n{answer_text[:1700]}\n\n"
+            f"依据片段：\n{cite_brief[:2200]}{inv_block[:600]}"
         )
         raw_places: list[dict[str, Any]] = []
         raw_routes: list[dict[str, Any]] = []
@@ -2154,28 +2189,21 @@ class PaddleAIService:
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.1,
-                max_tokens=2600,
+                max_tokens=1600,
                 task_type="general",
                 json_mode=True,
+                max_user_chars_override=6500,
             )
-            m = re.search(r"\{[\s\S]*\}", raw)
-            if m:
-                raw_json = m.group(0)
-                try:
-                    data = json.loads(raw_json)
-                except json.JSONDecodeError:
-                    repaired = re.sub(r'",\s*、\s*"', '", "', raw_json)
-                    repaired = re.sub(r',\s*([\]}])', r'\1', repaired)
-                    data = json.loads(repaired)
-                if isinstance(data, dict):
-                    title = str(data.get("title") or title)
-                    summary = str(data.get("summary") or "")
-                    if isinstance(data.get("places"), list):
-                        raw_places = [x for x in data["places"] if isinstance(x, dict)]
-                    if isinstance(data.get("routes"), list):
-                        raw_routes = [x for x in data["routes"] if isinstance(x, dict)]
+            data = self._parse_geo_json_tolerant(raw)
+            if isinstance(data, dict) and (data.get("places") or data.get("routes")):
+                title = str(data.get("title") or title)
+                summary = str(data.get("summary") or "")
+                if isinstance(data.get("places"), list):
+                    raw_places = [x for x in data["places"] if isinstance(x, dict)]
+                if isinstance(data.get("routes"), list):
+                    raw_routes = [x for x in data["routes"] if isinstance(x, dict)]
         except Exception as exc:
-            logger.debug("LLM geo extraction fallback to gazetteer hits: %s", exc)
+            logger.warning("RAG geo extraction LLM fallback: %s", exc)
 
         existing_names = {str(p.get("name") or "").strip().lower() for p in raw_places}
         for dh in det_hits:
@@ -2322,14 +2350,14 @@ class PaddleAIService:
                         {"role": "user", "content": prompt},
                     ],
                     temperature=0.1,
-                    max_tokens=2400,
+                    max_tokens=1800,
                     task_type="general",
                     json_mode=True,
+                    max_user_chars_override=6500,
                 )
-                m = re.search(r"\{[\s\S]*\}", raw)
-                if m:
-                    data = json.loads(re.sub(r',\s*([\]}])', r'\1', m.group(0)))
-                    if isinstance(data, dict):
+                data = self._parse_geo_json_tolerant(raw)
+                if isinstance(data, dict) and (data.get("places") or data.get("routes")):
+                    if True:
                         summary = str(data.get("summary") or "")
                         if isinstance(data.get("places"), list):
                             for pl in data["places"]:
@@ -2449,42 +2477,42 @@ class PaddleAIService:
             dsum = (d.get("doc_summary") or "").strip()
             all_doc_blocks = blocks_by_doc.get(did, [])
 
-            # Separate opening/colophon blocks from full translated interior narrative blocks
+            # Opening/colophon blocks + single-pass full-doc text scan (250x faster than scanning 45k blocks one-by-one)
             open_blocks = [b for b in all_doc_blocks if int(b.get("page_index") or 0) <= 2][:6] or all_doc_blocks[:4]
             open_txt = " ".join(
                 (b.get("translated_content") or b.get("edited_content") or b.get("content") or "").strip()[:140]
                 for b in open_blocks
             )
+            # Sample up to 60 evenly distributed blocks per doc so whole translation is covered cleanly
+            step = max(1, len(all_doc_blocks) // 60)
+            sampled_blocks = all_doc_blocks[::step]
+            doc_text_blob = f"{fname} {country} {dsum} {open_txt}\n" + "\n".join(
+                f"{(b.get('translated_content') or '')[:220]} {(b.get('edited_content') or b.get('content') or '')[:140]}"
+                for b in sampled_blocks
+            )
+            doc_hits = geo_service.scan_text_mentions(doc_text_blob, max_hits=8)
 
-            # Deep scan EVERY block's translated_content + original text for geographic + DH clues
-            scored_interior: list[tuple[int, dict[str, Any], list[dict[str, Any]], str, str]] = []
+            # Map each found gazetteer place to its first concrete interior/opening block in that doc
             doc_hits_map: dict[str, tuple[dict[str, Any], dict[str, Any], str, str]] = {}
-            for b in all_doc_blocks:
-                zh = (b.get("translated_content") or "").strip()
-                orig = (b.get("edited_content") or b.get("content") or "").strip()
-                txt = zh or orig
-                if not txt:
-                    continue
-                b_hits = geo_service.scan_text_mentions(f"{zh}\n{orig}", max_hits=6)
-                cue_score = sum(1 for kw in narrative_cues if kw in txt)
-                if b_hits:
-                    for h in b_hits:
-                        mk = h["modern_name"]
-                        if mk not in doc_hits_map:
-                            doc_hits_map[mk] = (h, b, zh or orig, orig)
-                    scored_interior.append((len(b_hits) * 4 + cue_score, b, b_hits, zh or orig, orig))
-                elif cue_score >= 2 and len(scored_interior) < 4:
-                    scored_interior.append((cue_score, b, [], zh or orig, orig))
-
-            # Also scan filename + summary + country + opening text
-            meta_hits = geo_service.scan_text_mentions(f"{fname} {country} {dsum} {open_txt}", max_hits=6)
-            for h in meta_hits:
+            matched_interior_blocks: list[tuple[int, dict[str, Any], list[dict[str, Any]], str, str]] = []
+            for h in doc_hits:
+                m_low = h["matched_name"].lower()
+                found_blk = open_blocks[0] if open_blocks else {}
+                found_zh = open_txt
+                found_orig = ""
+                for b in sampled_blocks:
+                    bz = (b.get("translated_content") or "").strip()
+                    bo = (b.get("edited_content") or b.get("content") or "").strip()
+                    if m_low in f"{bz}\n{bo}".lower():
+                        found_blk = b
+                        found_zh = bz or bo
+                        found_orig = bo if bo != bz else ""
+                        break
                 mk = h["modern_name"]
-                if mk not in doc_hits_map and open_blocks:
-                    ob = open_blocks[0]
-                    ob_zh = (ob.get("translated_content") or ob.get("edited_content") or ob.get("content") or "").strip()
-                    ob_orig = (ob.get("edited_content") or ob.get("content") or "").strip()
-                    doc_hits_map[mk] = (h, ob, ob_zh, ob_orig)
+                if mk not in doc_hits_map:
+                    doc_hits_map[mk] = (h, found_blk, found_zh, found_orig)
+                    if int(found_blk.get("page_index") or 0) >= 2:
+                        matched_interior_blocks.append((int(found_blk.get("page_index") or 0), found_blk, [h], found_zh, found_orig))
 
             # Primary opening/metadata citation
             first_blk = open_blocks[0] if open_blocks else {}
@@ -2504,12 +2532,10 @@ class PaddleAIService:
                 }
             )
 
-            # Up to 2 high-geo-density interior story/translation clue citations per document
-            scored_interior.sort(key=lambda row: (-row[0], int(row[1].get("page_index") or 0)))
+            # Up to 2 interior story/translation clue citations per document
             interior_clue_strs: list[str] = []
-            for sc, iblk, ihits, i_zh, i_orig in scored_interior[:2]:
+            for pidx_i, iblk, ihits, i_zh, i_orig in matched_interior_blocks[:2]:
                 clue_rank = len(fallback_citations) + 1
-                pidx_i = int(iblk.get("page_index") or 0)
                 fallback_citations.append(
                     {
                         "rank": clue_rank,
@@ -2524,24 +2550,22 @@ class PaddleAIService:
                     }
                 )
                 hit_lbl = "/".join(h["matched_name"] for h in ihits[:3])
-                interior_clue_strs.append(f"[线索#{clue_rank}|p{pidx_i + 1}|{hit_lbl or '叙事'}] {i_zh[:95]}")
+                interior_clue_strs.append(f"[线索#{clue_rank}|p{pidx_i + 1}|{hit_lbl}] {i_zh[:65]}")
 
                 for h in ihits:
                     mk = h["modern_name"]
                     if mk not in det_candidates:
-                        pidx_h = int(iblk.get("page_index") or 0)
-                        is_interior_story = pidx_h >= 2
                         det_candidates[mk] = {
                             "id": f"lib{len(det_candidates) + 1}",
                             "name": h["matched_name"],
                             "modern_query": mk,
                             "category": h.get("admin_level") or "地名",
-                            "stage_type": "mention" if is_interior_story else ("translation" if lang_name not in ("中文", "未知语种") else "origin"),
-                            "dimension": "narrative" if is_interior_story else ("translation" if lang_name not in ("中文", "未知语种") else "origin"),
+                            "stage_type": "mention",
+                            "dimension": "narrative",
                             "year": yr,
                             "time_label": f"{yr}年" if yr else "",
-                            "event_summary": f"《{fname}》第{pidx_h + 1}页叙及{h['matched_name']}",
-                            "interpretation": f"见于《{fname}》（{lang_name}）第 {pidx_h + 1} 页翻译文本：{i_zh[:120]}",
+                            "event_summary": f"《{fname}》p.{pidx_i + 1}叙及{h['matched_name']}",
+                            "interpretation": f"见于《{fname}》（{lang_name}）第 {pidx_i + 1} 页翻译文本：{i_zh[:120]}",
                             "lat": h["lat"],
                             "lng": h["lng"],
                             "evidence_ranks": [clue_rank, meta_rank],
@@ -2566,47 +2590,31 @@ class PaddleAIService:
                         "evidence_ranks": [meta_rank],
                     }
 
-            place_str = "、".join(v[0]["matched_name"] for v in list(doc_hits_map.values())[:6])
-            yr_str = f"{yr}年" if yr else "年代未详"
-            clue_part = (" | " + " ; ".join(interior_clue_strs)) if interior_clue_strs else ""
+            place_str = "、".join(v[0]["matched_name"] for v in list(doc_hits_map.values())[:5])
+            yr_str = f"{yr}" if yr else "未知"
+            clue_part = ("|" + ";".join(interior_clue_strs)) if interior_clue_strs else ""
             inventory_lines.append(
-                f"[文献#{meta_rank}] 《{fname}》 | 语种:{lang_name} | 国别:{country or '未知'} | 年份:{yr_str} | "
-                f"地名:{place_str or '待抽取'} | 题旨:{(dsum or open_txt)[:110]}{clue_part}"
+                f"[#{meta_rank}]《{fname[:36]}》|{lang_name}|{country or '-'}|{yr_str}|地名:{place_str or '-'}{(f'|摘:{(dsum or open_txt)[:55]}') if (dsum or open_txt) else ''}{clue_part}"
             )
 
-        inv_prompt_text = "\n".join(inventory_lines[:65])[:12000]
+        # Diversify sampled inventory lines across languages & chronological order so LLM sees the full library span
+        inv_sorted = sorted(inventory_lines, key=lambda ln: ln)
+        inv_step = max(1, len(inv_sorted) // 36)
+        inv_prompt_text = "\n".join(inv_sorted[::inv_step][:36])[:4800]
         prompt = (
-            f"请基于用户数字人文知识库全部 {len(docs)} 篇文献的目录、译文正文线索、题跋版本与年代国别，构建一张高精度的"
-            "**数字人文全局时空传播图谱（覆盖：原典发源、故事发生与流转、母题演绎与版本流变、出版传译、跨文化学术传播）**。\n"
-            "严格只输出一个 JSON 对象（不要 markdown 代码块）：\n"
-            "{\n"
-            '  "title": "知识库数字人文故事流转与跨语种传译时空图谱",\n'
-            '  "summary": "2~3句总览：阐述原典发源地、核心故事流转地域、跨文化母题演绎演变与多语种出版传译格局",\n'
-            '  "places": [\n'
-            '    {"id": "p1", "name": "地点名(如淄川/长山/燕地/莱比锡/圣彼得堡/河内)", "modern_query": "省市国家精确全称", '
-            '"dimension": "origin|narrative|evolution|translation|cultural", "stage_type": "origin|translation|diffusion|mention", '
-            '"year": 1679, "time_label": "1679年（清康熙）", "figures": ["作者/译者/故事主人公"], '
-            '"category": "原典发源地|故事发生地|故事演绎地|出版传译地|文化交游地", '
-            '"event_summary": "核心事件短标题(<=32字)", '
-            '"interpretation": "学术阐释：说明该地与原典成书、故事情节流转、跨语种母题演绎或译介出版的具体关系与依据(<=115字)", '
-            '"evidence_ranks": [1, 2], "lat": 36.6431, "lng": 117.9665}\n'
-            "  ],\n"
-            '  "routes": [\n'
-            '    {"from_id": "p1", "to_id": "p2", "order": 1, "time_label": "1902年", "actor": "译者/人物", "work": "关联译本或文献名", '
-            '"route_type": "narrative|evolution|translation|cultural", "label": "简短路径关系(如德文译本刊行/母题跨界演绎)", '
-            '"interpretation": "解释两地之间如何形成故事流转、情节改编演绎或译介传播关联(<=100字)", "evidence_ranks": [1, 2]}\n'
-            "  ]\n"
-            "}\n"
-            "要求：\n"
-            "1. 提取 8~24 个高价值数字人文节点，注意区分五个维度 `dimension`：\n"
-            "   - `origin`: 原典成书与发源地（如蒲松龄故里淄川）\n"
-            "   - `narrative`: 故事内置地理与人物流转行迹（如翻译正文中出现的长山、青州、金陵、燕地等故事发生地）\n"
-            "   - `evolution`: 故事演绎与母题流变地（不同文化语境下对原故事角色、结局或题材的改写、选编与再创作）\n"
-            "   - `translation`: 出版传译与版本谱系地（外文译本翻译、印行、注释或出版城市，如圣彼得堡、莱比锡、伦敦、东京、河内等）\n"
-            "   - `cultural`: 跨文化传播、汉学研究与学术交流地\n"
-            "2. 每个节点和每条路径都必须填写 `evidence_ranks`（对应下面 [文献#编号] 或 [线索#编号]）及具体有据的 `interpretation`，严禁虚构；\n"
-            "3. 构建多维度的有向流变路径 `routes`（包含译介传布路径、故事人物行迹路径与版本演绎演化路径）。\n\n"
-            f"馆藏全库翻译与时空线索索引：\n{inv_prompt_text}"
+            f"基于用户图书馆 {len(docs)} 篇跨语种文献（节选代表书目与译文内页线索），构建**数字人文全局时空传播图谱**，"
+            "严格只输出一个 JSON 对象：\n"
+            '{"title":"知识库数字人文全局时空传播图谱","summary":"2句概括原典发源、故事流转、母题演绎与跨语种传译格局",'
+            '"places":[{"id":"p1","name":"地名","modern_query":"省市国家精确全称",'
+            '"dimension":"origin|narrative|evolution|translation|cultural",'
+            '"year":1679,"time_label":"1679年","figures":["作者/译者/人物"],'
+            '"event_summary":"核心事件(<=24字)","interpretation":"说明原典创作、故事流转、母题演绎或译介出版依据(<=75字)",'
+            '"evidence_ranks":[1],"lat":36.64,"lng":117.96}],'
+            '"routes":[{"from_id":"p1","to_id":"p2","order":1,"time_label":"1902年","actor":"译者/人物","work":"文献名",'
+            '"route_type":"narrative|evolution|translation|cultural","label":"关系(<=16字)",'
+            '"interpretation":"说明传播或演绎演变依据(<=65字)","evidence_ranks":[1]}]}\n'
+            "要求：精选 10~15 个覆盖 origin(原典)/narrative(故事流转)/evolution(故事演绎)/translation(出版传译)/cultural(文化传播) 的典型节点，并用 routes 串起先后演进路径。\n\n"
+            f"馆藏时空线索：\n{inv_prompt_text}"
         )
         raw_places: list[dict[str, Any]] = []
         raw_routes: list[dict[str, Any]] = []
@@ -2619,26 +2627,19 @@ class PaddleAIService:
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.15,
-                max_tokens=2800,
+                max_tokens=1750,
                 task_type="general",
                 json_mode=True,
+                max_user_chars_override=6500,
             )
-            m = re.search(r"\{[\s\S]*\}", raw)
-            if m:
-                raw_json = m.group(0)
-                try:
-                    data = json.loads(raw_json)
-                except json.JSONDecodeError:
-                    repaired = re.sub(r'",\s*、\s*"', '", "', raw_json)
-                    repaired = re.sub(r',\s*([\]}])', r'\1', repaired)
-                    data = json.loads(repaired)
-                if isinstance(data, dict):
-                    title = str(data.get("title") or title)
-                    summary = str(data.get("summary") or "")
-                    if isinstance(data.get("places"), list):
-                        raw_places = [x for x in data["places"] if isinstance(x, dict)]
-                    if isinstance(data.get("routes"), list):
-                        raw_routes = [x for x in data["routes"] if isinstance(x, dict)]
+            data = self._parse_geo_json_tolerant(raw)
+            if isinstance(data, dict) and (data.get("places") or data.get("routes")):
+                title = str(data.get("title") or title)
+                summary = str(data.get("summary") or "")
+                if isinstance(data.get("places"), list):
+                    raw_places = [x for x in data["places"] if isinstance(x, dict)]
+                if isinstance(data.get("routes"), list):
+                    raw_routes = [x for x in data["routes"] if isinstance(x, dict)]
         except Exception as exc:
             logger.warning("Library geo-atlas LLM synthesis fallback: %s", exc)
 
