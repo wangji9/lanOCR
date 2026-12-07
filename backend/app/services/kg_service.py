@@ -412,22 +412,61 @@ class KnowledgeGraphService:
         return ont
 
     @staticmethod
-    def _resolve_ontology_type(raw_type: str, ontology: dict[str, Any]) -> str:
+    def _resolve_ontology_type(
+        raw_type: str,
+        ontology: dict[str, Any],
+        entity_label: str = "",
+        entity_desc: str = "",
+    ) -> str:
         s = str(raw_type or "").strip()
         ents = ontology.get("entity_types") or DEFAULT_ENTITY_TYPES
-        if not s:
-            return ents[0]["name"] if ents else "故事母题"
-        low = s.lower()
-        for e in ents:
-            if e["name"].lower() == low:
-                return e["name"]
-            for al in e.get("aliases") or []:
-                if al.lower() == low or al.lower() in low or low in al.lower():
+        ent_names = {e["name"] for e in ents}
+
+        def _pick(preferred: str, fallback_idx: int = 4) -> str:
+            if preferred in ent_names:
+                return preferred
+            return ents[min(fallback_idx, len(ents) - 1)]["name"]
+
+        blob = f"{entity_label} {entity_desc}".lower()
+        # Sanity override against frequent small-LLM copy-paste of top class ("原典作品") onto famous persons/characters
+        if s in ("", "原典作品", "实体"):
+            if any(k in blob for k in ("蒲松龄", "阿列克谢耶夫", "卫礼贤", "作者", "译者", "汉学家", "学者")):
+                return _pick("译者与学者", 2)
+            if any(k in blob for k in ("狐妖", "狐仙", "女鬼", "主人公", "楚生", "书生", "角色")):
+                return _pick("核心人物", 1)
+
+        # Guardrail 1: Exact or alias match without loose 1-char substring collisions
+        if s:
+            low = s.lower()
+            for e in ents:
+                if e["name"].lower() == low:
                     return e["name"]
-        for e in ents:
-            if e["name"] in s or s in e["name"]:
-                return e["name"]
-        return ents[min(4, len(ents) - 1)]["name"]
+            for e in ents:
+                for al in e.get("aliases") or []:
+                    al_low = al.lower()
+                    if al_low == low or (len(al_low) >= 2 and al_low in low):
+                        return e["name"]
+            for e in ents:
+                if len(s) >= 2 and (e["name"] in s or s in e["name"]):
+                    return e["name"]
+
+        # Guardrail 2: Semantic label/desc alignment when LLM gave noisy/unknown label
+        blob = f"{entity_label} {entity_desc}".lower()
+        if any(k in blob for k in ("蒲松龄", "阿列克谢耶夫", "卫礼贤", "译者", "作者", "汉学家", "学者", "教授", "编者")):
+            return _pick("译者与学者", 2)
+        if any(k in blob for k in ("主角", "主人公", "人物", "角色", "狐仙", "狐妖", "女鬼", "道士", "书生", "皇帝")):
+            return _pick("核心人物", 1)
+        if any(k in blob for k in ("《", "》", "志异", "诗集", "文集", "古籍", "典籍")) and "译" not in blob:
+            return _pick("原典作品", 0)
+        if any(k in blob for k in ("译本", "杂志", "期刊", "出版", "丛书", "印本", "version", "edition")):
+            return _pick("出版译本与刊物", 3)
+        if any(k in blob for k in ("母题", "题材", "主题", "观念", "思想", "寓言", "民俗", "信仰")):
+            return _pick("故事母题", 4)
+        if any(k in blob for k in ("省", "市", "县", "州", "镇", "国", "巴黎", "伦敦", "纽约", "莱比锡", "彼得堡", "淄川", "长山")):
+            return _pick("地理空间", 6)
+        if re.search(r"(1[5-9]\d{2}|20[0-2]\d|世纪|清代|明代|康熙|雍正|乾隆)", blob):
+            return _pick("历史时期", 7)
+        return _pick("故事母题", 4)
 
     @staticmethod
     def _resolve_ontology_relation(raw_rel: str, ontology: dict[str, Any]) -> str:
@@ -626,7 +665,7 @@ class KnowledgeGraphService:
             ek = _entity_key(lbl)
             if not ek:
                 return ""
-            cat = self._resolve_ontology_type(type_raw, ont)
+            cat = self._resolve_ontology_type(type_raw, ont, entity_label=lbl, entity_desc=str(desc_raw or ""))
             if ek not in doc_node_map:
                 doc_node_map[ek] = {
                     "id": f"e_{ek[:16]}",
@@ -730,7 +769,12 @@ class KnowledgeGraphService:
                 continue
             gid = f"kg_{ek[:18]}"
             local_to_global[nd["id"]] = gid
-            cat = self._resolve_ontology_type(str(nd.get("category") or ""), ontology)
+            cat = self._resolve_ontology_type(
+                str(nd.get("category") or ""),
+                ontology,
+                entity_label=lbl,
+                entity_desc=str(nd.get("desc") or ""),
+            )
             doc_ids = list(nd.get("document_ids") or [])
             evs = list(nd.get("evidences") or [])
             if gid not in nodes_by_key:
@@ -868,17 +912,25 @@ class KnowledgeGraphService:
                 }
             )
 
-        # Rank nodes & edges cleanly and cap huge libraries for responsive layout while keeping all docs reachable
+        # Rank nodes by structural connectivity (degree + doc_count + weight) so connected subgraphs stay rich
+        node_degree: dict[str, int] = {}
+        for ed in edges_by_key.values():
+            node_degree[ed["source"]] = node_degree.get(ed["source"], 0) + 1
+            node_degree[ed["target"]] = node_degree.get(ed["target"], 0) + 1
+
         all_nodes = sorted(
             nodes_by_key.values(),
-            key=lambda n: (-(int(n.get("doc_count") or 1)), -(int(n.get("weight") or 1))),
+            key=lambda n: (
+                -(int(n.get("doc_count") or 1) * 3 + node_degree.get(n["id"], 0) * 2),
+                -(int(n.get("weight") or 1)),
+            ),
         )
-        kept_nodes = all_nodes[:120]
+        kept_nodes = all_nodes[:150]
         kept_ids = {n["id"] for n in kept_nodes}
         kept_edges = [
             e for e in sorted(edges_by_key.values(), key=lambda x: (-(int(x.get("doc_count") or 1)), -(int(x.get("weight") or 1))))
             if e["source"] in kept_ids and e["target"] in kept_ids
-        ][:220]
+        ][:280]
 
         pending_cnt = max(0, len(completed_docs) - synced_cnt)
         top_names = "、".join(n["label"] for n in kept_nodes[:6])
