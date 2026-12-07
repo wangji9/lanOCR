@@ -291,7 +291,16 @@
           :class="{ selected: store.selectedIds.includes(doc.id) }"
           @click="store.openDocument(doc.id)"
         >
-          <!-- Visual Cover Preview: prioritizes extracted figure/image when present, falls back to first page preview -->
+          <input
+            type="checkbox"
+            class="card-chk"
+            :checked="store.selectedIds.includes(doc.id)"
+            title="选择文档"
+            @click.stop
+            @change="store.toggleSelected(doc.id)"
+          />
+
+          <!-- Visual Cover Preview (Desktop grid only; hidden on mobile list layout) -->
           <div class="cover-box">
             <img
               v-if="doc.thumbnail_url && !brokenThumbs[doc.id]"
@@ -306,15 +315,6 @@
               <Icon name="docText" :size="34" />
               <span>{{ (doc.file_ext || 'DOC').replace('.', '').toUpperCase() }}</span>
             </div>
-
-            <input
-              type="checkbox"
-              class="card-chk"
-              :checked="store.selectedIds.includes(doc.id)"
-              title="选择文档"
-              @click.stop
-              @change="store.toggleSelected(doc.id)"
-            />
           </div>
 
           <div class="card-body">
@@ -771,6 +771,7 @@ function onAtlasAskAgent(prompt: string) {
 }
 
 .doc-card {
+  position: relative;
   border-radius: 14px;
   background: var(--c-panel);
   border: 1px solid var(--c-border);
@@ -829,6 +830,7 @@ function onAtlasAskAgent(prompt: string) {
   position: absolute;
   top: 10px;
   left: 10px;
+  z-index: 3;
   width: 20px;
   height: 20px;
   accent-color: var(--c-accent);
@@ -1028,39 +1030,149 @@ function onAtlasAskAgent(prompt: string) {
     grid-column: span 2;
   }
 }
-@media (max-width: 600px) {
+@media (max-width: 768px) {
   .lib-view {
-    padding: 12px 12px 24px;
+    padding: 10px 10px 26px;
+    overflow-x: hidden;
   }
-  .viz-strip {
-    grid-template-columns: 1fr;
+  .lib-inner {
+    gap: 10px;
   }
-  .viz-wide {
-    grid-column: span 1;
+  .lib-head {
+    gap: 8px;
+  }
+  .head-actions {
+    width: 100%;
+    gap: 6px;
+  }
+  .head-actions .btn {
+    height: 34px;
+    padding: 0 11px;
+    font-size: 13px;
+    flex: 1 1 auto;
+  }
+  .atlas-panel {
+    padding: 10px;
+    gap: 8px;
+  }
+  .atlas-head {
+    gap: 8px;
+  }
+  .atlas-title-block h3 {
+    font-size: 14.5px;
+  }
+  .atlas-acts {
+    width: 100%;
+    gap: 6px;
+  }
+  .atlas-acts .btn {
+    height: 32px;
+    padding: 0 10px;
+    font-size: 12px;
+    flex: 1 1 auto;
+  }
+  .kg-ont-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    margin-bottom: 4px;
+    padding: 6px 8px;
+  }
+  .kg-ont-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .ont-bar-lbl,
+  .ont-bar-tag {
+    flex-shrink: 0;
   }
   .filter-bar {
-    padding: 12px;
+    padding: 10px;
+    gap: 8px;
   }
   .search-wrap {
     flex-wrap: wrap;
+    gap: 8px;
   }
   .s-icon {
-    top: 9px;
+    top: 11px;
   }
   .s-input {
     flex: 1 1 100%;
+    font-size: 16px;
+  }
+  .search-wrap .btn {
+    flex: 1 1 auto;
+    height: 36px;
+  }
+  .filters-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
   }
   .filters-row .select {
-    flex: 1 1 calc(50% - 5px);
     min-width: 0;
+    width: 100%;
+    height: 34px;
+    font-size: 13px;
+  }
+  /* Mobile Personal Library: compact image-free list layout */
+  .lib-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .doc-card {
+    border-radius: 11px;
+    transform: none !important;
+  }
+  .cover-box {
+    display: none;
+  }
+  .card-chk {
+    top: 13px;
+    left: 11px;
+    width: 18px;
+    height: 18px;
+  }
+  .card-body {
+    padding: 11px 12px 8px 37px;
+    gap: 4px;
+  }
+  .card-title {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    line-height: 1.38;
+    font-size: 14px;
+  }
+  .card-meta-line {
+    white-space: normal;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .card-notes {
+    font-size: 12px;
   }
   .card-foot {
+    padding: 7px 10px 8px;
     flex-wrap: wrap;
+    gap: 6px;
+  }
+  .cat-txt {
+    font-size: 11.5px;
+    max-width: 120px;
   }
   .foot-btns {
     flex-wrap: wrap;
-    width: 100%;
     justify-content: flex-end;
+    gap: 5px;
+  }
+  .btn-sm {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 12px;
   }
   .edit-modal {
     max-height: 90dvh;

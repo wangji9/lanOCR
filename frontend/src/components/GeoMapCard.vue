@@ -1,5 +1,13 @@
 <template>
-  <div class="geo-card" :class="{ fullscreen: isFullscreen, tall: tall }">
+  <div
+    class="geo-card"
+    :class="{
+      fullscreen: isFullscreen,
+      'landscape-rotated': isLandscapeView && isPortraitViewport,
+      'clean-mode': cleanHud,
+      tall: tall,
+    }"
+  >
     <!-- Header Bar -->
     <div class="geo-head">
       <div class="geo-title-wrap">
@@ -40,15 +48,42 @@
           </button>
         </div>
 
+        <button
+          type="button"
+          class="geo-btn mobile-only-btn"
+          :class="{ on: mobileFiltersOpen }"
+          @click="mobileFiltersOpen = !mobileFiltersOpen"
+        >
+          图层筛选
+        </button>
         <button type="button" class="geo-btn" title="适应全部坐标" @click="showAllAndReset">总览</button>
+        <button
+          type="button"
+          class="geo-btn geo-btn-land"
+          :class="{ on: isLandscapeView }"
+          title="全屏横屏全景浏览地理路径与坐标"
+          @click="toggleLandscapeView"
+        >
+          {{ isLandscapeView ? '退出横屏' : '横屏全览' }}
+        </button>
+        <button
+          v-if="isFullscreen"
+          type="button"
+          class="geo-btn"
+          :class="{ on: cleanHud }"
+          title="隐藏底部条带查看纯净全景地图"
+          @click="cleanHud = !cleanHud"
+        >
+          {{ cleanHud ? '显示面板' : '纯净地图' }}
+        </button>
         <button type="button" class="geo-btn" @click="toggleFullscreen">
           {{ isFullscreen ? '还原' : '全屏' }}
         </button>
       </div>
     </div>
 
-    <!-- Multi-Layer Digital Humanities Selective Filter Strip -->
-    <div class="geo-filter-bar">
+    <!-- Multi-Layer Digital Humanities Selective Filter Strip (Collapsible on mobile portrait) -->
+    <div class="geo-filter-bar" :class="{ 'mob-collapsed': !mobileFiltersOpen }">
       <div class="dh-layers-row">
         <span class="filter-grp-lbl">图层选择：</span>
         <button
@@ -101,7 +136,13 @@
 
     <!-- Interactive Map Viewport -->
     <div class="geo-canvas-wrap">
-      <div ref="mapElRef" class="geo-leaflet" />
+      <div
+        ref="mapElRef"
+        class="geo-leaflet"
+        @touchstart="onMapTouchStart"
+        @touchmove="onMapTouchMove"
+        @touchend="onMapTouchEnd"
+      />
 
       <div v-if="tileWarning" class="tile-warn-pill">
         {{ tileWarning }}
@@ -375,6 +416,10 @@ const emit = defineEmits<{
 const mapElRef = ref<HTMLElement | null>(null)
 const basemap = ref<BasemapKind>('amap_vec')
 const isFullscreen = ref(false)
+const isLandscapeView = ref(false)
+const cleanHud = ref(false)
+const mobileFiltersOpen = ref(false)
+const isPortraitViewport = ref(typeof window !== 'undefined' ? window.innerHeight > window.innerWidth && window.innerWidth <= 900 : false)
 const selectedId = ref('')
 const activeRouteKey = ref('')
 const enabledDimensions = ref<GeoDimension[]>([...ALL_DIM_KEYS])
@@ -968,13 +1013,105 @@ function askAgentAboutRoute(rt: GeoMapRoute) {
   emit('ask-agent', q)
 }
 
+function updateViewportOri() {
+  isPortraitViewport.value = window.innerHeight > window.innerWidth && window.innerWidth <= 900
+  syncLeafletDraggingMode()
+}
+
+function syncLeafletDraggingMode() {
+  if (!mapInstance) return
+  if (isLandscapeView.value && isPortraitViewport.value) {
+    mapInstance.dragging.disable()
+  } else {
+    mapInstance.dragging.enable()
+  }
+}
+
+let mapTouchLastX = 0
+let mapTouchLastY = 0
+let mapTouchPanning = false
+let mapPinchStartDist = 0
+let mapPinchStartZoom = 4
+
+function onMapTouchStart(ev: TouchEvent) {
+  if (!(isLandscapeView.value && isPortraitViewport.value) || !mapInstance) return
+  if (ev.touches.length === 1) {
+    mapTouchPanning = true
+    mapTouchLastX = ev.touches[0].clientX
+    mapTouchLastY = ev.touches[0].clientY
+  } else if (ev.touches.length === 2) {
+    mapTouchPanning = false
+    mapPinchStartDist = Math.hypot(
+      ev.touches[0].clientX - ev.touches[1].clientX,
+      ev.touches[0].clientY - ev.touches[1].clientY
+    )
+    mapPinchStartZoom = mapInstance.getZoom()
+  }
+}
+
+function onMapTouchMove(ev: TouchEvent) {
+  if (!(isLandscapeView.value && isPortraitViewport.value) || !mapInstance) return
+  ev.preventDefault()
+  if (ev.touches.length === 1 && mapTouchPanning) {
+    const dx = ev.touches[0].clientX - mapTouchLastX
+    const dy = ev.touches[0].clientY - mapTouchLastY
+    mapTouchLastX = ev.touches[0].clientX
+    mapTouchLastY = ev.touches[0].clientY
+    // Compensate +90deg clockwise screen rotation on portrait mobile
+    mapInstance.panBy([-dy, dx], { animate: false })
+  } else if (ev.touches.length === 2 && mapPinchStartDist > 0) {
+    const dist = Math.hypot(
+      ev.touches[0].clientX - ev.touches[1].clientX,
+      ev.touches[0].clientY - ev.touches[1].clientY
+    )
+    const ratio = dist / mapPinchStartDist
+    const deltaZoom = Math.round(Math.log2(Math.max(0.25, ratio)))
+    const nextZoom = Math.max(2, Math.min(18, mapPinchStartZoom + deltaZoom))
+    if (nextZoom !== mapInstance.getZoom()) {
+      mapInstance.setZoom(nextZoom)
+    }
+  }
+}
+
+function onMapTouchEnd(ev: TouchEvent) {
+  if (ev.touches.length < 2) mapPinchStartDist = 0
+  if (ev.touches.length === 0) mapTouchPanning = false
+}
+
 async function toggleFullscreen() {
+  if (isFullscreen.value && isLandscapeView.value) {
+    isLandscapeView.value = false
+    cleanHud.value = false
+  }
   isFullscreen.value = !isFullscreen.value
+  if (!isFullscreen.value) {
+    cleanHud.value = false
+  }
+  syncLeafletDraggingMode()
   await nextTick()
   window.setTimeout(() => {
     mapInstance?.invalidateSize()
     if (playbackStep.value < 0) showAllAndReset()
-  }, 60)
+  }, 80)
+}
+
+async function toggleLandscapeView() {
+  if (isLandscapeView.value) {
+    isLandscapeView.value = false
+    isFullscreen.value = false
+    cleanHud.value = false
+  } else {
+    isLandscapeView.value = true
+    isFullscreen.value = true
+    cleanHud.value = true
+    updateViewportOri()
+  }
+  syncLeafletDraggingMode()
+  await nextTick()
+  window.setTimeout(() => {
+    mapInstance?.invalidateSize()
+    if (playbackStep.value < 0) showAllAndReset()
+  }, 110)
 }
 
 function initMap() {
@@ -988,6 +1125,7 @@ function initMap() {
     attributionControl: true,
   })
   applyTiles()
+  syncLeafletDraggingMode()
   renderOverlays(true)
 
   window.setTimeout(() => mapInstance?.invalidateSize(), 120)
@@ -1020,7 +1158,7 @@ watch(
     activeEra.value = 'all'
     activeFigure.value = ''
     activeRouteKey.value = ''
-    selectedId.value = props.mapData.points?.[0]?.id || ''
+    selectedId.value = window.innerWidth <= 768 ? '' : props.mapData.points?.[0]?.id || ''
     await nextTick()
     if (!mapInstance) initMap()
     else renderOverlays(true)
@@ -1029,12 +1167,15 @@ watch(
 )
 
 onMounted(async () => {
-  selectedId.value = props.mapData.points?.[0]?.id || ''
+  selectedId.value = window.innerWidth <= 768 ? '' : props.mapData.points?.[0]?.id || ''
+  updateViewportOri()
+  window.addEventListener('resize', updateViewportOri)
   await nextTick()
   initMap()
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', updateViewportOri)
   stopPlayback()
   resizeObs?.disconnect()
   resizeObs = null
@@ -1935,18 +2076,165 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 680px) {
-  .geo-canvas-wrap {
-    height: 320px;
+.mobile-only-btn {
+  display: none;
+}
+
+.geo-btn-land {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.geo-btn.on {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.geo-card.clean-mode .geo-filter-bar,
+.geo-card.clean-mode .playback-bar,
+.geo-card.clean-mode .routes-strip,
+.geo-card.clean-mode .geo-summary,
+.geo-card.clean-mode .geo-places-bar {
+  display: none !important;
+}
+
+.geo-card.landscape-rotated {
+  inset: auto;
+  top: 50%;
+  left: 50%;
+  width: 100dvh;
+  height: 100dvw;
+  transform: translate(-50%, -50%) rotate(90deg);
+  z-index: 330;
+  border-radius: 0;
+  border: none;
+}
+
+.geo-card.landscape-rotated .geo-canvas-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto !important;
+}
+
+.geo-card.landscape-rotated .geo-leaflet {
+  height: 100% !important;
+}
+
+@media (max-width: 768px) {
+  .mobile-only-btn {
+    display: inline-flex;
   }
+  .geo-card.fullscreen {
+    inset: 0;
+    border-radius: 0;
+    border: none;
+    z-index: 320;
+  }
+  .geo-head {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  .geo-tools {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .geo-tools::-webkit-scrollbar,
+  .dh-layers-row::-webkit-scrollbar,
+  .geo-places-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .layer-switch,
+  .geo-btn {
+    flex-shrink: 0;
+  }
+  .geo-filter-bar.mob-collapsed {
+    display: none;
+  }
+  .geo-filter-bar {
+    padding: 7px 10px;
+    gap: 6px;
+  }
+  .dh-layers-row {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .dh-chip,
+  .filter-grp-lbl {
+    flex-shrink: 0;
+  }
+  .dh-controls-row {
+    width: 100%;
+    gap: 6px;
+  }
+  .fig-select {
+    flex: 1 1 calc(50% - 4px);
+    max-width: none;
+  }
+  .geo-canvas-wrap,
   .geo-card.tall .geo-canvas-wrap {
-    height: 390px;
+    height: auto;
   }
+  .geo-leaflet {
+    height: 300px;
+  }
+  .geo-card.tall .geo-leaflet {
+    height: 340px;
+  }
+  .geo-card.fullscreen:not(.landscape-rotated) .geo-canvas-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    position: relative;
+  }
+  .geo-card.fullscreen:not(.landscape-rotated) .geo-leaflet {
+    height: 100%;
+  }
+  /* Inline portrait mobile: place detail inspector below the map canvas (never hides the map) */
   .geo-focus-card {
-    right: 8px;
+    position: static;
+    width: 100%;
+    max-height: 290px;
+    border-radius: 0;
+    border: none;
+    border-top: 1px solid #cbd5e1;
+    box-shadow: none;
+  }
+  /* Fullscreen mobile: clean compact bottom sheet */
+  .geo-card.fullscreen .geo-focus-card {
+    position: absolute;
     left: 8px;
-    width: auto;
+    right: 8px;
     bottom: 8px;
+    width: auto;
+    max-height: 44%;
+    border-radius: 10px;
+    border: 1px solid #cbd5e1;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.24);
+  }
+  .geo-places-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 8px 10px;
+  }
+  .place-chip {
+    flex-shrink: 0;
+  }
+  .routes-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .playback-bar {
+    padding: 7px 10px;
+    gap: 6px;
   }
 }
 </style>

@@ -1224,9 +1224,10 @@ async function copyAll() {
   }
 }
 
-@media (max-width: 600px) {
+@media (max-width: 768px) {
   .result-body {
-    padding: 12px 12px 28px;
+    padding: 10px 10px 28px;
+    overflow-x: hidden;
   }
   .doc-search-bar {
     flex-wrap: wrap;
@@ -1235,6 +1236,7 @@ async function copyAll() {
   .doc-search-input {
     flex: 1 1 160px;
     width: auto;
+    font-size: 16px;
   }
   .msg-bubble {
     max-width: 94%;
@@ -1242,6 +1244,9 @@ async function copyAll() {
   }
   .res-block {
     padding: 8px 10px;
+  }
+  .chat-input {
+    font-size: 16px;
   }
 }
 </style>

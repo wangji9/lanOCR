@@ -55,6 +55,14 @@
         <button type="button" class="kg-btn" title="重新散开布局" @click="renderChart(true)">重排</button>
         <button
           type="button"
+          class="kg-btn kg-btn-pano"
+          title="生成并全屏横屏浏览高清晰全景大图"
+          @click="openLandscapePhoto"
+        >
+          横屏全景
+        </button>
+        <button
+          type="button"
           class="kg-btn"
           :class="{ on: darkTheme }"
           @click="darkTheme = !darkTheme"
@@ -147,6 +155,43 @@
             ✦ 基于实体「{{ selectedNode.label }}」启用 GraphRAG 追问
           </button>
         </template>
+      </div>
+    </div>
+
+    <!-- Global High-Res Landscape Panorama Photo Viewer (Rotates 90° on Portrait Mobile) -->
+    <div v-if="panoOpen" class="kg-pano-mask" @click.self="closeLandscapePhoto">
+      <div class="kg-pano-stage" :class="{ rotated: panoRotated }">
+        <div class="kg-pano-bar">
+          <strong class="kg-pano-title">
+            {{ graph.title || '全球本体知识图谱' }}（横屏全景图 · {{ visibleNodes.length }} 实体）
+          </strong>
+          <div class="kg-pano-acts">
+            <button type="button" class="kg-btn" @click="zoomPano(1.25)">＋</button>
+            <button type="button" class="kg-btn" @click="zoomPano(0.8)">－</button>
+            <button type="button" class="kg-btn" @click="resetPanoTransform">适应</button>
+            <button type="button" class="kg-btn kg-btn-pano" @click="downloadPanoPhoto">保存大图</button>
+            <button type="button" class="kg-btn" @click="closeLandscapePhoto">关闭 ✕</button>
+          </div>
+        </div>
+        <div
+          class="kg-pano-viewport"
+          @touchstart.stop="onPanoTouchStart"
+          @touchmove.prevent.stop="onPanoTouchMove"
+          @touchend="onPanoTouchEnd"
+          @wheel.prevent="onPanoWheel"
+          @dblclick="togglePanoDoubleTap"
+        >
+          <img
+            v-if="panoUrl"
+            :src="panoUrl"
+            alt="知识图谱横屏全景图"
+            class="kg-pano-img"
+            :style="{
+              transform: `translate(${panoTx}px, ${panoTy}px) scale(${panoScale})`,
+            }"
+            draggable="false"
+          />
+        </div>
       </div>
     </div>
   </div>
@@ -334,12 +379,18 @@ function matchesSearch(n: KgNode): boolean {
  * Compute spacious full-width landscape coordinates matched to the real container aspect ratio
  * so the graph fills both left & right width evenly with zero node/label collisions.
  */
-function computeLayoutCoords(nodes: KgNode[], edges: KgEdge[], mode: LayoutMode): Map<string, { x: number; y: number }> {
+function computeLayoutCoords(
+  nodes: KgNode[],
+  edges: KgEdge[],
+  mode: LayoutMode,
+  forceW?: number,
+  forceH?: number
+): Map<string, { x: number; y: number }> {
   const out = new Map<string, { x: number; y: number }>()
   if (!nodes.length) return out
 
-  const rectW = Math.max(760, chartElRef.value?.clientWidth || 1400)
-  const rectH = Math.max(460, chartElRef.value?.clientHeight || 720)
+  const rectW = forceW ?? Math.max(760, chartElRef.value?.clientWidth || 1400)
+  const rectH = forceH ?? Math.max(460, chartElRef.value?.clientHeight || 720)
   const W = rectW
   const H = rectH
 
@@ -550,16 +601,21 @@ function computeLayoutCoords(nodes: KgNode[], edges: KgEdge[], mode: LayoutMode)
   return out
 }
 
-function buildOption(recomputeLayout = false) {
+function buildOption(recomputeLayout = false, forceW?: number, forceH?: number) {
   const nodes = visibleNodes.value
   const edges = visibleEdges.value
   const nCnt = nodes.length
 
   const curSig = `${layoutMode.value}:${activeDocId.value}:${nodes.map((n) => n.id).join(',')}:${edges.length}`
-  if (recomputeLayout || curSig !== lastLayoutSig || !cachedCoords.size) {
+  const customCoords =
+    forceW && forceH
+      ? computeLayoutCoords(nodes, edges, layoutMode.value, forceW, forceH)
+      : null
+  if (!customCoords && (recomputeLayout || curSig !== lastLayoutSig || !cachedCoords.size)) {
     cachedCoords = computeLayoutCoords(nodes, edges, layoutMode.value)
     lastLayoutSig = curSig
   }
+  const activeCoords = customCoords || cachedCoords
 
   const degMap = new Map<string, number>()
   for (const e of edges) {
@@ -605,7 +661,7 @@ function buildOption(recomputeLayout = false) {
           (e.target === nd.id && matchedNodeIds.has(e.source))
       )
     const opacity = catDimmed || searchDimmed ? 0.15 : 1
-    const pos = cachedCoords.get(nd.id) || { x: 400, y: 300 }
+    const pos = activeCoords.get(nd.id) || { x: 400, y: 300 }
 
     return {
       id: nd.id,
@@ -880,6 +936,127 @@ async function toggleFullscreen() {
   }, 80)
 }
 
+// ---------- Global High-Resolution Landscape Panorama Viewer ----------
+const panoOpen = ref(false)
+const panoUrl = ref('')
+const panoRotated = ref(false)
+const panoScale = ref(1)
+const panoTx = ref(0)
+const panoTy = ref(0)
+let panoPinchStartDist = 0
+let panoPinchStartScale = 1
+let panoDragLastX = 0
+let panoDragLastY = 0
+let panoDragging = false
+
+function updatePanoOrientation() {
+  panoRotated.value = window.innerHeight > window.innerWidth && window.innerWidth <= 900
+}
+
+function resetPanoTransform() {
+  panoScale.value = 1
+  panoTx.value = 0
+  panoTy.value = 0
+}
+
+function zoomPano(factor: number) {
+  panoScale.value = Math.max(0.75, Math.min(4.5, Number((panoScale.value * factor).toFixed(2))))
+}
+
+function togglePanoDoubleTap() {
+  if (panoScale.value > 1.2) {
+    resetPanoTransform()
+  } else {
+    panoScale.value = 2.1
+  }
+}
+
+function openLandscapePhoto() {
+  const host = document.createElement('div')
+  host.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1560px;height:880px;pointer-events:none;'
+  document.body.appendChild(host)
+  const tmpChart = echarts.init(host, undefined, { renderer: 'canvas', width: 1560, height: 880 })
+  try {
+    const opt = buildOption(true, 1560, 880) as any
+    opt.animation = false
+    opt.animationDurationUpdate = 0
+    tmpChart.setOption(opt, { notMerge: true })
+    panoUrl.value = tmpChart.getDataURL({
+      type: 'png',
+      pixelRatio: 2,
+      backgroundColor: darkTheme.value ? '#0f172a' : '#f8fafc',
+    })
+    updatePanoOrientation()
+    resetPanoTransform()
+    panoOpen.value = true
+  } finally {
+    tmpChart.dispose()
+    host.remove()
+  }
+}
+
+function closeLandscapePhoto() {
+  panoOpen.value = false
+}
+
+function downloadPanoPhoto() {
+  if (!panoUrl.value) return
+  const a = document.createElement('a')
+  a.href = panoUrl.value
+  a.download = `${(props.graph.title || 'knowledge-graph-landscape').replace(/[\\/:*?"<>|]/g, '_')}.png`
+  a.click()
+}
+
+function onPanoWheel(ev: WheelEvent) {
+  zoomPano(ev.deltaY < 0 ? 1.16 : 0.86)
+}
+
+function onPanoTouchStart(ev: TouchEvent) {
+  if (ev.touches.length === 1) {
+    panoDragging = true
+    panoDragLastX = ev.touches[0].clientX
+    panoDragLastY = ev.touches[0].clientY
+  } else if (ev.touches.length === 2) {
+    panoDragging = false
+    panoPinchStartDist = Math.hypot(
+      ev.touches[0].clientX - ev.touches[1].clientX,
+      ev.touches[0].clientY - ev.touches[1].clientY
+    )
+    panoPinchStartScale = panoScale.value
+  }
+}
+
+function onPanoTouchMove(ev: TouchEvent) {
+  if (ev.touches.length === 1 && panoDragging) {
+    const dx = ev.touches[0].clientX - panoDragLastX
+    const dy = ev.touches[0].clientY - panoDragLastY
+    panoDragLastX = ev.touches[0].clientX
+    panoDragLastY = ev.touches[0].clientY
+    // Compensate 90deg clockwise rotation when viewport is portrait mobile
+    if (panoRotated.value) {
+      panoTx.value += dy
+      panoTy.value -= dx
+    } else {
+      panoTx.value += dx
+      panoTy.value += dy
+    }
+  } else if (ev.touches.length === 2 && panoPinchStartDist > 0) {
+    const dist = Math.hypot(
+      ev.touches[0].clientX - ev.touches[1].clientX,
+      ev.touches[0].clientY - ev.touches[1].clientY
+    )
+    panoScale.value = Math.max(
+      0.75,
+      Math.min(4.5, Number((panoPinchStartScale * (dist / panoPinchStartDist)).toFixed(2)))
+    )
+  }
+}
+
+function onPanoTouchEnd(ev: TouchEvent) {
+  if (ev.touches.length < 2) panoPinchStartDist = 0
+  if (ev.touches.length === 0) panoDragging = false
+}
+
 watch(
   () => props.graph,
   () => {
@@ -898,9 +1075,11 @@ watch([activeCategory, searchQuery, showEdgeLabels, darkTheme, activeDocId], () 
 onMounted(async () => {
   await nextTick()
   initChart()
+  window.addEventListener('resize', updatePanoOrientation)
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', updatePanoOrientation)
   if (animTimer !== null) window.clearTimeout(animTimer)
   resizeObs?.disconnect()
   resizeObs = null
@@ -1247,15 +1426,164 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 @media (max-width: 768px) {
+  .kg-card.fullscreen {
+    inset: 0;
+    border-radius: 0;
+    border: none;
+    z-index: 320;
+  }
+  .kg-head {
+    padding: 8px 10px;
+    gap: 7px;
+  }
+  .kg-tools {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .kg-tools::-webkit-scrollbar,
+  .kg-legend::-webkit-scrollbar {
+    display: none;
+  }
+  .kg-layout-switch,
+  .kg-search,
+  .kg-doc-select,
+  .kg-lbl-chk,
+  .kg-btn {
+    flex-shrink: 0;
+  }
+  .kg-legend {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 6px 10px;
+  }
+  .kg-legend-pill {
+    flex-shrink: 0;
+  }
   .kg-canvas-wrap,
   .kg-card.tall .kg-canvas-wrap {
-    height: 400px;
+    height: auto;
   }
+  .kg-card.fullscreen .kg-canvas-wrap {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+  }
+  .kg-echarts-canvas {
+    height: 300px;
+  }
+  .kg-card.tall .kg-echarts-canvas {
+    height: 330px;
+  }
+  .kg-card.fullscreen .kg-echarts-canvas {
+    height: 100%;
+    min-height: 0;
+  }
+  /* Inline portrait mode: dock inspector cleanly below canvas so graph is NEVER covered */
   .kg-inspector {
-    right: 8px;
-    left: 8px;
-    width: auto;
-    bottom: 8px;
+    position: static;
+    width: 100%;
+    max-height: 280px;
+    border-radius: 0;
+    border: none;
+    border-top: 1px solid #cbd5e1;
+    box-shadow: none;
   }
+  .kg-card.fullscreen .kg-inspector {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    width: auto;
+    max-height: 44%;
+    border-radius: 10px;
+    border: 1px solid #cbd5e1;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.24);
+  }
+}
+
+.kg-btn-pano {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.kg-pano-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 360;
+  background: #0f172a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.kg-pano-stage {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: #0f172a;
+}
+
+.kg-pano-stage.rotated {
+  inset: auto;
+  top: 50%;
+  left: 50%;
+  width: 100dvh;
+  height: 100dvw;
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+
+.kg-pano-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: rgba(15, 23, 42, 0.94);
+  border-bottom: 1px solid #1e293b;
+  color: #f8fafc;
+  flex-shrink: 0;
+}
+
+.kg-pano-title {
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kg-pano-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.kg-pano-viewport {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  touch-action: none;
+  background: #f8fafc;
+}
+
+.kg-pano-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  transform-origin: center center;
+  transition: transform 0.06s linear;
+  user-select: none;
 }
 </style>

@@ -24,6 +24,8 @@
     @dragover.prevent="dragOverDrop = true"
     @dragleave.prevent="dragOverDrop = false"
     @drop.prevent="onDropFiles"
+    @touchstart.passive="onPanelTouchStart"
+    @touchend="onPanelTouchEnd"
   >
     <!-- 8-Direction Free Edge & Corner Resize Handles -->
     <div
@@ -99,6 +101,9 @@
 
     <!-- Main Body: Collapsible Sessions Sidebar + Chat Column -->
     <div class="rag-body" :class="{ 'drop-active': dragOverDrop }">
+      <!-- Mobile Drawer Backdrop Scrim -->
+      <div v-if="sidebarShown" class="rag-sb-scrim" @click="sidebarShown = false" />
+
       <!-- Left ChatGPT-Style Conversation Sidebar -->
       <aside v-if="sidebarShown" class="rag-sidebar">
         <div class="sb-top">
@@ -354,6 +359,7 @@
             <div class="picker-bar">
               <button class="btn picker-mini" @click="selectAllCompleted">全选</button>
               <button class="btn picker-mini" @click="store.ragSelectedDocIds = []">清空</button>
+              <button class="btn btn-primary picker-mini picker-done" @click="pickerOpen = false">完成</button>
             </div>
             <div class="picker-list">
               <label
@@ -1074,6 +1080,35 @@ function toggleExpand() {
   clampPanelPos()
 }
 
+// Mobile horizontal swipe gestures to slide history drawer in/out without colliding with graphs/maps/tables
+let touchSwipeStartX = 0
+let touchSwipeStartY = 0
+let touchSwipeBlocked = false
+
+function onPanelTouchStart(ev: TouchEvent) {
+  if (window.innerWidth > 768 || ev.touches.length !== 1) return
+  const target = ev.target as HTMLElement | null
+  touchSwipeBlocked = Boolean(
+    target?.closest(
+      '.geo-card, .kg-card, .md-table-wrap, .md-pre, .ctrl-row, .scope-row, input, select, textarea'
+    )
+  )
+  touchSwipeStartX = ev.touches[0].clientX
+  touchSwipeStartY = ev.touches[0].clientY
+}
+
+function onPanelTouchEnd(ev: TouchEvent) {
+  if (touchSwipeBlocked || window.innerWidth > 768 || !ev.changedTouches.length) return
+  const dx = ev.changedTouches[0].clientX - touchSwipeStartX
+  const dy = ev.changedTouches[0].clientY - touchSwipeStartY
+  if (Math.abs(dy) > 55) return
+  if (!sidebarShown.value && touchSwipeStartX <= 56 && dx > 60) {
+    sidebarShown.value = true
+  } else if (sidebarShown.value && dx < -50) {
+    sidebarShown.value = false
+  }
+}
+
 function onFabMouseDown(ev: MouseEvent) {
   const el = ev.currentTarget as HTMLElement
   const rect = el.getBoundingClientRect()
@@ -1440,6 +1475,7 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
   display: flex; flex-direction: column; gap: 8px;
 }
 .picker-bar { display: flex; gap: 8px; }
+.picker-done { margin-left: auto; }
 .picker-mini { height: 30px; padding: 0 10px; font-size: 12px; }
 .picker-list { max-height: 130px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 .picker-item { display: flex; align-items: center; gap: 8px; cursor: pointer; }
@@ -1796,6 +1832,10 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
 .lightbox-acts { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .lightbox-img { max-width: 88vw; max-height: 78vh; object-fit: contain; background: #0f172a; }
 
+.rag-sb-scrim {
+  display: none;
+}
+
 @media (max-width: 768px) {
   .rag-fab { display: none; }
   .hide-sm { display: none; }
@@ -1808,25 +1848,120 @@ function jumpToSource(docId: string, pageIndex: number, blockId: string) {
     border-left: none;
     border-right: none;
     border-bottom: none;
+    overscroll-behavior: contain;
   }
   .resize-handle, .agent-head-badge { display: none; }
-  .rag-head { cursor: default; padding: 9px 10px; }
+  .rag-head {
+    cursor: default;
+    padding: 7px 10px;
+    gap: 6px;
+  }
+  .head-left h3 {
+    font-size: 14px;
+  }
+  .rag-sb-scrim {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 24;
+    background: rgba(15, 23, 42, 0.36);
+    backdrop-filter: blur(2px);
+  }
   .rag-sidebar {
     position: absolute;
     left: 0; top: 0; bottom: 0;
     z-index: 25;
-    width: 240px;
-    box-shadow: 12px 0 28px rgba(15, 23, 42, 0.22);
+    width: min(268px, 80vw);
+    box-shadow: 12px 0 28px rgba(15, 23, 42, 0.25);
+    overscroll-behavior: contain;
   }
-  .rag-controls { padding: 8px 10px; }
-  .ctrl-select { flex: 1 1 100%; }
-  .rag-settings-panel { padding: 10px; max-height: 240px; }
+  .rag-main {
+    position: relative;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+  .rag-controls {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+  .ctrl-row,
+  .scope-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 1px;
+  }
+  .ctrl-row::-webkit-scrollbar,
+  .scope-row::-webkit-scrollbar {
+    display: none;
+  }
+  .ctrl-select {
+    flex: 0 0 auto;
+    min-width: 112px;
+    max-width: 158px;
+    height: 30px;
+    line-height: 28px;
+    font-size: 12px;
+  }
+  .ctrl-btn,
+  .param-summary-chip,
+  .scope-row .seg {
+    flex-shrink: 0;
+    height: 30px;
+  }
+  .scope-row .seg button {
+    height: 26px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+  /* Float settings/doc-picker cleanly over chat instead of crushing message list */
+  .rag-settings-panel,
+  .doc-picker {
+    position: absolute;
+    top: 6px;
+    left: 8px;
+    right: 8px;
+    z-index: 30;
+    max-height: min(420px, calc(100% - 18px));
+    overflow-y: auto;
+    box-shadow: 0 18px 42px rgba(15, 23, 42, 0.25);
+    padding: 11px;
+  }
   .rs-grid { grid-template-columns: 1fr; gap: 8px; }
   .ev-doc-name { max-width: 165px; }
-  .rag-msgs { padding: 12px 10px; }
-  .user-bubble { max-width: 92%; }
+  .rag-msgs {
+    padding: 10px 10px 14px;
+    gap: 12px;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    overflow-x: hidden;
+  }
+  .asst-col,
+  .asst-bubble,
+  .rag-md,
+  .ev-snippet-card {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+  .rag-bubble {
+    padding: 10px 12px;
+  }
+  .user-bubble { max-width: 90%; }
   .asst-avatar { display: none; }
   .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .composer-wrap { padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
+  .composer-wrap {
+    padding: 7px 10px calc(7px + env(safe-area-inset-bottom));
+  }
+  .rag-textarea {
+    font-size: 16px;
+    min-height: 40px;
+  }
+  .att-btn,
+  .send-btn {
+    height: 40px;
+  }
 }
 </style>
