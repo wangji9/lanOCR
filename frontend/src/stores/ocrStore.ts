@@ -578,6 +578,10 @@ export const useOcrStore = defineStore('ocr', () => {
           if (idx >= 0) chatMessages.value[idx] = saved
         },
         onError(msg) {
+          const bot = findBot()
+          if (bot && !bot.content) {
+            bot.content = `⚠️ ${msg}`
+          }
           showError(msg)
         },
       })
@@ -1131,6 +1135,10 @@ export const useOcrStore = defineStore('ocr', () => {
             void loadRagSessionsListOnly()
           },
           onError(msg) {
+            const bot = findBot()
+            if (bot && !bot.content) {
+              bot.content = `⚠️ ${msg}`
+            }
             showError(msg)
           },
         }
