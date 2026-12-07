@@ -210,6 +210,7 @@
           :map-data="store.docGeoMap"
           :tall="true"
           @jump="onDocGeoJump"
+          @ask-agent="onDocGeoAskAgent"
         />
       </div>
 
@@ -560,6 +561,15 @@ function openMapTab() {
 function onDocGeoJump(payload: { document_id: string; page_index: number; block_id: string }) {
   store.resultTab = 'doc'
   store.jumpToSearchHit({ page_index: payload.page_index, block_id: payload.block_id })
+}
+
+function onDocGeoAskAgent(prompt: string) {
+  if (doc.value?.id) {
+    store.openGlobalRag('current', [doc.value.id])
+  } else {
+    store.openGlobalRag('all', [])
+  }
+  void store.sendGlobalRag(prompt)
 }
 
 function selectSummaryScope(scope: SummaryScope) {

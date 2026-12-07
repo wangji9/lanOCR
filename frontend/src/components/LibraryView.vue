@@ -114,6 +114,7 @@
           :map-data="store.libraryGeoAtlas"
           :tall="true"
           @jump="onAtlasJump"
+          @ask-agent="onAtlasAskAgent"
         />
       </section>
 
@@ -435,7 +436,12 @@ function onAtlasJump(payload: { document_id: string; page_index: number; block_i
 
 function askAtlasInRag() {
   store.openGlobalRag('all', [])
-  void store.sendGlobalRag('请结合馆藏全部文献，梳理其中的核心人物、地理起源与多语种译介传播历程，并用地图标注路径与时间节点。')
+  void store.sendGlobalRag('请结合馆藏全部文献，梳理其中的核心人物、故事流转、母题演绎与多语种出版传译历程，并用地图标注路径与时间节点。')
+}
+
+function onAtlasAskAgent(prompt: string) {
+  store.openGlobalRag('all', [])
+  void store.sendGlobalRag(prompt)
 }
 </script>
 

@@ -3,11 +3,11 @@
     <!-- Header Bar -->
     <div class="geo-head">
       <div class="geo-title-wrap">
-        <span class="geo-badge">时空传播地图</span>
-        <strong class="geo-title">{{ mapData.title || '文献时空文化传播地图' }}</strong>
+        <span class="geo-badge">数字人文时空图谱</span>
+        <strong class="geo-title">{{ mapData.title || '文献时空文化与传译图谱' }}</strong>
         <span class="geo-counts">
           {{ filteredPoints.length }}/{{ mapData.points.length }} 坐标
-          <template v-if="orderedRoutes.length"> · {{ orderedRoutes.length }} 条传播路径</template>
+          <template v-if="orderedRoutes.length"> · {{ visibleRoutes.length }}/{{ orderedRoutes.length }} 条流变路径</template>
           <template v-if="mapData.timeline_span"> · {{ mapData.timeline_span }}</template>
         </span>
       </div>
@@ -47,34 +47,53 @@
       </div>
     </div>
 
-    <!-- Stage & Figure Filter Strip -->
+    <!-- Multi-Layer Digital Humanities Selective Filter Strip -->
     <div class="geo-filter-bar">
-      <div class="stage-pills">
+      <div class="dh-layers-row">
+        <span class="filter-grp-lbl">图层选择：</span>
         <button
           type="button"
-          class="stage-pill"
-          :class="{ on: activeStage === '' }"
-          @click="setStageFilter('')"
+          class="dh-chip all"
+          :class="{ on: allDimensionsEnabled }"
+          @click="toggleAllDimensions"
         >
-          全部阶段
+          全显
         </button>
         <button
-          v-for="st in availableStages"
-          :key="st.key"
+          v-for="dim in availableDimensions"
+          :key="dim.key"
           type="button"
-          class="stage-pill"
-          :class="{ on: activeStage === st.key }"
-          @click="setStageFilter(activeStage === st.key ? '' : st.key)"
+          class="dh-chip"
+          :class="{ on: enabledDimensions.includes(dim.key) }"
+          :style="enabledDimensions.includes(dim.key) ? { borderColor: dim.color, background: dim.tint, color: dim.color } : undefined"
+          :title="dim.desc"
+          @click="toggleDimension(dim.key)"
         >
-          <i class="st-dot" :style="{ background: st.color }" />
-          {{ st.label }} ({{ st.count }})
+          <i class="st-dot" :style="{ background: dim.color }" />
+          <span>{{ dim.label }}</span>
+          <em>{{ dim.count }}</em>
         </button>
       </div>
 
-      <div v-if="allFigures.length" class="figure-filter">
-        <span class="fig-lbl">人物筛选：</span>
-        <select v-model="activeFigure" class="fig-select" aria-label="按人物筛选节点">
-          <option value="">全部相关人物 ({{ allFigures.length }})</option>
+      <div class="dh-controls-row">
+        <label class="toggle-chk">
+          <input v-model="showRoutes" type="checkbox" />
+          <span>显示路径</span>
+        </label>
+        <label class="toggle-chk">
+          <input v-model="showLabels" type="checkbox" />
+          <span>地名标签</span>
+        </label>
+
+        <select v-model="activeEra" class="fig-select" aria-label="按时代区间筛选">
+          <option value="all">全部时代</option>
+          <option value="pre1900">1900年以前</option>
+          <option value="1900_1949">1900 — 1949年</option>
+          <option value="post1950">1950年及以后</option>
+        </select>
+
+        <select v-if="allFigures.length" v-model="activeFigure" class="fig-select" aria-label="按人物或译者筛选">
+          <option value="">全部人物/译者 ({{ allFigures.length }})</option>
           <option v-for="fg in allFigures" :key="fg" :value="fg">{{ fg }}</option>
         </select>
       </div>
@@ -88,61 +107,137 @@
         {{ tileWarning }}
       </div>
 
-      <!-- Legend Overlay (top-left inside canvas) -->
-      <div class="map-legend-chip">
-        <span><i style="background: #dc2626" /> 原典发源</span>
-        <span><i style="background: #2563eb" /> 译介传播</span>
-        <span><i style="background: #7c3aed" /> 文化流播</span>
-        <span><i style="background: #059669" /> 文献记述</span>
-      </div>
-
-      <!-- Selected Point Rich Spatio-Temporal Detail Card -->
-      <div v-if="selectedPoint" class="geo-focus-card">
-        <div class="focus-top">
-          <div class="focus-name-row">
-            <span class="focus-num" :style="{ background: stageColor(selectedPoint.stage_type) }">
-              {{ selectedIndex + 1 }}
-            </span>
-            <strong class="focus-name">{{ selectedPoint.name }}</strong>
-            <span v-if="selectedPoint.modern_name && selectedPoint.modern_name !== selectedPoint.name" class="focus-modern">
-              → {{ selectedPoint.modern_name }}
-            </span>
+      <!-- Selected Route or Point Rich Click-to-Explain Inspector Drawer -->
+      <div v-if="selectedRoute || selectedPoint" class="geo-focus-card">
+        <!-- ROUTE INSPECTOR -->
+        <template v-if="selectedRoute">
+          <div class="focus-top">
+            <div class="focus-name-row">
+              <span class="focus-num" :style="{ background: dimColor(selectedRoute.route_type) }">
+                #{{ selectedRoute.order || '→' }}
+              </span>
+              <strong class="focus-name">
+                {{ pointName(selectedRoute.from_id) }} → {{ pointName(selectedRoute.to_id) }}
+              </strong>
+            </div>
+            <button type="button" class="focus-close" title="关闭详情" @click="clearSelection">✕</button>
           </div>
-          <button type="button" class="focus-close" title="关闭详情" @click="selectedId = ''">✕</button>
-        </div>
 
-        <div class="focus-meta">
-          <span class="stage-tag" :style="{ background: stageTint(selectedPoint.stage_type), color: stageColor(selectedPoint.stage_type) }">
-            {{ stageLabel(selectedPoint.stage_type) }}
-          </span>
-          <span v-if="selectedPoint.time_label || selectedPoint.year" class="time-pill">
-            🕒 {{ selectedPoint.time_label || `${selectedPoint.year}年` }}
-          </span>
-          <span class="src-pill" :class="sourceClass(selectedPoint.source)">{{ selectedPoint.source || '权威地理库' }}</span>
-        </div>
+          <div class="focus-meta">
+            <span class="stage-tag" :style="{ background: dimTint(selectedRoute.route_type), color: dimColor(selectedRoute.route_type) }">
+              {{ dimLabel(selectedRoute.route_type) }}路径
+            </span>
+            <span v-if="selectedRoute.time_label" class="time-pill">🕒 {{ selectedRoute.time_label }}</span>
+            <span v-if="selectedRoute.actor" class="src-pill osm">{{ selectedRoute.actor }}</span>
+          </div>
 
-        <div v-if="selectedPoint.figures?.length" class="focus-figures">
-          <span class="fig-tag-lbl">人物：</span>
-          <span v-for="fg in selectedPoint.figures" :key="fg" class="fig-chip">{{ fg }}</span>
-        </div>
+          <p class="focus-interp-title">{{ selectedRoute.label }}</p>
+          <p v-if="selectedRoute.interpretation" class="focus-ctx">
+            {{ selectedRoute.interpretation }}
+          </p>
+          <div v-if="selectedRoute.work" class="focus-work-line">关联文献：《{{ selectedRoute.work }}》</div>
 
-        <p v-if="selectedPoint.event_summary || selectedPoint.context" class="focus-ctx">
-          {{ selectedPoint.event_summary || selectedPoint.context }}
-        </p>
+          <div v-if="selectedRouteEvidences.length" class="evidences-box">
+            <div class="ev-box-head">路径依据与双语引文（{{ selectedRouteEvidences.length }}）</div>
+            <div v-for="(ev, eIdx) in selectedRouteEvidences" :key="`${ev.document_id}-${ev.page_index}-${eIdx}`" class="ev-item">
+              <div class="ev-item-head">
+                <span class="cite-doc" :title="ev.filename">《{{ ev.filename }}》 第 {{ ev.page_number }} 页</span>
+                <button type="button" class="jump-btn" @click="emitJumpObj(ev)">定位原文 ↗</button>
+              </div>
+              <p v-if="ev.excerpt" class="ev-zh">{{ ev.excerpt }}</p>
+              <p v-if="ev.orig_excerpt && ev.orig_excerpt !== ev.excerpt" class="ev-orig">{{ ev.orig_excerpt }}</p>
+            </div>
+          </div>
 
-        <div class="focus-coord-line">
-          <span>{{ formatLatLng(selectedPoint.lat, selectedPoint.lng) }}</span>
-          <span v-if="selectedPoint.country">{{ selectedPoint.country }}</span>
-        </div>
+          <div class="focus-actions">
+            <button type="button" class="agent-ask-btn" @click="askAgentAboutRoute(selectedRoute)">
+              ✦ 智能体深入追问此传播路径
+            </button>
+          </div>
+        </template>
 
-        <div v-if="selectedPoint.document_id" class="focus-cite">
-          <span class="cite-doc" :title="selectedPoint.filename">
-            《{{ selectedPoint.filename }}》 第 {{ selectedPoint.page_number || 1 }} 页
-          </span>
-          <button type="button" class="jump-btn" @click="emitJump(selectedPoint)">
-            定位原文 ↗
-          </button>
-        </div>
+        <!-- POINT INSPECTOR -->
+        <template v-else-if="selectedPoint">
+          <div class="focus-top">
+            <div class="focus-name-row">
+              <span class="focus-num" :style="{ background: dimColor(pointDimension(selectedPoint)) }">
+                {{ selectedIndex + 1 }}
+              </span>
+              <strong class="focus-name">{{ selectedPoint.name }}</strong>
+              <span v-if="selectedPoint.modern_name && selectedPoint.modern_name !== selectedPoint.name" class="focus-modern">
+                → {{ selectedPoint.modern_name }}
+              </span>
+            </div>
+            <button type="button" class="focus-close" title="关闭详情" @click="clearSelection">✕</button>
+          </div>
+
+          <div class="focus-meta">
+            <span
+              class="stage-tag"
+              :style="{ background: dimTint(pointDimension(selectedPoint)), color: dimColor(pointDimension(selectedPoint)) }"
+            >
+              {{ dimLabel(pointDimension(selectedPoint)) }}
+            </span>
+            <span v-if="selectedPoint.time_label || selectedPoint.year" class="time-pill">
+              🕒 {{ selectedPoint.time_label || `${selectedPoint.year}年` }}
+            </span>
+            <span class="conf-pill" :class="selectedPoint.confidence === '语境互证' ? 'ctx' : 'direct'">
+              {{ selectedPoint.confidence || '依据直证' }}
+            </span>
+            <span class="src-pill" :class="sourceClass(selectedPoint.source)">{{ selectedPoint.source || '权威地理库' }}</span>
+          </div>
+
+          <div v-if="selectedPoint.figures?.length" class="focus-figures">
+            <span class="fig-tag-lbl">人物/译者：</span>
+            <span v-for="fg in selectedPoint.figures" :key="fg" class="fig-chip">{{ fg }}</span>
+          </div>
+
+          <p v-if="selectedPoint.event_summary" class="focus-interp-title">{{ selectedPoint.event_summary }}</p>
+          <p v-if="selectedPoint.interpretation && selectedPoint.interpretation !== selectedPoint.event_summary" class="focus-ctx">
+            {{ selectedPoint.interpretation }}
+          </p>
+          <p v-else-if="selectedPoint.context && selectedPoint.context !== selectedPoint.event_summary" class="focus-ctx">
+            {{ selectedPoint.context }}
+          </p>
+
+          <div class="focus-coord-line">
+            <span>{{ formatLatLng(selectedPoint.lat, selectedPoint.lng) }}</span>
+            <span v-if="selectedPoint.country">{{ selectedPoint.country }}</span>
+          </div>
+
+          <!-- Connected Routes Summary -->
+          <div v-if="pointRelatedRoutes.length" class="related-routes-mini">
+            <span class="rr-lbl">关联流变：</span>
+            <button
+              v-for="(rr, rrIdx) in pointRelatedRoutes"
+              :key="`rr-${rrIdx}`"
+              type="button"
+              class="rr-pill"
+              @click="focusRoute(rr)"
+            >
+              {{ pointName(rr.from_id) }} → {{ pointName(rr.to_id) }}（{{ rr.label }}）
+            </button>
+          </div>
+
+          <!-- Grounded Bilingual Evidences List -->
+          <div v-if="selectedPointEvidences.length" class="evidences-box">
+            <div class="ev-box-head">文本依据与双语互证（{{ selectedPointEvidences.length }} 处）</div>
+            <div v-for="(ev, eIdx) in selectedPointEvidences" :key="`${ev.document_id}-${ev.page_index}-${eIdx}`" class="ev-item">
+              <div class="ev-item-head">
+                <span class="cite-doc" :title="ev.filename">《{{ ev.filename }}》 第 {{ ev.page_number }} 页</span>
+                <button type="button" class="jump-btn" @click="emitJumpObj(ev)">定位原文 ↗</button>
+              </div>
+              <p v-if="ev.excerpt" class="ev-zh">{{ ev.excerpt }}</p>
+              <p v-if="ev.orig_excerpt && ev.orig_excerpt !== ev.excerpt" class="ev-orig">{{ ev.orig_excerpt }}</p>
+            </div>
+          </div>
+
+          <div class="focus-actions">
+            <button type="button" class="agent-ask-btn" @click="askAgentAboutPoint(selectedPoint)">
+              ✦ 智能体深入追问此节点考证
+            </button>
+          </div>
+        </template>
       </div>
     </div>
 
@@ -150,7 +245,7 @@
     <div v-if="timelineSteps.length >= 2" class="playback-bar">
       <div class="pb-controls">
         <button type="button" class="pb-btn primary" @click="togglePlayback">
-          {{ isPlaying ? '⏸ 暂停传播' : '▶ 播放传播过程' }}
+          {{ isPlaying ? '⏸ 暂停演进' : '▶ 播放时空演进' }}
         </button>
         <button type="button" class="pb-btn" title="上一节点" @click="stepPlayback(-1)">◀</button>
         <button type="button" class="pb-btn" title="下一节点" @click="stepPlayback(1)">▶</button>
@@ -170,7 +265,7 @@
           :title="`${st.timeLabel || `第${sIdx + 1}步`} · ${st.point.name}`"
           @click="jumpToTimelineStep(sIdx)"
         >
-          <span class="pb-dot" :style="{ background: stageColor(st.point.stage_type) }">{{ sIdx + 1 }}</span>
+          <span class="pb-dot" :style="{ background: dimColor(pointDimension(st.point)) }">{{ sIdx + 1 }}</span>
           <span class="pb-lbl">
             <em v-if="st.timeLabel">{{ st.timeLabel }}</em>
             <strong>{{ st.point.name }}</strong>
@@ -179,11 +274,11 @@
       </div>
     </div>
 
-    <!-- Active Route Cards (Shows Propagation Details Clearly) -->
-    <div v-if="visibleRoutes.length" class="routes-strip">
+    <!-- Active Route Cards (Shows Story/Translation/Evolution Details Clearly) -->
+    <div v-if="showRoutes && visibleRoutes.length" class="routes-strip">
       <div class="routes-head">
-        <strong>文化与译介传播路径（{{ visibleRoutes.length }} 条）</strong>
-        <span class="routes-tip">点击路径卡片聚焦起点与终点流向</span>
+        <strong>故事流转、母题演绎与出版传译路径（{{ visibleRoutes.length }} 条）</strong>
+        <span class="routes-tip">点击路径或地图虚线查看依据解释</span>
       </div>
       <div class="routes-list">
         <button
@@ -191,13 +286,16 @@
           :key="`${rt.from_id}-${rt.to_id}-${rIdx}`"
           type="button"
           class="route-card"
-          :class="{ active: activeRouteKey === `${rt.from_id}-${rt.to_id}` }"
+          :class="{ active: activeRouteKey === routeKey(rt) }"
           @click="focusRoute(rt)"
         >
           <div class="rc-top">
-            <span class="rc-order">#{{ rt.order || rIdx + 1 }}</span>
+            <span class="rc-order" :style="{ background: dimColor(rt.route_type) }">#{{ rt.order || rIdx + 1 }}</span>
             <span class="rc-path">
               {{ pointName(rt.from_id) }} → {{ pointName(rt.to_id) }}
+            </span>
+            <span class="rc-dim-pill" :style="{ background: dimTint(rt.route_type), color: dimColor(rt.route_type) }">
+              {{ dimLabel(rt.route_type) }}
             </span>
             <span v-if="rt.time_label" class="rc-time">{{ rt.time_label }}</span>
           </div>
@@ -221,15 +319,18 @@
         :key="pt.id"
         type="button"
         class="place-chip"
-        :class="{ active: selectedId === pt.id }"
+        :class="{ active: !selectedRoute && selectedId === pt.id }"
         @click="focusPoint(pt)"
       >
-        <span class="chip-idx" :style="{ background: selectedId === pt.id ? stageColor(pt.stage_type) : undefined }">
+        <span
+          class="chip-idx"
+          :style="{ background: !selectedRoute && selectedId === pt.id ? dimColor(pointDimension(pt)) : undefined }"
+        >
           {{ idx + 1 }}
         </span>
         <span class="chip-name">{{ pt.name }}</span>
+        <span class="chip-dim" :style="{ color: dimColor(pointDimension(pt)) }">{{ dimShortLabel(pointDimension(pt)) }}</span>
         <span v-if="pt.year || pt.time_label" class="chip-yr">{{ pt.year || pt.time_label }}</span>
-        <span v-if="pt.figures?.length" class="chip-fig">· {{ pt.figures[0] }}</span>
       </button>
     </div>
   </div>
@@ -239,16 +340,23 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import type { GeoMapData, GeoMapPoint, GeoMapRoute } from '@/types/ocr'
+import type { GeoDimension, GeoEvidenceItem, GeoMapData, GeoMapPoint, GeoMapRoute } from '@/types/ocr'
 import { formatLatLng, wgs84ToGcj02 } from '@/utils/geoTransform'
 
 type BasemapKind = 'amap_vec' | 'amap_sat' | 'osm'
+type EraKey = 'all' | 'pre1900' | '1900_1949' | 'post1950'
 
-const STAGE_META: Record<string, { label: string; color: string; tint: string }> = {
-  origin: { label: '原典发源', color: '#dc2626', tint: '#fee2e2' },
-  translation: { label: '译介传播', color: '#2563eb', tint: '#dbeafe' },
-  diffusion: { label: '文化流播', color: '#7c3aed', tint: '#ede9fe' },
-  mention: { label: '文献记述', color: '#059669', tint: '#d1fae5' },
+const ALL_DIM_KEYS: GeoDimension[] = ['origin', 'narrative', 'evolution', 'translation', 'cultural']
+
+const DIMENSION_META: Record<
+  GeoDimension,
+  { label: string; short: string; color: string; tint: string; desc: string }
+> = {
+  origin: { label: '原典发源', short: '原典', color: '#dc2626', tint: '#fee2e2', desc: '作者故里、典籍成书与源头发生地' },
+  narrative: { label: '故事流转', short: '故事', color: '#059669', tint: '#d1fae5', desc: '故事内部人物行迹、事件发生地与叙事空间' },
+  evolution: { label: '故事演绎', short: '演绎', color: '#d97706', tint: '#fef3c7', desc: '母题流变、跨语种改写与叙事再创作' },
+  translation: { label: '出版传译', short: '传译', color: '#2563eb', tint: '#dbeafe', desc: '外文译本翻译、印行、版刻与出版城市' },
+  cultural: { label: '文化传播', short: '传播', color: '#7c3aed', tint: '#ede9fe', desc: '跨文化接受、汉学研究与学术交游场域' },
 }
 
 const props = withDefaults(
@@ -261,15 +369,19 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'jump', payload: { document_id: string; page_index: number; block_id: string }): void
+  (e: 'ask-agent', prompt: string): void
 }>()
 
 const mapElRef = ref<HTMLElement | null>(null)
 const basemap = ref<BasemapKind>('amap_vec')
 const isFullscreen = ref(false)
 const selectedId = ref('')
-const activeStage = ref('')
-const activeFigure = ref('')
 const activeRouteKey = ref('')
+const enabledDimensions = ref<GeoDimension[]>([...ALL_DIM_KEYS])
+const showRoutes = ref(true)
+const showLabels = ref(true)
+const activeEra = ref<EraKey>('all')
+const activeFigure = ref('')
 const tileWarning = ref('')
 
 // Playback state: -1 means show all; >= 0 highlights steps 0..playbackStep progressively
@@ -283,14 +395,38 @@ let overlayGroup: L.LayerGroup | null = null
 let resizeObs: ResizeObserver | null = null
 let tileErrCount = 0
 
-function stageLabel(st?: string): string {
-  return (STAGE_META[st || 'mention'] || STAGE_META.mention).label
+function normalizeDimensionKey(raw?: string, stage?: string): GeoDimension {
+  const s = (raw || '').trim().toLowerCase()
+  if (s === 'origin' || s.includes('源') || s.includes('原典')) return 'origin'
+  if (s === 'evolution' || s.includes('演绎') || s.includes('流变')) return 'evolution'
+  if (s === 'translation' || s.includes('译') || s.includes('出版')) return 'translation'
+  if (s === 'cultural' || s.includes('文化') || s.includes('diffus')) return 'cultural'
+  if (s === 'narrative' || s.includes('故事') || s.includes('叙事')) return 'narrative'
+  if (stage === 'origin') return 'origin'
+  if (stage === 'translation') return 'translation'
+  if (stage === 'diffusion') return 'cultural'
+  return 'narrative'
 }
-function stageColor(st?: string): string {
-  return (STAGE_META[st || 'mention'] || STAGE_META.mention).color
+
+function pointDimension(pt: GeoMapPoint): GeoDimension {
+  return normalizeDimensionKey(pt.dimension, pt.stage_type)
 }
-function stageTint(st?: string): string {
-  return (STAGE_META[st || 'mention'] || STAGE_META.mention).tint
+
+function dimLabel(raw?: string): string {
+  return DIMENSION_META[normalizeDimensionKey(raw)].label
+}
+function dimShortLabel(raw?: string): string {
+  return DIMENSION_META[normalizeDimensionKey(raw)].short
+}
+function dimColor(raw?: string): string {
+  return DIMENSION_META[normalizeDimensionKey(raw)].color
+}
+function dimTint(raw?: string): string {
+  return DIMENSION_META[normalizeDimensionKey(raw)].tint
+}
+
+function routeKey(rt: GeoMapRoute): string {
+  return `${rt.from_id}-${rt.to_id}-${rt.order ?? 0}-${rt.label}`
 }
 
 const allFigures = computed(() => {
@@ -301,21 +437,42 @@ const allFigures = computed(() => {
   return Array.from(set)
 })
 
-const availableStages = computed(() => {
-  const counts: Record<string, number> = {}
-  for (const p of props.mapData.points || []) {
-    const key = STAGE_META[p.stage_type || 'mention'] ? (p.stage_type || 'mention') : 'mention'
-    counts[key] = (counts[key] || 0) + 1
+const availableDimensions = computed(() => {
+  const counts: Record<GeoDimension, number> = {
+    origin: 0,
+    narrative: 0,
+    evolution: 0,
+    translation: 0,
+    cultural: 0,
   }
-  return Object.entries(STAGE_META)
-    .filter(([k]) => (counts[k] || 0) > 0)
-    .map(([k, meta]) => ({ key: k, label: meta.label, color: meta.color, count: counts[k] }))
+  for (const p of props.mapData.points || []) {
+    counts[pointDimension(p)] += 1
+  }
+  return ALL_DIM_KEYS.filter((k) => counts[k] > 0).map((k) => ({
+    key: k,
+    ...DIMENSION_META[k],
+    count: counts[k],
+  }))
 })
 
+const allDimensionsEnabled = computed(() => {
+  return availableDimensions.value.every((d) => enabledDimensions.value.includes(d.key))
+})
+
+function matchesEra(pt: GeoMapPoint): boolean {
+  if (activeEra.value === 'all') return true
+  const yr = pt.year
+  if (!yr) return false
+  if (activeEra.value === 'pre1900') return yr < 1900
+  if (activeEra.value === '1900_1949') return yr >= 1900 && yr <= 1949
+  return yr >= 1950
+}
+
 const filteredPoints = computed(() => {
+  const activeDims = new Set(enabledDimensions.value)
   return (props.mapData.points || []).filter((p) => {
-    const st = STAGE_META[p.stage_type || 'mention'] ? (p.stage_type || 'mention') : 'mention'
-    if (activeStage.value && st !== activeStage.value) return false
+    if (!activeDims.has(pointDimension(p))) return false
+    if (!matchesEra(p)) return false
     if (activeFigure.value && !(p.figures || []).includes(activeFigure.value)) return false
     return true
   })
@@ -327,7 +484,13 @@ const orderedRoutes = computed(() => {
 
 const visibleRoutes = computed(() => {
   const allowedIds = new Set(filteredPoints.value.map((p) => p.id))
-  const list = orderedRoutes.value.filter((r) => allowedIds.has(r.from_id) && allowedIds.has(r.to_id))
+  const activeDims = new Set(enabledDimensions.value)
+  const list = orderedRoutes.value.filter(
+    (r) =>
+      allowedIds.has(r.from_id) &&
+      allowedIds.has(r.to_id) &&
+      activeDims.has(normalizeDimensionKey(r.route_type))
+  )
   if (playbackStep.value >= 0) {
     const activeIds = new Set(timelineSteps.value.slice(0, playbackStep.value + 1).map((s) => s.point.id))
     return list.filter((r) => activeIds.has(r.from_id) && activeIds.has(r.to_id))
@@ -366,6 +529,43 @@ const selectedIndex = computed(() => filteredPoints.value.findIndex((p) => p.id 
 const selectedPoint = computed(() =>
   selectedIndex.value >= 0 ? filteredPoints.value[selectedIndex.value] : null
 )
+const selectedRoute = computed(() =>
+  activeRouteKey.value ? visibleRoutes.value.find((r) => routeKey(r) === activeRouteKey.value) || null : null
+)
+
+const pointRelatedRoutes = computed(() => {
+  if (!selectedPoint.value) return []
+  const pid = selectedPoint.value.id
+  return visibleRoutes.value.filter((r) => r.from_id === pid || r.to_id === pid).slice(0, 4)
+})
+
+function buildFallbackEvidence(pt: GeoMapPoint): GeoEvidenceItem[] {
+  if (pt.evidences && pt.evidences.length) return pt.evidences
+  if (!pt.document_id) return []
+  return [
+    {
+      document_id: pt.document_id,
+      filename: pt.filename || '关联文献',
+      page_index: pt.page_index ?? Math.max(0, (pt.page_number || 1) - 1),
+      page_number: pt.page_number || 1,
+      block_id: pt.block_id || '',
+      excerpt: pt.excerpt || pt.event_summary || '',
+      orig_excerpt: pt.orig_excerpt || '',
+    },
+  ]
+}
+
+const selectedPointEvidences = computed(() => {
+  return selectedPoint.value ? buildFallbackEvidence(selectedPoint.value) : []
+})
+
+const selectedRouteEvidences = computed(() => {
+  if (!selectedRoute.value) return []
+  if (selectedRoute.value.evidences?.length) return selectedRoute.value.evidences
+  const pts = props.mapData.points || []
+  const tgt = pts.find((p) => p.id === selectedRoute.value!.to_id)
+  return tgt ? buildFallbackEvidence(tgt) : []
+})
 
 function pointName(id: string): string {
   return (props.mapData.points || []).find((p) => p.id === id)?.name || id
@@ -436,7 +636,6 @@ function buildTileLayers(kind: BasemapKind): L.Layer[] {
   }
 
   if (kind === 'amap_vec') {
-    // AutoNavi vector tiles only serve non-empty tiles at z >= 3; minNativeZoom=3 ensures z=2 scales z=3 cleanly
     return [
       attachGuards(
         L.tileLayer(
@@ -473,7 +672,6 @@ function buildTileLayers(kind: BasemapKind): L.Layer[] {
     return [sat, road]
   }
 
-  // Esri ArcGIS World Street Map works reliably in both mainland China and overseas networks (WGS-84)
   return [
     attachGuards(
       L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
@@ -510,61 +708,63 @@ function renderOverlays(shouldFit = true) {
     posMap.set(pt.id, displayLatLng(pt))
   })
 
-  // 1. Draw directional curved routes underneath pins
-  visibleRoutes.value.forEach((rt, rIdx) => {
-    const a = posMap.get(rt.from_id)
-    const b = posMap.get(rt.to_id)
-    if (!a || !b) return
-    const isRouteFocus = activeRouteKey.value === `${rt.from_id}-${rt.to_id}`
-    const routeColor = rt.route_type === 'translation' ? '#2563eb' : rt.route_type === 'narrative' ? '#059669' : '#7c3aed'
-    const arcPts = buildCurvedArc(a, b, rIdx % 2 === 0 ? 1 : -1)
+  // 1. Draw directional curved routes underneath pins when showRoutes is checked
+  if (showRoutes.value) {
+    visibleRoutes.value.forEach((rt, rIdx) => {
+      const a = posMap.get(rt.from_id)
+      const b = posMap.get(rt.to_id)
+      if (!a || !b) return
+      const rKey = routeKey(rt)
+      const isRouteFocus = activeRouteKey.value === rKey
+      const routeColor = dimColor(rt.route_type)
+      const arcPts = buildCurvedArc(a, b, rIdx % 2 === 0 ? 1 : -1)
 
-    // Soft halo under arc
-    L.polyline(arcPts, {
-      color: '#ffffff',
-      weight: isRouteFocus ? 6 : 4,
-      opacity: 0.65,
-    }).addTo(overlayGroup!)
+      L.polyline(arcPts, {
+        color: '#ffffff',
+        weight: isRouteFocus ? 6.5 : 4,
+        opacity: 0.72,
+      }).addTo(overlayGroup!)
 
-    // Animated dashed directional arc
-    const line = L.polyline(arcPts, {
-      color: routeColor,
-      weight: isRouteFocus ? 3.4 : 2.4,
-      opacity: isRouteFocus ? 0.98 : 0.84,
-      dashArray: '8 6',
-      className: 'geo-arc-flow',
+      const line = L.polyline(arcPts, {
+        color: routeColor,
+        weight: isRouteFocus ? 3.8 : 2.5,
+        opacity: isRouteFocus ? 1 : 0.85,
+        dashArray: '8 6',
+        className: 'geo-arc-flow',
+      })
+      const tipParts = [
+        `#${rt.order || rIdx + 1} ${pointName(rt.from_id)} → ${pointName(rt.to_id)}`,
+        `[${dimLabel(rt.route_type)}] ${rt.label}`,
+        rt.time_label ? `时间：${rt.time_label}` : '',
+        rt.actor ? `人物/译者：${rt.actor}` : '',
+      ].filter(Boolean)
+      line.bindTooltip(escHtml(tipParts.join(' | ')), { sticky: true, direction: 'top' })
+      line.on('click', () => focusRoute(rt))
+      line.addTo(overlayGroup!)
+
+      const midIdx = Math.floor(arcPts.length * 0.56)
+      const p1 = arcPts[Math.max(0, midIdx - 1)]
+      const p2 = arcPts[Math.min(arcPts.length - 1, midIdx + 1)]
+      const angleDeg = (Math.atan2(p2[1] - p1[1], p2[0] - p1[0]) * 180) / Math.PI
+      const arrowIcon = L.divIcon({
+        className: 'geo-arc-badge-wrap',
+        html: `<div class="geo-arc-arrow" style="--arc-color:${routeColor};transform:rotate(${angleDeg - 90}deg)">▲</div>`,
+        iconSize: [16, 16],
+        iconAnchor: [8, 8],
+      })
+      L.marker(arcPts[midIdx], { icon: arrowIcon, interactive: false }).addTo(overlayGroup!)
     })
-    const tipParts = [
-      `#${rt.order || rIdx + 1} ${pointName(rt.from_id)} → ${pointName(rt.to_id)}`,
-      rt.time_label ? `时间：${rt.time_label}` : '',
-      rt.label,
-      rt.actor ? `人物/译者：${rt.actor}` : '',
-    ].filter(Boolean)
-    line.bindTooltip(escHtml(tipParts.join(' | ')), { sticky: true, direction: 'top' })
-    line.on('click', () => focusRoute(rt))
-    line.addTo(overlayGroup!)
+  }
 
-    // Directional arrow + order badge along the curve midpoint
-    const midIdx = Math.floor(arcPts.length * 0.56)
-    const p1 = arcPts[Math.max(0, midIdx - 1)]
-    const p2 = arcPts[Math.min(arcPts.length - 1, midIdx + 1)]
-    const angleDeg = (Math.atan2(p2[1] - p1[1], p2[0] - p1[0]) * 180) / Math.PI
-    const arrowIcon = L.divIcon({
-      className: 'geo-arc-badge-wrap',
-      html: `<div class="geo-arc-arrow" style="--arc-color:${routeColor};transform:rotate(${angleDeg - 90}deg)">▲</div>`,
-      iconSize: [16, 16],
-      iconAnchor: [8, 8],
-    })
-    L.marker(arcPts[midIdx], { icon: arrowIcon, interactive: false }).addTo(overlayGroup!)
-  })
-
-  // 2. Draw stage-colored numbered pins with optional year pill
+  // 2. Draw dimension-colored numbered pins with toggleable text labels
   pts.forEach((pt, idx) => {
     const coords = posMap.get(pt.id)!
-    const isAct = selectedId.value === pt.id
+    const isAct = !activeRouteKey.value && selectedId.value === pt.id
     const isDimmed = visitedSet !== null && !visitedSet.has(pt.id)
-    const color = stageColor(pt.stage_type)
+    const dimKey = pointDimension(pt)
+    const color = dimColor(dimKey)
     const yrBadge = pt.year ? `<span class="geo-pin-yr">${pt.year}</span>` : ''
+    const lblHtml = showLabels.value ? `<span class="geo-pin-lbl">${escHtml(pt.name)}${yrBadge}</span>` : ''
 
     if (!isDimmed) latLngs.push(coords)
 
@@ -572,7 +772,7 @@ function renderOverlays(shouldFit = true) {
       className: 'geo-pin-wrapper',
       html: `<div class="geo-pin${isAct ? ' is-active' : ''}${isDimmed ? ' is-dim' : ''}" style="--pin-color:${color}">
         <span class="geo-pin-dot"><span class="geo-pin-num">${idx + 1}</span></span>
-        <span class="geo-pin-lbl">${escHtml(pt.name)}${yrBadge}</span>
+        ${lblHtml}
       </div>`,
       iconSize: [0, 0],
       iconAnchor: [12, 12],
@@ -581,7 +781,7 @@ function renderOverlays(shouldFit = true) {
     const marker = L.marker(coords, {
       icon,
       zIndexOffset: isAct ? 800 : isDimmed ? -200 : 100,
-      title: `${pt.name} (${pt.modern_name})`,
+      title: `${pt.name} (${dimLabel(dimKey)})`,
     })
     marker.on('click', () => {
       activeRouteKey.value = ''
@@ -600,6 +800,40 @@ function renderOverlays(shouldFit = true) {
   }
 }
 
+function toggleDimension(key: GeoDimension) {
+  stopPlayback()
+  playbackStep.value = -1
+  if (enabledDimensions.value.includes(key)) {
+    if (enabledDimensions.value.length > 1) {
+      enabledDimensions.value = enabledDimensions.value.filter((k) => k !== key)
+    }
+  } else {
+    enabledDimensions.value = [...enabledDimensions.value, key]
+  }
+  syncSelectionAndRender()
+}
+
+function toggleAllDimensions() {
+  stopPlayback()
+  playbackStep.value = -1
+  enabledDimensions.value = [...ALL_DIM_KEYS]
+  activeEra.value = 'all'
+  activeFigure.value = ''
+  syncSelectionAndRender()
+}
+
+function syncSelectionAndRender() {
+  if (filteredPoints.value.length && !filteredPoints.value.some((p) => p.id === selectedId.value)) {
+    selectedId.value = filteredPoints.value[0].id
+  } else if (!filteredPoints.value.length) {
+    selectedId.value = ''
+  }
+  if (activeRouteKey.value && !visibleRoutes.value.some((r) => routeKey(r) === activeRouteKey.value)) {
+    activeRouteKey.value = ''
+  }
+  renderOverlays(true)
+}
+
 function setBasemap(kind: BasemapKind) {
   if (basemap.value === kind) return
   basemap.value = kind
@@ -608,14 +842,10 @@ function setBasemap(kind: BasemapKind) {
   renderOverlays(false)
 }
 
-function setStageFilter(stage: string) {
-  stopPlayback()
-  playbackStep.value = -1
-  activeStage.value = stage
-  if (filteredPoints.value.length && !filteredPoints.value.some((p) => p.id === selectedId.value)) {
-    selectedId.value = filteredPoints.value[0].id
-  }
-  renderOverlays(true)
+function clearSelection() {
+  activeRouteKey.value = ''
+  selectedId.value = ''
+  renderOverlays(false)
 }
 
 function showAllAndReset() {
@@ -647,15 +877,15 @@ function focusPoint(pt: GeoMapPoint) {
 function focusRoute(rt: GeoMapRoute) {
   stopPlayback()
   playbackStep.value = -1
-  activeRouteKey.value = `${rt.from_id}-${rt.to_id}`
+  activeRouteKey.value = routeKey(rt)
+  selectedId.value = ''
   const pts = props.mapData.points || []
   const a = pts.find((p) => p.id === rt.from_id)
   const b = pts.find((p) => p.id === rt.to_id)
-  if (b) selectedId.value = b.id
   renderOverlays(false)
   if (mapInstance && a && b) {
     mapInstance.flyToBounds(L.latLngBounds([displayLatLng(a), displayLatLng(b)]), {
-      padding: [65, 65],
+      padding: [70, 70],
       maxZoom: 8,
       duration: 0.5,
     })
@@ -711,13 +941,31 @@ function togglePlayback() {
   }, 2400)
 }
 
-function emitJump(pt: GeoMapPoint) {
-  if (!pt.document_id) return
+function emitJumpObj(ev: { document_id?: string; page_index?: number; page_number?: number; block_id?: string }) {
+  if (!ev.document_id) return
   emit('jump', {
-    document_id: pt.document_id,
-    page_index: pt.page_index ?? Math.max(0, (pt.page_number || 1) - 1),
-    block_id: pt.block_id || '',
+    document_id: ev.document_id,
+    page_index: ev.page_index ?? Math.max(0, (ev.page_number || 1) - 1),
+    block_id: ev.block_id || '',
   })
+}
+
+function askAgentAboutPoint(pt: GeoMapPoint) {
+  const dimName = dimLabel(pointDimension(pt))
+  const figHint = pt.figures?.length ? `（关联人物/译者：${pt.figures.join('、')}）` : ''
+  const timeHint = pt.time_label || (pt.year ? `${pt.year}年` : '')
+  const q = `请结合知识库相关原文与翻译文献，深入考证地理节点「${pt.name}」（今${pt.modern_name}${timeHint ? `，${timeHint}` : ''}）${figHint}在【${dimName}】层面的具体文献依据、故事/母题演变细节及其文化传译意义。`
+  emit('ask-agent', q)
+}
+
+function askAgentAboutRoute(rt: GeoMapRoute) {
+  const srcName = pointName(rt.from_id)
+  const tgtName = pointName(rt.to_id)
+  const dimName = dimLabel(rt.route_type)
+  const actorHint = rt.actor ? `（人物/译者：${rt.actor}）` : ''
+  const workHint = rt.work ? `、文献《${rt.work}》` : ''
+  const q = `请结合知识库全文与翻译文本，深入分析从「${srcName}」到「${tgtName}」的【${dimName}】路径（${rt.label}）${actorHint}${workHint}，梳理其真实发生时间、故事演绎或跨语种传译演变脉络并列明具体依据。`
+  emit('ask-agent', q)
 }
 
 async function toggleFullscreen() {
@@ -753,13 +1001,14 @@ function initMap() {
   }
 }
 
-watch(activeFigure, () => {
+watch([activeFigure, activeEra], () => {
   stopPlayback()
   playbackStep.value = -1
-  if (filteredPoints.value.length && !filteredPoints.value.some((p) => p.id === selectedId.value)) {
-    selectedId.value = filteredPoints.value[0].id
-  }
-  renderOverlays(true)
+  syncSelectionAndRender()
+})
+
+watch([showRoutes, showLabels], () => {
+  renderOverlays(false)
 })
 
 watch(
@@ -767,7 +1016,8 @@ watch(
   async () => {
     stopPlayback()
     playbackStep.value = -1
-    activeStage.value = ''
+    enabledDimensions.value = [...ALL_DIM_KEYS]
+    activeEra.value = 'all'
     activeFigure.value = ''
     activeRouteKey.value = ''
     selectedId.value = props.mapData.points?.[0]?.id || ''
@@ -912,14 +1162,20 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid #e2e8f0;
 }
 
-.stage-pills {
+.dh-layers-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
 }
 
-.stage-pill {
+.filter-grp-lbl {
+  font-size: 11.5px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.dh-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -927,16 +1183,29 @@ onBeforeUnmount(() => {
   padding: 0 9px;
   border-radius: 999px;
   font-size: 11.5px;
-  color: #475569;
+  color: #64748b;
   background: #ffffff;
   border: 1px solid #e2e8f0;
+  opacity: 0.72;
+  transition: all 0.15s ease;
 }
 
-.stage-pill.on {
+.dh-chip.on {
+  opacity: 1;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.dh-chip.all.on {
   background: #eff6ff;
   border-color: #2563eb;
   color: #1d4ed8;
-  font-weight: 600;
+}
+
+.dh-chip em {
+  font-style: normal;
+  font-size: 10.5px;
+  opacity: 0.8;
 }
 
 .st-dot {
@@ -945,15 +1214,25 @@ onBeforeUnmount(() => {
   border-radius: 50%;
 }
 
-.figure-filter {
+.dh-controls-row {
   display: flex;
   align-items: center;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.fig-lbl {
+.toggle-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11.5px;
-  color: #64748b;
+  color: #334155;
+  cursor: pointer;
+  user-select: none;
+}
+
+.toggle-chk input {
+  accent-color: #2563eb;
 }
 
 .fig-select {
@@ -964,18 +1243,18 @@ onBeforeUnmount(() => {
   background: #ffffff;
   font-size: 11.5px;
   color: #334155;
-  max-width: 170px;
+  max-width: 155px;
 }
 
 .geo-canvas-wrap {
   position: relative;
   width: 100%;
-  height: 380px;
+  height: 400px;
   background: #e2e8f0;
 }
 
 .geo-card.tall .geo-canvas-wrap {
-  height: 460px;
+  height: 480px;
 }
 
 .geo-card.fullscreen .geo-canvas-wrap {
@@ -1004,53 +1283,23 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.map-legend-chip {
-  position: absolute;
-  left: 52px;
-  top: 10px;
-  z-index: 410;
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid #cbd5e1;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
-  font-size: 11px;
-  color: #334155;
-  pointer-events: none;
-}
-
-.map-legend-chip span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.map-legend-chip i {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  display: inline-block;
-}
-
 .geo-focus-card {
   position: absolute;
   right: 12px;
   bottom: 12px;
   z-index: 430;
-  width: min(340px, calc(100% - 24px));
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(8px);
+  width: min(370px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(10px);
   border: 1px solid #cbd5e1;
   border-radius: 10px;
-  padding: 10px 12px;
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.18);
+  padding: 11px 13px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.2);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .focus-top {
@@ -1069,11 +1318,12 @@ onBeforeUnmount(() => {
 }
 
 .focus-num {
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
   color: #ffffff;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -1111,29 +1361,33 @@ onBeforeUnmount(() => {
   font-size: 11px;
 }
 
-.stage-tag {
+.stage-tag,
+.time-pill,
+.conf-pill,
+.src-pill {
   padding: 1px 7px;
   border-radius: 4px;
   font-weight: 600;
 }
 
 .time-pill {
-  padding: 1px 7px;
-  border-radius: 4px;
   background: #fef3c7;
   color: #92400e;
-  font-weight: 600;
 }
 
-.src-pill {
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-weight: 600;
+.conf-pill.direct {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.conf-pill.ctx {
+  background: #f1f5f9;
+  color: #475569;
 }
 
 .src-pill.auth {
-  background: #dcfce7;
-  color: #15803d;
+  background: #ecfdf5;
+  color: #047857;
 }
 
 .src-pill.osm {
@@ -1166,79 +1420,180 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
-.focus-ctx {
+.focus-interp-title {
   margin: 0;
   font-size: 12px;
-  line-height: 1.5;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.focus-ctx {
+  margin: 0;
+  font-size: 11.8px;
+  line-height: 1.52;
   color: #334155;
+  background: #f8fafc;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border-left: 2.5px solid #2563eb;
+}
+
+.focus-work-line {
+  font-size: 11.5px;
+  color: #475569;
+  font-weight: 500;
 }
 
 .focus-coord-line {
   display: flex;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: 10.8px;
   color: #64748b;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-.focus-cite {
+.related-routes-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rr-lbl {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.rr-pill {
+  text-align: left;
+  font-size: 11px;
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid #dbeafe;
+  border-radius: 5px;
+  padding: 3px 7px;
+}
+
+.rr-pill:hover {
+  border-color: #2563eb;
+}
+
+.evidences-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed #cbd5e1;
+}
+
+.ev-box-head {
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+}
+
+.ev-item {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ev-item-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding-top: 6px;
-  border-top: 1px dashed #e2e8f0;
+  gap: 6px;
 }
 
 .cite-doc {
-  font-size: 11.5px;
-  color: #475569;
+  font-size: 11px;
+  color: #1e293b;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.ev-zh {
+  margin: 0;
+  font-size: 11.2px;
+  line-height: 1.45;
+  color: #334155;
+}
+
+.ev-orig {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: #64748b;
+  border-top: 1px dotted #e2e8f0;
+  padding-top: 3px;
+}
+
 .jump-btn {
-  flex-shrink: 0;
-  padding: 3px 8px;
-  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 10.8px;
   font-weight: 600;
-  color: #2563eb;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  border-radius: 6px;
+  background: #2563eb;
+  color: #ffffff;
+  flex-shrink: 0;
 }
 
 .jump-btn:hover {
-  background: #dbeafe;
+  background: #1d4ed8;
 }
 
-/* Playback Timeline Bar */
+.focus-actions {
+  display: flex;
+  padding-top: 2px;
+}
+
+.agent-ask-btn {
+  width: 100%;
+  height: 28px;
+  border-radius: 7px;
+  background: linear-gradient(90deg, #1d4ed8, #4f46e5);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.agent-ask-btn:hover {
+  filter: brightness(1.06);
+}
+
 .playback-bar {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 9px 12px;
-  background: #f8fafc;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: #f1f5f9;
   border-top: 1px solid #e2e8f0;
 }
 
 .pb-controls {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .pb-btn {
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 7px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
   font-size: 11.5px;
   font-weight: 600;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  color: #334155;
 }
 
 .pb-btn.primary {
@@ -1247,48 +1602,46 @@ onBeforeUnmount(() => {
   color: #ffffff;
 }
 
-.pb-btn:hover:not(.primary) {
-  border-color: #2563eb;
-  color: #1d4ed8;
-}
-
 .pb-track {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1 1 280px;
   overflow-x: auto;
-  padding-bottom: 2px;
+  padding: 2px 0;
 }
 
 .pb-node {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px 4px 6px;
+  gap: 5px;
+  padding: 3px 8px 3px 4px;
   border-radius: 999px;
   background: #ffffff;
-  border: 1px solid #e2e8f0;
-  flex-shrink: 0;
-  transition: all 0.15s;
+  border: 1px solid #cbd5e1;
+  font-size: 11px;
+  white-space: nowrap;
+  opacity: 0.78;
 }
 
 .pb-node.visited {
+  opacity: 1;
   border-color: #93c5fd;
   background: #eff6ff;
 }
 
 .pb-node.active {
-  border-color: #2563eb;
-  background: #dbeafe;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.22);
+  opacity: 1;
+  border-color: #1d4ed8;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
 }
 
 .pb-dot {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   border-radius: 50%;
   color: #ffffff;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -1296,31 +1649,25 @@ onBeforeUnmount(() => {
 }
 
 .pb-lbl {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  line-height: 1.15;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .pb-lbl em {
   font-style: normal;
-  font-size: 10px;
-  color: #64748b;
+  color: #92400e;
+  font-size: 10.5px;
 }
 
 .pb-lbl strong {
-  font-size: 11.5px;
   color: #0f172a;
 }
 
-/* Routes Strip */
 .routes-strip {
-  padding: 9px 12px;
-  background: #ffffff;
+  padding: 8px 12px;
+  background: #fafcff;
   border-top: 1px solid #e2e8f0;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
 }
 
 .routes-head {
@@ -1328,7 +1675,8 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  margin-bottom: 6px;
+  font-size: 11.8px;
   color: #1e293b;
 }
 
@@ -1338,60 +1686,63 @@ onBeforeUnmount(() => {
 }
 
 .routes-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 7px;
-  max-height: 160px;
-  overflow-y: auto;
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
 }
 
 .route-card {
+  flex: 0 0 auto;
+  min-width: 235px;
+  max-width: 300px;
   text-align: left;
-  padding: 7px 9px;
+  padding: 7px 10px;
   border-radius: 8px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  transition: all 0.14s;
+  border: 1px solid #dbe4f3;
+  background: #ffffff;
+  transition: all 0.15s;
 }
 
 .route-card:hover,
 .route-card.active {
-  background: #eff6ff;
   border-color: #2563eb;
+  background: #eff6ff;
 }
 
 .rc-top {
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
+  margin-bottom: 3px;
 }
 
 .rc-order {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
-  color: #2563eb;
-  background: #dbeafe;
+  color: #ffffff;
   padding: 1px 5px;
   border-radius: 4px;
 }
 
 .rc-path {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   color: #0f172a;
+}
+
+.rc-dim-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
 }
 
 .rc-time {
   margin-left: auto;
   font-size: 10.5px;
   color: #92400e;
-  background: #fef3c7;
-  padding: 1px 5px;
-  border-radius: 4px;
+  font-weight: 600;
 }
 
 .rc-meta {
@@ -1404,24 +1755,23 @@ onBeforeUnmount(() => {
 
 .rc-rel {
   color: #1d4ed8;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .rc-work {
-  color: #64748b;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 190px;
+  max-width: 170px;
 }
 
 .geo-summary {
-  padding: 8px 12px;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: #334155;
+  padding: 7px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #475569;
   background: #f8fafc;
-  border-top: 1px solid #e2e8f0;
+  border-top: 1px solid #f1f5f9;
 }
 
 .geo-places-bar {
@@ -1430,23 +1780,26 @@ onBeforeUnmount(() => {
   gap: 6px;
   padding: 8px 12px 10px;
   background: #ffffff;
-  border-top: 1px solid #f1f5f9;
+  border-top: 1px solid #e2e8f0;
 }
 
 .place-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px 3px 5px;
+  padding: 3px 9px 3px 4px;
   border-radius: 999px;
-  background: #f8fafc;
   border: 1px solid #e2e8f0;
-  font-size: 12px;
+  background: #f8fafc;
+  font-size: 11.5px;
   color: #334155;
-  transition: all 0.14s;
 }
 
-.place-chip:hover,
+.place-chip:hover {
+  border-color: #93c5fd;
+  background: #f0f7ff;
+}
+
 .place-chip.active {
   background: #eff6ff;
   border-color: #2563eb;
@@ -1470,15 +1823,15 @@ onBeforeUnmount(() => {
   color: #ffffff;
 }
 
+.chip-dim {
+  font-size: 10px;
+  font-weight: 700;
+}
+
 .chip-yr {
   font-size: 10.5px;
   color: #92400e;
   font-weight: 600;
-}
-
-.chip-fig {
-  font-size: 10.5px;
-  color: #64748b;
 }
 
 /* Global un-scoped Leaflet styling */
@@ -1584,13 +1937,10 @@ onBeforeUnmount(() => {
 
 @media (max-width: 680px) {
   .geo-canvas-wrap {
-    height: 310px;
+    height: 320px;
   }
   .geo-card.tall .geo-canvas-wrap {
-    height: 370px;
-  }
-  .map-legend-chip {
-    display: none;
+    height: 390px;
   }
   .geo-focus-card {
     right: 8px;

@@ -282,6 +282,17 @@ export interface KnowledgeGraphData {
 }
 
 export type GeoStageType = 'origin' | 'translation' | 'diffusion' | 'mention'
+export type GeoDimension = 'origin' | 'narrative' | 'evolution' | 'translation' | 'cultural'
+
+export interface GeoEvidenceItem {
+  document_id: string
+  filename: string
+  page_index: number
+  page_number: number
+  block_id: string
+  excerpt: string
+  orig_excerpt?: string
+}
 
 export interface GeoMapPoint {
   id: string
@@ -293,18 +304,23 @@ export interface GeoMapPoint {
   admin_level?: string
   category?: string
   stage_type?: GeoStageType | string
+  dimension?: GeoDimension | string
   year?: number | null
   time_label?: string
   figures?: string[]
   event_summary?: string
+  interpretation?: string
+  confidence?: string
   source?: string
   context?: string
+  evidences?: GeoEvidenceItem[]
   document_id?: string
   filename?: string
   page_index?: number
   page_number?: number
   block_id?: string
   excerpt?: string
+  orig_excerpt?: string
 }
 
 export interface GeoMapRoute {
@@ -315,7 +331,9 @@ export interface GeoMapRoute {
   time_label?: string
   actor?: string
   work?: string
-  route_type?: 'origin' | 'translation' | 'cultural' | 'narrative' | string
+  route_type?: GeoDimension | string
+  interpretation?: string
+  evidences?: GeoEvidenceItem[]
 }
 
 export interface GeoMapData {

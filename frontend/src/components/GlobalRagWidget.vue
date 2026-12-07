@@ -526,6 +526,7 @@
                     v-if="!(store.ragSending && store.streamingRagId === m.id) && m.rag_trace?.geo_map?.points?.length"
                     :map-data="m.rag_trace.geo_map"
                     @jump="onGeoJump"
+                    @ask-agent="onGeoAskAgent"
                   />
 
                   <!-- 4. Retrieved Literature Figures & Page Images Gallery (After Answer) -->
@@ -932,6 +933,10 @@ function doExport(fmt: 'md' | 'html' | 'json') {
 
 function onGeoJump(payload: { document_id: string; page_index: number; block_id: string }) {
   void jumpToSource(payload.document_id, payload.page_index, payload.block_id)
+}
+
+function onGeoAskAgent(prompt: string) {
+  void store.sendGlobalRag(prompt)
 }
 
 async function copyAnswer(id: string, txt: string) {

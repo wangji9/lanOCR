@@ -55,14 +55,15 @@ export function buildRagMarkdownExport(title: string, messages: GlobalRagMessage
         lines.push(`### 时空地理与传播分布：${gm.title}`, '')
         if (gm.timeline_span) lines.push(`> 时间跨度：${gm.timeline_span}`, '')
         if (gm.summary) lines.push(gm.summary, '')
-        lines.push('| 地名 | 现代标准地名 | 时间 | 关联人物 | 经纬度 (WGS-84) | 事件与文献出处 |', '|---|---|---|---|---|---|')
+        lines.push('| 地名 | 现代标准地名 | 维度 | 时间 | 关联人物 | 经纬度 (WGS-84) | 学术阐释与文献出处 |', '|---|---|---|---|---|---|---|')
         for (const pt of gm.points) {
           const srcTxt = pt.filename ? `《${pt.filename}》p.${pt.page_number || 1}` : pt.source || ''
           const figTxt = (pt.figures || []).join('、') || '-'
           const tmTxt = pt.time_label || (pt.year ? `${pt.year}年` : '-')
-          const evTxt = pt.event_summary || pt.context || ''
+          const dimTxt = pt.dimension || pt.stage_type || '-'
+          const evTxt = pt.interpretation || pt.event_summary || pt.context || ''
           lines.push(
-            `| ${pt.name} | ${pt.modern_name} | ${tmTxt} | ${figTxt} | ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)} | ${evTxt} ${srcTxt} |`
+            `| ${pt.name} | ${pt.modern_name} | ${dimTxt} | ${tmTxt} | ${figTxt} | ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)} | ${evTxt} ${srcTxt} |`
           )
         }
         if (gm.routes?.length) {
@@ -70,7 +71,7 @@ export function buildRagMarkdownExport(title: string, messages: GlobalRagMessage
           lines.push('', '**传播路径：**')
           for (const rt of gm.routes) {
             lines.push(
-              `- #${rt.order || '-'} ${pName.get(rt.from_id) || rt.from_id} → ${pName.get(rt.to_id) || rt.to_id}（${rt.time_label || '时间未详'} · ${rt.label}${rt.actor ? ` · 人物：${rt.actor}` : ''}）`
+              `- #${rt.order || '-'} ${pName.get(rt.from_id) || rt.from_id} → ${pName.get(rt.to_id) || rt.to_id}（${rt.time_label || '时间未详'} · ${rt.label}${rt.actor ? ` · 人物：${rt.actor}` : ''}）${rt.interpretation ? `：${rt.interpretation}` : ''}`
             )
           }
         }
