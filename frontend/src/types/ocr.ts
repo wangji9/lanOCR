@@ -281,6 +281,8 @@ export interface KnowledgeGraphData {
   edges: KgEdge[]
 }
 
+export type GeoStageType = 'origin' | 'translation' | 'diffusion' | 'mention'
+
 export interface GeoMapPoint {
   id: string
   name: string
@@ -290,6 +292,11 @@ export interface GeoMapPoint {
   country?: string
   admin_level?: string
   category?: string
+  stage_type?: GeoStageType | string
+  year?: number | null
+  time_label?: string
+  figures?: string[]
+  event_summary?: string
   source?: string
   context?: string
   document_id?: string
@@ -303,12 +310,19 @@ export interface GeoMapPoint {
 export interface GeoMapRoute {
   from_id: string
   to_id: string
+  order?: number
   label: string
+  time_label?: string
+  actor?: string
+  work?: string
+  route_type?: 'origin' | 'translation' | 'cultural' | 'narrative' | string
 }
 
 export interface GeoMapData {
   title: string
   summary?: string
+  timeline_span?: string
+  key_figures?: string[]
   points: GeoMapPoint[]
   routes: GeoMapRoute[]
 }

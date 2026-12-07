@@ -111,6 +111,8 @@ export const useOcrStore = defineStore('ocr', () => {
   const summaryLoading = ref(false)
   const docGeoMap = ref<GeoMapData | null>(null)
   const docGeoLoading = ref(false)
+  const libraryGeoAtlas = ref<GeoMapData | null>(null)
+  const libraryAtlasLoading = ref(false)
 
   const chatMessages = ref<ChatMessage[]>([])
   const chatSending = ref(false)
@@ -787,6 +789,7 @@ export const useOcrStore = defineStore('ocr', () => {
     chatMessages.value = []
     summariesByScope.value = { document: [], page: [], section: [] }
     docGeoMap.value = null
+    libraryGeoAtlas.value = null
     aiProfiles.value = []
     ragSessions.value = []
     activeRagSessionId.value = ''
@@ -806,6 +809,18 @@ export const useOcrStore = defineStore('ocr', () => {
     await Promise.all(tasks)
     connectEvents()
     if (!healthTimer) healthTimer = window.setInterval(refreshHealth, 15000)
+  }
+
+  async function loadLibraryGeoAtlas(force = false) {
+    libraryAtlasLoading.value = true
+    try {
+      const res = await ocrApi.getLibraryGeoAtlas(force)
+      libraryGeoAtlas.value = res.geo_map
+    } catch (err: any) {
+      showError(err?.message || '全库时空传播地图生成失败')
+    } finally {
+      libraryAtlasLoading.value = false
+    }
   }
 
   async function loadDocumentGeoMap(force = false) {
@@ -1299,6 +1314,8 @@ export const useOcrStore = defineStore('ocr', () => {
     summaryLoading,
     docGeoMap,
     docGeoLoading,
+    libraryGeoAtlas,
+    libraryAtlasLoading,
     chatMessages,
     chatSending,
     streamingMsgId,
@@ -1320,6 +1337,7 @@ export const useOcrStore = defineStore('ocr', () => {
     triggerTranslate,
     generateSummaries,
     loadDocumentGeoMap,
+    loadLibraryGeoAtlas,
     sendChat,
     clearChat,
     reprocess,

@@ -258,6 +258,12 @@ class Database:
                     updated_at TEXT NOT NULL,
                     FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS library_geo_atlases (
+                    owner_id TEXT PRIMARY KEY,
+                    atlas_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             # Safe migrations for existing databases
@@ -1686,6 +1692,34 @@ class Database:
                 (document_id, json.dumps(geo_map, ensure_ascii=False), utc_now()),
             )
         return geo_map
+
+    def get_library_geo_atlas(self, owner_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT atlas_json FROM library_geo_atlases WHERE owner_id = ?",
+                (owner_id,),
+            ).fetchone()
+        if not row or not row["atlas_json"]:
+            return None
+        try:
+            data = json.loads(row["atlas_json"])
+            return data if isinstance(data, dict) else None
+        except json.JSONDecodeError:
+            return None
+
+    def save_library_geo_atlas(self, owner_id: str, atlas: dict[str, Any]) -> dict[str, Any]:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO library_geo_atlases (owner_id, atlas_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(owner_id) DO UPDATE SET
+                    atlas_json = excluded.atlas_json,
+                    updated_at = excluded.updated_at
+                """,
+                (owner_id, json.dumps(atlas, ensure_ascii=False), utc_now()),
+            )
+        return atlas
 
 
 db = Database()

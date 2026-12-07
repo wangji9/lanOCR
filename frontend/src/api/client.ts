@@ -586,6 +586,13 @@ export const ocrApi = {
     )
   },
 
+  getLibraryGeoAtlas(force = false): Promise<{ geo_map: import('@/types/ocr').GeoMapData }> {
+    const method = force ? 'POST' : 'GET'
+    return request<{ geo_map: import('@/types/ocr').GeoMapData }>(`/ai/library/geo-atlas?force=${force}`, {
+      method,
+    })
+  },
+
   getVramStatus(): Promise<import('@/types/ocr').VramOverview> {
     return request<import('@/types/ocr').VramOverview>('/system/vram')
   },

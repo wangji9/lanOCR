@@ -278,3 +278,21 @@ def refresh_document_geo_map(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"document_id": doc_id, "geo_map": geo_map}
+
+
+@router.get("/library/geo-atlas")
+def get_library_geo_atlas(
+    force: bool = Query(False),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    atlas = ai_service.get_or_build_library_geo_atlas(owner_id=user["id"], force=force)
+    return {"geo_map": atlas}
+
+
+@router.post("/library/geo-atlas")
+def rebuild_library_geo_atlas(
+    force: bool = Query(True),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    atlas = ai_service.get_or_build_library_geo_atlas(owner_id=user["id"], force=force)
+    return {"geo_map": atlas}

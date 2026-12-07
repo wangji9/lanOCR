@@ -28,6 +28,15 @@
             <Icon name="trash" :size="17" />
             删除所选
           </button>
+          <button
+            v-if="store.documents.length"
+            class="btn"
+            :class="{ 'btn-primary': atlasOpen }"
+            @click="toggleLibraryAtlas"
+          >
+            <Icon name="mapPin" :size="17" />
+            {{ atlasOpen ? '收起全库地图' : '全库时空传播地图' }}
+          </button>
           <button class="btn btn-primary" @click="store.goHome()">
             <Icon name="plus" :size="17" />
             上传新文档
@@ -63,6 +72,49 @@
             </span>
           </div>
         </div>
+      </section>
+
+      <!-- Global Knowledge-Base Cultural & Translation Diffusion Atlas -->
+      <section v-if="atlasOpen && store.documents.length" class="atlas-panel">
+        <div class="atlas-head">
+          <div class="atlas-title-block">
+            <h3>全局知识库 · 时空文化与译介传播地图</h3>
+            <p class="atlas-sub">
+              自动串联个人图书馆全部文献的发源地、译介出版中心、人物与时间脉络，支持动画回放传播路径与点击跳转原文
+            </p>
+          </div>
+          <div class="atlas-acts">
+            <button
+              class="btn"
+              :disabled="store.libraryAtlasLoading"
+              @click="askAtlasInRag"
+            >
+              <Icon name="sparkles" :size="16" />
+              智能体深度解读传播史
+            </button>
+            <button
+              class="btn btn-primary"
+              :disabled="store.libraryAtlasLoading"
+              @click="store.loadLibraryGeoAtlas(true)"
+            >
+              {{ store.libraryAtlasLoading ? '全库扫描构建中...' : '刷新全库传播图谱' }}
+            </button>
+          </div>
+        </div>
+
+        <div v-if="store.libraryAtlasLoading && !store.libraryGeoAtlas?.points?.length" class="atlas-loading">
+          正在跨语种扫描馆藏文献年代、人物与地名坐标，并生成传播路径...
+        </div>
+        <div v-else-if="!store.libraryGeoAtlas || !store.libraryGeoAtlas.points?.length" class="atlas-loading">
+          <span>{{ store.libraryGeoAtlas?.summary || '点击“刷新全库传播图谱”扫描个人知识库并构建地图路径' }}</span>
+          <button class="btn btn-primary" @click="store.loadLibraryGeoAtlas(true)">立即构建全库地图</button>
+        </div>
+        <GeoMapCard
+          v-else
+          :map-data="store.libraryGeoAtlas"
+          :tall="true"
+          @jump="onAtlasJump"
+        />
       </section>
 
       <!-- Search + Language / Country / Category / Time Filters -->
@@ -279,10 +331,12 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import Icon from './Icon.vue'
+import GeoMapCard from './GeoMapCard.vue'
 import { useOcrStore } from '@/stores/ocrStore'
 import { STATUS_ZH, type DocumentSummary } from '@/types/ocr'
 
 const store = useOcrStore()
+const atlasOpen = ref(false)
 const brokenThumbs = reactive<Record<string, boolean>>({})
 const editingDoc = ref<DocumentSummary | null>(null)
 const savingMeta = ref(false)
@@ -367,6 +421,22 @@ async function batchDelete() {
     await store.removeDocument(id)
   }
 }
+
+function toggleLibraryAtlas() {
+  atlasOpen.value = !atlasOpen.value
+  if (atlasOpen.value && !store.libraryGeoAtlas && !store.libraryAtlasLoading) {
+    void store.loadLibraryGeoAtlas(false)
+  }
+}
+
+function onAtlasJump(payload: { document_id: string; page_index: number; block_id: string }) {
+  void store.openDocument(payload.document_id, payload.page_index, payload.block_id)
+}
+
+function askAtlasInRag() {
+  store.openGlobalRag('all', [])
+  void store.sendGlobalRag('请结合馆藏全部文献，梳理其中的核心人物、地理起源与多语种译介传播历程，并用地图标注路径与时间节点。')
+}
 </script>
 
 <style scoped>
@@ -399,6 +469,48 @@ async function batchDelete() {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.atlas-panel {
+  border-radius: 14px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  box-shadow: var(--shadow-sm);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.atlas-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.atlas-title-block h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--c-text);
+}
+.atlas-sub {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--c-text-3);
+}
+.atlas-acts {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.atlas-loading {
+  padding: 34px 16px;
+  text-align: center;
+  color: var(--c-text-3);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
 }
 
 .btn-danger-outline {
