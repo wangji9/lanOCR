@@ -1950,7 +1950,12 @@ function renderRoutes() {
       arrowMarker.on('click', () => focusRoute(rt.key))
       arrowMarker.addTo(routeGroup)
 
-      if (rt.count >= 4 || rt.kind === 'chronological' || rt.kind === 'retranslation' || isSelected) {
+      const showRouteTag =
+        isSelected ||
+        (!!focusNode && touchesFocusNode) ||
+        rt.kind === 'chronological' ||
+        rt.kind === 'retranslation'
+      if (showRouteTag) {
         const midPt = arcPts[Math.floor(arcPts.length * 0.5)]
         const badgeIcon = L.divIcon({
           className: 'lz-route-badge-icon',
@@ -2326,13 +2331,15 @@ onMounted(async () => {
   initMap()
   renderAnnualChart()
   renderPatternChart()
-  if (mapElRef.value && typeof ResizeObserver !== 'undefined') {
+  if (typeof ResizeObserver !== 'undefined') {
     resizeObs = new ResizeObserver(() => {
       mapInstance?.invalidateSize()
       chartInstance?.resize()
       patternChartInstance?.resize()
     })
-    resizeObs.observe(mapElRef.value)
+    if (mapElRef.value) resizeObs.observe(mapElRef.value)
+    if (chartElRef.value) resizeObs.observe(chartElRef.value)
+    if (patternChartElRef.value) resizeObs.observe(patternChartElRef.value)
   }
 })
 
@@ -3024,6 +3031,8 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 .lz-chart-wrap {
+  min-width: 0;
+  overflow: hidden;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
