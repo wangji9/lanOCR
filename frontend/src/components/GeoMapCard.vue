@@ -383,8 +383,8 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import type { GeoDimension, GeoEvidenceItem, GeoMapData, GeoMapPoint, GeoMapRoute } from '@/types/ocr'
 import { formatLatLng, wgs84ToGcj02 } from '@/utils/geoTransform'
+import { buildBasemapLayers, type BasemapKind } from '@/utils/leafletBasemaps'
 
-type BasemapKind = 'amap_vec' | 'amap_sat' | 'osm'
 type EraKey = 'all' | 'pre1900' | '1900_1949' | 'post1950'
 
 const ALL_DIM_KEYS: GeoDimension[] = ['origin', 'narrative', 'evolution', 'translation', 'cultural']
@@ -662,70 +662,15 @@ function buildCurvedArc(a: [number, number], b: [number, number], curveSign = 1)
 }
 
 function buildTileLayers(kind: BasemapKind): L.Layer[] {
-  const attachGuards = (layer: L.TileLayer) => {
-    layer.on('tileloadstart', (ev: any) => {
-      if (ev?.tile) {
-        ev.tile.referrerPolicy = 'no-referrer'
-      }
-    })
-    layer.on('tileerror', () => {
-      tileErrCount += 1
-      if (tileErrCount >= 6 && kind !== 'osm') {
-        tileWarning.value = '高德底图加载受限，已自动切换国际标准底图'
-        setBasemap('osm')
-      } else if (tileErrCount >= 8) {
-        tileWarning.value = '当前网络底图瓦片加载缓慢，坐标点位与传播路径仍可正常交互'
-      }
-    })
-    return layer
-  }
-
-  if (kind === 'amap_vec') {
-    return [
-      attachGuards(
-        L.tileLayer(
-          'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}',
-          {
-            subdomains: ['1', '2', '3', '4'],
-            minNativeZoom: 3,
-            minZoom: 2,
-            maxZoom: 18,
-            attribution: '高德地图',
-          }
-        )
-      ),
-    ]
-  }
-
-  if (kind === 'amap_sat') {
-    const sat = attachGuards(
-      L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}', {
-        subdomains: ['1', '2', '3', '4'],
-        minNativeZoom: 1,
-        minZoom: 2,
-        maxZoom: 18,
-        attribution: '高德卫星',
-      })
-    )
-    const road = L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}', {
-      subdomains: ['1', '2', '3', '4'],
-      minNativeZoom: 3,
-      minZoom: 2,
-      maxZoom: 18,
-      opacity: 0.9,
-    })
-    return [sat, road]
-  }
-
-  return [
-    attachGuards(
-      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
-        minZoom: 2,
-        maxZoom: 18,
-        attribution: 'Esri World Street Map',
-      })
-    ),
-  ]
+  return buildBasemapLayers(kind, () => {
+    tileErrCount += 1
+    if (tileErrCount >= 6 && kind !== 'osm') {
+      tileWarning.value = '高德底图加载受限，已自动切换国际标准底图'
+      setBasemap('osm')
+    } else if (tileErrCount >= 8) {
+      tileWarning.value = '当前网络底图瓦片加载缓慢，坐标点位与传播路径仍可正常交互'
+    }
+  })
 }
 
 function applyTiles() {

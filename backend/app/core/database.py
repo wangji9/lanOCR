@@ -276,6 +276,12 @@ class Database:
                     graph_json TEXT NOT NULL DEFAULT '{}',
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS liaozhai_map_datasets (
+                    owner_id TEXT PRIMARY KEY,
+                    source_filename TEXT NOT NULL DEFAULT '',
+                    rows_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL
+                );
 
                 CREATE TABLE IF NOT EXISTS document_knowledge_graphs (
                     document_id TEXT PRIMARY KEY,
@@ -1832,6 +1838,56 @@ class Database:
                 (document_id, content_hash, json.dumps(graph, ensure_ascii=False), utc_now()),
             )
         return graph
+
+
+    def get_liaozhai_dataset(self, owner_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT source_filename, rows_json, updated_at FROM liaozhai_map_datasets WHERE owner_id = ?",
+                (owner_id,),
+            ).fetchone()
+        if not row or not row["rows_json"]:
+            return None
+        try:
+            rows = json.loads(row["rows_json"])
+            if not isinstance(rows, list):
+                return None
+            return {
+                "source_filename": row["source_filename"] or "",
+                "rows": rows,
+                "updated_at": row["updated_at"] or "",
+            }
+        except json.JSONDecodeError:
+            return None
+
+    def save_liaozhai_dataset(
+        self, owner_id: str, source_filename: str, rows: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        updated = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO liaozhai_map_datasets (owner_id, source_filename, rows_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(owner_id) DO UPDATE SET
+                    source_filename = excluded.source_filename,
+                    rows_json = excluded.rows_json,
+                    updated_at = excluded.updated_at
+                """,
+                (owner_id, source_filename, json.dumps(rows, ensure_ascii=False), updated),
+            )
+        return {
+            "source_filename": source_filename,
+            "rows": rows,
+            "updated_at": updated,
+        }
+
+    def delete_liaozhai_dataset(self, owner_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "DELETE FROM liaozhai_map_datasets WHERE owner_id = ?",
+                (owner_id,),
+            )
 
 
 db = Database()

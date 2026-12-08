@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
 from app.core.auth import require_admin_user, require_current_user
@@ -30,6 +30,7 @@ from app.models.schemas import (
 )
 from app.services.ai_service import ai_service
 from app.services.kg_service import kg_service
+from app.services import liaozhai_service
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -415,6 +416,43 @@ def get_document_knowledge_graph(
     return {"document_id": doc_id, "knowledge_graph": kg}
 
 
+# --- Liaozhai Global Dissemination Story Map Dataset ---
+@router.get("/library/liaozhai-map")
+def get_liaozhai_diffusion_map(
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    return {"dataset": liaozhai_service.get_owner_liaozhai_dataset(user["id"])}
+
+
+@router.post("/library/liaozhai-map/upload")
+async def upload_liaozhai_diffusion_map(
+    file: UploadFile = File(...),
+    mode: str = Form("replace"),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    filename = (file.filename or "dataset.xlsx").strip()
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="上传文件为空")
+    try:
+        dataset = liaozhai_service.upload_owner_liaozhai_dataset(
+            owner_id=user["id"],
+            filename=filename,
+            content=content,
+            mode=mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"dataset": dataset}
+
+
+@router.post("/library/liaozhai-map/reset")
+def reset_liaozhai_diffusion_map(
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    return {"dataset": liaozhai_service.reset_owner_liaozhai_dataset(user["id"])}
+
+
 @router.post("/documents/{doc_id}/kg")
 def rebuild_document_knowledge_graph(
     doc_id: str,
@@ -434,3 +472,40 @@ def rebuild_document_knowledge_graph(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"document_id": doc_id, "knowledge_graph": kg}
+
+
+# --- Liaozhai Global Dissemination Story Map Dataset ---
+@router.get("/library/liaozhai-map")
+def get_liaozhai_diffusion_map(
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    return {"dataset": liaozhai_service.get_owner_liaozhai_dataset(user["id"])}
+
+
+@router.post("/library/liaozhai-map/upload")
+async def upload_liaozhai_diffusion_map(
+    file: UploadFile = File(...),
+    mode: str = Form("replace"),
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    filename = (file.filename or "dataset.xlsx").strip()
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="上传文件为空")
+    try:
+        dataset = liaozhai_service.upload_owner_liaozhai_dataset(
+            owner_id=user["id"],
+            filename=filename,
+            content=content,
+            mode=mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"dataset": dataset}
+
+
+@router.post("/library/liaozhai-map/reset")
+def reset_liaozhai_diffusion_map(
+    user: dict[str, Any] = Depends(require_current_user),
+) -> dict[str, Any]:
+    return {"dataset": liaozhai_service.reset_owner_liaozhai_dataset(user["id"])}

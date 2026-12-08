@@ -1,0 +1,2253 @@
+<template>
+  <div
+    class="lz-card"
+    :class="{
+      'is-fullscreen': isFullscreen,
+      'is-landscape-mobile': isFullscreen && isLandscapeView,
+      'is-clean-hud': cleanHud,
+    }"
+  >
+    <!-- Header Toolbar -->
+    <div class="lz-header">
+      <div class="lz-title-wrap">
+        <span class="lz-badge-icon" aria-hidden="true">🏮</span>
+        <div class="lz-title-block">
+          <div class="lz-title-row">
+            <strong class="lz-title">《聊斋志异》全球传播数字人文地图</strong>
+            <span class="lz-source-pill" :class="{ custom: dataset?.is_custom }">
+              {{ dataset?.is_custom ? '自定义数据表' : '内置完整修订版表' }}
+            </span>
+          </div>
+          <span class="lz-sub">
+            {{ layer === 'publications' ? '当前图层：出版物—出版地（按独立出版物去重）' : '当前图层：子故事—出版地（同出版物重复不复计）' }}
+            · 尺度：{{ effectiveScaleLabel }}（缩放 Lv.{{ mapZoom }}）
+          </span>
+        </div>
+      </div>
+
+      <div class="lz-actions">
+        <button
+          type="button"
+          class="lz-btn lz-btn-mobile-filter"
+          :class="{ active: mobileFiltersOpen }"
+          @click="mobileFiltersOpen = !mobileFiltersOpen"
+        >
+          {{ mobileFiltersOpen ? '收起筛选' : '多维筛选与图层' }}
+        </button>
+
+        <button
+          type="button"
+          class="lz-btn"
+          :class="{ active: uploadPanelOpen }"
+          @click="uploadPanelOpen = !uploadPanelOpen"
+        >
+          上传表格更新
+        </button>
+
+        <div class="lz-basemap-group" role="group" aria-label="底图切换">
+          <button
+            v-for="bm in BASEMAP_OPTIONS"
+            :key="bm.key"
+            type="button"
+            class="lz-seg-btn"
+            :class="{ active: basemap === bm.key }"
+            @click="setBasemap(bm.key)"
+          >
+            {{ bm.label }}
+          </button>
+        </div>
+
+        <button type="button" class="lz-btn" @click="fitVisibleBounds">适配全图</button>
+        <button type="button" class="lz-btn" @click="toggleLandscapeFullscreen">
+          {{ isFullscreen && isLandscapeView ? '退出横屏' : '横屏全览' }}
+        </button>
+        <button type="button" class="lz-btn" @click="toggleFullscreen">
+          {{ isFullscreen ? '退出全屏' : '全屏' }}
+        </button>
+      </div>
+    </div>
+
+    <!-- Spreadsheet Upload & Reset Bar -->
+    <div v-if="uploadPanelOpen" class="lz-upload-bar">
+      <div class="lz-upload-left">
+        <span class="lz-upload-hint">
+          支持上传 `.xlsx`（可含「中文母本 / 外文翻译本 / 外文改编本 / 中文回译本」多工作表或单表）或 `.csv` 更新地图数据。
+          当前数据源：<strong>{{ dataset?.source_filename }}</strong>（{{ dataset?.summary.total_records || 0 }} 条记录）
+        </span>
+      </div>
+      <div class="lz-upload-controls">
+        <label class="lz-radio-pill">
+          <input v-model="uploadMode" type="radio" value="replace" />
+          <span>覆盖替换</span>
+        </label>
+        <label class="lz-radio-pill">
+          <input v-model="uploadMode" type="radio" value="append" />
+          <span>追加合并</span>
+        </label>
+        <label class="lz-btn lz-btn-primary lz-file-label" :class="{ disabled: uploading }">
+          <input
+            ref="fileInputRef"
+            type="file"
+            accept=".xlsx,.csv"
+            class="lz-file-hidden"
+            :disabled="uploading"
+            @change="onFilePicked"
+          />
+          {{ uploading ? '解析入库中...' : '选择表格并更新地图' }}
+        </label>
+        <button
+          v-if="dataset?.is_custom"
+          type="button"
+          class="lz-btn"
+          :disabled="uploading"
+          @click="handleResetDataset"
+        >
+          恢复内置数据
+        </button>
+      </div>
+      <div v-if="uploadStatusMsg" class="lz-upload-status" :class="{ isErr: uploadStatusIsError }">
+        {{ uploadStatusMsg }}
+      </div>
+    </div>
+
+    <!-- Primary Controls Strip: Layer + Scale + Symbol + KPIs -->
+    <div class="lz-controls-strip" :class="{ 'mobile-collapsed': !mobileFiltersOpen }">
+      <div class="lz-control-row">
+        <!-- Layer Switch -->
+        <div class="lz-ctrl-block">
+          <span class="lz-ctrl-label">展示图层</span>
+          <div class="lz-seg-pill">
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: layer === 'publications' }"
+              @click="layer = 'publications'"
+            >
+              出版物—出版地
+            </button>
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: layer === 'stories' }"
+              @click="layer = 'stories'"
+            >
+              子故事—出版地
+            </button>
+          </div>
+        </div>
+
+        <!-- Scale Switch -->
+        <div class="lz-ctrl-block">
+          <span class="lz-ctrl-label">空间尺度</span>
+          <div class="lz-seg-pill">
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: scaleMode === 'auto' }"
+              @click="scaleMode = 'auto'"
+            >
+              自动聚分
+            </button>
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: scaleMode === 'country' }"
+              @click="scaleMode = 'country'"
+            >
+              国家尺度
+            </button>
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: scaleMode === 'city' }"
+              @click="scaleMode = 'city'"
+            >
+              城市尺度
+            </button>
+          </div>
+        </div>
+
+        <!-- Symbol Mode -->
+        <div class="lz-ctrl-block">
+          <span class="lz-ctrl-label">符号样式</span>
+          <div class="lz-seg-pill">
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: symbolMode === 'pie' }"
+              @click="symbolMode = 'pie'"
+            >
+              复合比例饼图
+            </button>
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: symbolMode === 'circle' }"
+              @click="symbolMode = 'circle'"
+            >
+              比例圆符号
+            </button>
+          </div>
+        </div>
+
+        <!-- Live KPI Badges -->
+        <div class="lz-kpi-strip">
+          <span class="lz-kpi"><strong>{{ markerClusters.length }}</strong> 个{{ effectiveScale === 'country' ? '国家' : '城市' }}节点</span>
+          <span class="lz-kpi"><strong>{{ totalMetricCount }}</strong> {{ layer === 'publications' ? '种出版物' : '篇次子故事' }}</span>
+          <span class="lz-kpi"><strong>{{ matchedRawRecords.length }}</strong> 条明细记录</span>
+        </div>
+      </div>
+
+      <!-- Sub-story retrieval bar when in Story Layer -->
+      <div v-if="layer === 'stories'" class="lz-story-search-row">
+        <span class="lz-ctrl-label">子故事检索</span>
+        <input
+          v-model="storyQuery"
+          type="text"
+          class="lz-input lz-story-input"
+          placeholder="搜索子故事中文篇名或外文题名（如：画皮、劳山道士、婴宁、Họa bì...）"
+        />
+        <select v-model="selectedStory" class="lz-select lz-story-select">
+          <option value="">全部子故事（{{ storyOptionStats.length }} 种）</option>
+          <option v-for="st in storyOptionStats.slice(0, 150)" :key="st.name" :value="st.name">
+            {{ st.name }}（{{ st.count }} 出版次）
+          </option>
+        </select>
+        <div class="lz-hot-stories">
+          <button
+            v-for="hot in topHotStories"
+            :key="hot.name"
+            type="button"
+            class="lz-hot-chip"
+            :class="{ active: selectedStory === hot.name }"
+            @click="selectedStory = selectedStory === hot.name ? '' : hot.name"
+          >
+            {{ hot.name }} ({{ hot.count }})
+          </button>
+        </div>
+      </div>
+
+      <!-- 6-Dimension Cross Filter Matrix -->
+      <div class="lz-filter-matrix">
+        <!-- Doc Type Pills -->
+        <div class="lz-doc-types-bar">
+          <span class="lz-ctrl-label">文献类型</span>
+          <div class="lz-doc-pills">
+            <button
+              v-for="dt in DOC_TYPE_CONFIG"
+              :key="dt.key"
+              type="button"
+              class="lz-type-chip"
+              :class="{ active: activeDocTypes.includes(dt.key) }"
+              :style="{
+                '--chip-color': dt.color,
+                '--chip-bg': dt.tint,
+              }"
+              @click="toggleDocType(dt.key)"
+            >
+              <span class="lz-dot" :style="{ background: dt.color }" />
+              <span>{{ dt.label }}</span>
+              <span class="lz-cnt">({{ docTypeCounts[dt.key] || 0 }})</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 5 Dropdown / Search Cross Filters -->
+        <div class="lz-select-grid">
+          <label class="lz-field">
+            <span>语种</span>
+            <select v-model="filterLanguage" class="lz-select">
+              <option value="">全部语种</option>
+              <option v-for="opt in languageOptions" :key="opt.name" :value="opt.name">
+                {{ opt.name }} ({{ opt.count }})
+              </option>
+            </select>
+          </label>
+
+          <label class="lz-field">
+            <span>译者国籍</span>
+            <select v-model="filterNationality" class="lz-select">
+              <option value="">全部国籍</option>
+              <option v-for="opt in nationalityOptions" :key="opt.name" :value="opt.name">
+                {{ opt.name }} ({{ opt.count }})
+              </option>
+            </select>
+          </label>
+
+          <label class="lz-field">
+            <span>作品体裁</span>
+            <select v-model="filterGenre" class="lz-select">
+              <option value="">全部体裁</option>
+              <option v-for="opt in genreOptions" :key="opt.name" :value="opt.name">
+                {{ opt.name }} ({{ opt.count }})
+              </option>
+            </select>
+          </label>
+
+          <label class="lz-field">
+            <span>文献载体</span>
+            <select v-model="filterCarrier" class="lz-select">
+              <option value="">全部载体</option>
+              <option v-for="opt in carrierOptions" :key="opt.name" :value="opt.name">
+                {{ opt.name }} ({{ opt.count }})
+              </option>
+            </select>
+          </label>
+
+          <label class="lz-field lz-field-wide">
+            <span>译者 / 作者</span>
+            <input
+              v-model="filterTranslator"
+              type="text"
+              list="lz-translator-datalist"
+              class="lz-input"
+              placeholder="输入或选择译者/作者（如 Giles, 柴田天马）"
+            />
+            <datalist id="lz-translator-datalist">
+              <option v-for="opt in translatorOptions.slice(0, 120)" :key="opt.name" :value="opt.name">
+                {{ opt.name }} ({{ opt.count }})
+              </option>
+            </datalist>
+          </label>
+
+          <div class="lz-filter-reset-wrap">
+            <button v-if="hasActiveFilters" type="button" class="lz-btn" @click="resetAllFilters">
+              清空筛选
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Interactive Workspace: Map + Side Bibliographic Inspector -->
+    <div class="lz-main-stage" :class="{ 'has-inspector': !!selectedCluster }">
+      <div class="lz-map-pane">
+        <div v-if="tileWarning" class="lz-tile-warn">
+          {{ tileWarning }}
+          <button type="button" class="lz-warn-close" @click="tileWarning = ''">×</button>
+        </div>
+
+        <div ref="mapElRef" class="lz-map-canvas" />
+
+        <!-- Floating Legend Overlay inside map -->
+        <div class="lz-floating-legend">
+          <div class="lz-leg-title">{{ symbolMode === 'pie' ? '文献类型构成（饼图比例）' : '比例圆面积' }}</div>
+          <div class="lz-leg-items">
+            <span v-for="dt in DOC_TYPE_CONFIG" :key="dt.key" class="lz-leg-item">
+              <i :style="{ background: dt.color }" />
+              {{ dt.label }}
+            </span>
+          </div>
+          <div class="lz-leg-note">圆面积 ∝ {{ layer === 'publications' ? '独立出版物频次' : '子故事收录频次' }}</div>
+        </div>
+
+        <div v-if="loading" class="lz-loading-overlay">正在加载《聊斋志异》全球传播数据...</div>
+      </div>
+
+      <!-- Node Click Bibliographic Detail Drawer -->
+      <aside v-if="selectedCluster" class="lz-inspector">
+        <div class="lz-ins-head">
+          <div>
+            <div class="lz-ins-title">
+              {{ selectedCluster.label }}
+              <span class="lz-ins-count">共 {{ selectedCluster.total }} {{ layer === 'publications' ? '种出版物' : '条收录记录' }}</span>
+            </div>
+            <div class="lz-ins-sub">
+              {{ selectedCluster.scale === 'country' ? '国家尺度聚合节点 · 可放大地图至 Lv.4+ 或切至「城市尺度」分解城市' : `所属国家：${selectedCluster.country}` }}
+            </div>
+          </div>
+          <button type="button" class="lz-ins-close" @click="selectedClusterKey = ''">✕</button>
+        </div>
+
+        <!-- Proportion Bar for the clicked node -->
+        <div class="lz-ins-dist">
+          <div class="lz-dist-bar">
+            <span
+              v-for="dt in DOC_TYPE_CONFIG"
+              :key="dt.key"
+              v-show="(selectedCluster.byType[dt.key] || 0) > 0"
+              class="lz-dist-seg"
+              :style="{
+                width: `${((selectedCluster.byType[dt.key] || 0) / Math.max(1, selectedCluster.total)) * 100}%`,
+                background: dt.color,
+              }"
+              :title="`${dt.label}: ${selectedCluster.byType[dt.key] || 0}`"
+            />
+          </div>
+          <div class="lz-dist-labels">
+            <span
+              v-for="dt in DOC_TYPE_CONFIG"
+              :key="dt.key"
+              v-show="(selectedCluster.byType[dt.key] || 0) > 0"
+              class="lz-dist-lbl"
+            >
+              <i :style="{ background: dt.color }" />
+              {{ dt.label }} {{ selectedCluster.byType[dt.key] }}
+            </span>
+          </div>
+        </div>
+
+        <!-- Bibliographic Search inside node -->
+        <div class="lz-ins-search">
+          <input
+            v-model="inspectorSearch"
+            type="text"
+            class="lz-input"
+            placeholder="在当前节点内筛选书名、译者、子故事或出版社..."
+          />
+          <button type="button" class="lz-btn lz-btn-ai" @click="askAgentAboutNode">
+            ✦ 智能体研判此地传播史
+          </button>
+        </div>
+
+        <!-- Literature Cards List -->
+        <div class="lz-ins-list">
+          <template v-if="layer === 'publications'">
+            <div
+              v-for="pub in filteredInspectorPublications"
+              :key="pub.pubId"
+              class="lz-bib-card"
+            >
+              <div class="lz-bib-top">
+                <span class="lz-bib-type" :style="{ background: docTypeTint(pub.rep.doc_type), color: docTypeColor(pub.rep.doc_type) }">
+                  {{ pub.rep.doc_type_label }}
+                </span>
+                <span v-if="pub.rep.year" class="lz-bib-year">{{ pub.rep.year }} 年</span>
+                <span class="lz-bib-badge">{{ pub.rep.language }}</span>
+                <span class="lz-bib-badge">{{ pub.rep.carrier }}</span>
+                <span v-if="pub.rep.genre_raw" class="lz-bib-badge genre">{{ pub.rep.genre_raw }}</span>
+              </div>
+              <div class="lz-bib-work">{{ pub.rep.work_title }}</div>
+              <div class="lz-bib-meta">
+                <span><strong>译者/作者：</strong>{{ pub.rep.translator }}</span>
+                <span v-if="pub.rep.translator_nationality.length">
+                  <strong>国籍：</strong>{{ pub.rep.translator_nationality.join('、') }}
+                </span>
+                <span><strong>出版地：</strong>{{ pub.rep.raw_country }} · {{ pub.rep.raw_city }}</span>
+                <span v-if="pub.rep.publisher !== '未注明'"><strong>出版社：</strong>{{ pub.rep.publisher }}</span>
+                <span v-if="pub.rep.edition !== '未注明'"><strong>版本：</strong>{{ pub.rep.edition }}</span>
+                <span v-if="pub.rep.has_reference !== '未注明'"><strong>参照本：</strong>{{ pub.rep.has_reference }}</span>
+              </div>
+              <div class="lz-bib-stories-foot">
+                <button
+                  type="button"
+                  class="lz-stories-toggle"
+                  @click="togglePubExpand(pub.pubId)"
+                >
+                  {{ expandedPubIds[pub.pubId] ? '收起收录篇目' : `查看收录子故事（${pub.stories.length} 篇）` }}
+                </button>
+                <div v-if="expandedPubIds[pub.pubId]" class="lz-pub-story-list">
+                  <div v-for="st in pub.stories" :key="st.id" class="lz-pub-story-item">
+                    <span class="lz-st-raw">{{ st.raw_story }}</span>
+                    <span v-if="st.story_canonical && st.story_canonical !== st.raw_story" class="lz-st-canon">
+                      [{{ st.story_canonical }}]
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <div
+              v-for="rec in filteredInspectorStories"
+              :key="rec.id"
+              class="lz-bib-card"
+            >
+              <div class="lz-bib-top">
+                <span class="lz-bib-type" :style="{ background: docTypeTint(rec.doc_type), color: docTypeColor(rec.doc_type) }">
+                  {{ rec.doc_type_label }}
+                </span>
+                <span v-if="rec.year" class="lz-bib-year">{{ rec.year }} 年</span>
+                <span class="lz-bib-badge">{{ rec.language }}</span>
+                <span class="lz-bib-badge">{{ rec.carrier }}</span>
+              </div>
+              <div class="lz-bib-story-title">
+                <strong>{{ rec.raw_story }}</strong>
+                <span v-if="rec.story_canonical && rec.story_canonical !== rec.raw_story" class="lz-canon-tag">
+                  规范篇目：{{ rec.story_canonical }}
+                </span>
+              </div>
+              <div class="lz-bib-meta">
+                <span><strong>所载图书/期刊：</strong>{{ rec.work_title }}</span>
+                <span><strong>译者/作者：</strong>{{ rec.translator }}</span>
+                <span><strong>出版地：</strong>{{ rec.raw_country }} · {{ rec.raw_city }}</span>
+                <span v-if="rec.publisher !== '未注明'"><strong>出版社：</strong>{{ rec.publisher }}</span>
+                <span v-if="rec.edition !== '未注明'"><strong>版本：</strong>{{ rec.edition }}</span>
+                <span v-if="rec.genre_raw"><strong>体裁：</strong>{{ rec.genre_raw }}</span>
+                <span v-if="rec.has_reference !== '未注明'"><strong>参照本：</strong>{{ rec.has_reference }}</span>
+              </div>
+            </div>
+          </template>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Horizontal Timeline + Linked ECharts Annual Curve -->
+    <div class="lz-temporal-deck">
+      <div class="lz-timeline-bar">
+        <div class="lz-tl-modes">
+          <div class="lz-seg-pill">
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: temporalMode === 'cumulative' }"
+              @click="temporalMode = 'cumulative'"
+            >
+              累计性传播
+            </button>
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: temporalMode === 'interval' }"
+              @click="temporalMode = 'interval'"
+            >
+              阶段性传播
+            </button>
+          </div>
+
+          <label class="lz-undated-chk">
+            <input v-model="includeUndated" type="checkbox" />
+            <span>含无明确纪年母本/文献</span>
+          </label>
+        </div>
+
+        <div class="lz-tl-playback">
+          <button
+            type="button"
+            class="lz-btn lz-btn-primary"
+            @click="togglePlay"
+          >
+            {{ isPlaying ? '暂停演化' : '▶ 动态播放' }}
+          </button>
+          <button type="button" class="lz-btn" @click="resetTimeline">重置全时段</button>
+        </div>
+
+        <div class="lz-tl-inputs">
+          <label class="lz-yr-box">
+            <span>起始年</span>
+            <input
+              v-model.number="timelineStart"
+              type="number"
+              :min="dataMinYear"
+              :max="timelineEnd"
+              :disabled="temporalMode === 'cumulative'"
+            />
+          </label>
+          <span class="lz-yr-sep">—</span>
+          <label class="lz-yr-box">
+            <span>截止年</span>
+            <input
+              v-model.number="timelineEnd"
+              type="number"
+              :min="temporalMode === 'interval' ? timelineStart : dataMinYear"
+              :max="dataMaxYear"
+            />
+          </label>
+        </div>
+      </div>
+
+      <!-- Sliders -->
+      <div class="lz-slider-row">
+        <span class="lz-slider-edge">{{ dataMinYear }}</span>
+        <div class="lz-sliders-wrap">
+          <input
+            v-if="temporalMode === 'interval'"
+            v-model.number="timelineStart"
+            type="range"
+            :min="dataMinYear"
+            :max="timelineEnd"
+            class="lz-range"
+            aria-label="起始年份滑块"
+          />
+          <input
+            v-model.number="timelineEnd"
+            type="range"
+            :min="temporalMode === 'interval' ? timelineStart : dataMinYear"
+            :max="dataMaxYear"
+            class="lz-range lz-range-end"
+            aria-label="截止年份滑块"
+          />
+        </div>
+        <span class="lz-slider-edge">{{ dataMaxYear }}</span>
+      </div>
+
+      <!-- Linked ECharts Annual Publication Chart -->
+      <div class="lz-chart-wrap">
+        <div class="lz-chart-head">
+          <span class="lz-chart-title">
+            年度{{ layer === 'publications' ? '独立出版物' : '子故事收录' }}数量历时变化折线图（点击年份点可联动跳转地图时间轴）
+          </span>
+          <span class="lz-chart-window">
+            当前统计窗口：{{ temporalMode === 'cumulative' ? `截至 ${timelineEnd} 年` : `${timelineStart} — ${timelineEnd} 年` }}
+          </span>
+        </div>
+        <div ref="chartElRef" class="lz-chart-canvas" />
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import L from 'leaflet'
+import 'leaflet/dist/leaflet.css'
+import * as echarts from 'echarts/core'
+import { LineChart } from 'echarts/charts'
+import {
+  GridComponent,
+  LegendComponent,
+  MarkAreaComponent,
+  MarkLineComponent,
+  TooltipComponent,
+} from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+import type { LiaozhaiDocType, LiaozhaiMapDataset, LiaozhaiMapRecord } from '@/types/ocr'
+import { BASEMAP_OPTIONS, buildBasemapLayers, projectToBasemap, type BasemapKind } from '@/utils/leafletBasemaps'
+
+echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, MarkAreaComponent, MarkLineComponent, CanvasRenderer])
+
+type LayerMode = 'publications' | 'stories'
+type ScaleMode = 'auto' | 'country' | 'city'
+type SymbolMode = 'pie' | 'circle'
+type TemporalMode = 'cumulative' | 'interval'
+
+interface ClusterPubGroup {
+  pubId: string
+  rep: LiaozhaiMapRecord
+  stories: LiaozhaiMapRecord[]
+}
+
+interface MarkerCluster {
+  key: string
+  scale: 'country' | 'city'
+  label: string
+  country: string
+  lat: number
+  lng: number
+  total: number
+  byType: Record<LiaozhaiDocType, number>
+  records: LiaozhaiMapRecord[]
+  publications: ClusterPubGroup[]
+}
+
+const DOC_TYPE_CONFIG: Array<{ key: LiaozhaiDocType; label: string; color: string; tint: string }> = [
+  { key: 'chinese_original', label: '中文母本', color: '#dc2626', tint: '#fee2e2' },
+  { key: 'foreign_translation', label: '外文翻译本', color: '#2563eb', tint: '#dbeafe' },
+  { key: 'foreign_adaptation', label: '外文改编本', color: '#d97706', tint: '#fef3c7' },
+  { key: 'chinese_retranslation', label: '中文回译本', color: '#059669', tint: '#d1fae5' },
+]
+
+const DOC_TYPE_MAP = Object.fromEntries(DOC_TYPE_CONFIG.map((d) => [d.key, d])) as Record<
+  LiaozhaiDocType,
+  { key: LiaozhaiDocType; label: string; color: string; tint: string }
+>
+
+const props = withDefaults(
+  defineProps<{
+    dataset: LiaozhaiMapDataset | null
+    loading?: boolean
+    uploading?: boolean
+    uploadAction?: (file: File, mode: 'replace' | 'append') => Promise<boolean>
+  }>(),
+  { loading: false, uploading: false }
+)
+
+const emit = defineEmits<{
+  (e: 'upload', file: File, mode: 'replace' | 'append'): void
+  (e: 'reset'): void
+  (e: 'ask-agent', prompt: string): void
+}>()
+
+// Map & UI chrome state
+const mapElRef = ref<HTMLElement | null>(null)
+const chartElRef = ref<HTMLElement | null>(null)
+const fileInputRef = ref<HTMLInputElement | null>(null)
+
+const basemap = ref<BasemapKind>('osm')
+const isFullscreen = ref(false)
+const isLandscapeView = ref(false)
+const cleanHud = ref(false)
+const mobileFiltersOpen = ref(false)
+const uploadPanelOpen = ref(false)
+const uploadMode = ref<'replace' | 'append'>('replace')
+const uploadStatusMsg = ref('')
+const uploadStatusIsError = ref(false)
+const tileWarning = ref('')
+const mapZoom = ref(2)
+
+// Core Domain Controls
+const layer = ref<LayerMode>('publications')
+const scaleMode = ref<ScaleMode>('auto')
+const symbolMode = ref<SymbolMode>('pie')
+const temporalMode = ref<TemporalMode>('cumulative')
+const includeUndated = ref(true)
+
+// Temporal Range
+const dataMinYear = computed(() => props.dataset?.summary?.min_year || 1835)
+const dataMaxYear = computed(() => props.dataset?.summary?.max_year || 2022)
+const timelineStart = ref(1835)
+const timelineEnd = ref(2022)
+const isPlaying = ref(false)
+let playTimer: number | null = null
+
+// Sub-story & 6-Dimension Filters
+const storyQuery = ref('')
+const selectedStory = ref('')
+const activeDocTypes = ref<LiaozhaiDocType[]>([
+  'chinese_original',
+  'foreign_translation',
+  'foreign_adaptation',
+  'chinese_retranslation',
+])
+const filterLanguage = ref('')
+const filterTranslator = ref('')
+const filterNationality = ref('')
+const filterGenre = ref('')
+const filterCarrier = ref('')
+
+// Inspector State
+const selectedClusterKey = ref('')
+const inspectorSearch = ref('')
+const expandedPubIds = ref<Record<string, boolean>>({})
+
+let mapInstance: L.Map | null = null
+let tileLayers: L.Layer[] = []
+let overlayGroup: L.LayerGroup | null = null
+let resizeObs: ResizeObserver | null = null
+let chartInstance: echarts.ECharts | null = null
+let tileErrCount = 0
+
+watch(
+  () => [dataMinYear.value, dataMaxYear.value] as const,
+  ([mn, mx]) => {
+    timelineStart.value = mn
+    timelineEnd.value = mx
+  },
+  { immediate: true }
+)
+
+watch(timelineStart, (val) => {
+  if (val > timelineEnd.value) timelineEnd.value = val
+})
+watch(timelineEnd, (val) => {
+  if (val < timelineStart.value && temporalMode.value === 'interval') {
+    timelineStart.value = val
+  }
+})
+
+const effectiveScale = computed<'country' | 'city'>(() => {
+  if (scaleMode.value === 'country') return 'country'
+  if (scaleMode.value === 'city') return 'city'
+  return mapZoom.value >= 4 ? 'city' : 'country'
+})
+
+const effectiveScaleLabel = computed(() => {
+  if (scaleMode.value === 'auto') {
+    return effectiveScale.value === 'country' ? '自动聚分（当前：国家）' : '自动聚分（当前：城市）'
+  }
+  return scaleMode.value === 'country' ? '国家尺度' : '城市尺度'
+})
+
+const allRecords = computed(() => props.dataset?.records || [])
+
+function countOptionField(getter: (r: LiaozhaiMapRecord) => string[]): Array<{ name: string; count: number }> {
+  const m = new Map<string, number>()
+  for (const r of allRecords.value) {
+    for (const v of getter(r)) {
+      if (!v || v === '未注明') continue
+      m.set(v, (m.get(v) || 0) + 1)
+    }
+  }
+  return [...m.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count)
+}
+
+const languageOptions = computed(() => countOptionField((r) => (r.language ? [r.language] : [])))
+const nationalityOptions = computed(() => countOptionField((r) => r.translator_nationality || []))
+const genreOptions = computed(() =>
+  countOptionField((r) => (r.genre_raw ? [r.genre_raw] : r.genre ? [r.genre] : []))
+)
+const carrierOptions = computed(() => countOptionField((r) => (r.carrier ? [r.carrier] : [])))
+const translatorOptions = computed(() => countOptionField((r) => r.translator_list || []))
+
+// Records matching 6D cross-filters + story query (BEFORE temporal window, used for ECharts timeline curve)
+const dimensionFilteredRecords = computed(() => {
+  const docSet = new Set(activeDocTypes.value)
+  const trQ = filterTranslator.value.trim().toLowerCase()
+  const stQ = storyQuery.value.trim().toLowerCase()
+  const selSt = selectedStory.value
+
+  return allRecords.value.filter((r) => {
+    if (!docSet.has(r.doc_type)) return false
+    if (filterLanguage.value && r.language !== filterLanguage.value) return false
+    if (filterNationality.value && !(r.translator_nationality || []).includes(filterNationality.value)) return false
+    if (filterGenre.value && (r.genre_raw || r.genre) !== filterGenre.value) return false
+    if (filterCarrier.value && r.carrier !== filterCarrier.value) return false
+    if (trQ) {
+      const hit =
+        r.translator.toLowerCase().includes(trQ) ||
+        (r.translator_list || []).some((t) => t.toLowerCase().includes(trQ))
+      if (!hit) return false
+    }
+    if (layer.value === 'stories') {
+      if (selSt && r.story_canonical !== selSt) return false
+      if (stQ) {
+        const hitSt =
+          r.raw_story.toLowerCase().includes(stQ) ||
+          r.story_canonical.toLowerCase().includes(stQ) ||
+          r.work_title.toLowerCase().includes(stQ)
+        if (!hitSt) return false
+      }
+    }
+    return true
+  })
+})
+
+const storyOptionStats = computed(() => {
+  const m = new Map<string, Set<string>>()
+  for (const r of allRecords.value) {
+    if (!r.story_canonical) continue
+    if (!m.has(r.story_canonical)) m.set(r.story_canonical, new Set())
+    m.get(r.story_canonical)!.add(r.pub_id)
+  }
+  return [...m.entries()]
+    .map(([name, pubs]) => ({ name, count: pubs.size }))
+    .sort((a, b) => b.count - a.count)
+})
+
+const topHotStories = computed(() => {
+  return storyOptionStats.value
+    .filter((s) => !s.name.includes('全本/总述') && !s.name.includes('选本'))
+    .slice(0, 8)
+})
+
+const docTypeCounts = computed(() => {
+  const counts: Record<LiaozhaiDocType, number> = {
+    chinese_original: 0,
+    foreign_translation: 0,
+    foreign_adaptation: 0,
+    chinese_retranslation: 0,
+  }
+  for (const r of matchedRawRecords.value) {
+    counts[r.doc_type] = (counts[r.doc_type] || 0) + 1
+  }
+  return counts
+})
+
+// Apply temporal window on top of dimensionFilteredRecords
+const matchedRawRecords = computed(() => {
+  const s = timelineStart.value
+  const e = timelineEnd.value
+  return dimensionFilteredRecords.value.filter((r) => {
+    if (r.year == null) return includeUndated.value
+    if (temporalMode.value === 'cumulative') return r.year <= e
+    return r.year >= s && r.year <= e
+  })
+})
+
+const hasActiveFilters = computed(() => {
+  return (
+    activeDocTypes.value.length < 4 ||
+    !!filterLanguage.value ||
+    !!filterTranslator.value ||
+    !!filterNationality.value ||
+    !!filterGenre.value ||
+    !!filterCarrier.value ||
+    !!storyQuery.value ||
+    !!selectedStory.value ||
+    timelineStart.value !== dataMinYear.value ||
+    timelineEnd.value !== dataMaxYear.value
+  )
+})
+
+// Build Geo Clusters according to effectiveScale and Layer deduplication rules
+const markerClusters = computed<MarkerCluster[]>(() => {
+  const sc = effectiveScale.value
+  const buckets = new Map<
+    string,
+    {
+      key: string
+      label: string
+      country: string
+      lat: number
+      lng: number
+      pubGroups: Map<string, ClusterPubGroup>
+      storySeen: Set<string>
+      storyRecords: LiaozhaiMapRecord[]
+    }
+  >()
+
+  for (const r of matchedRawRecords.value) {
+    const key = sc === 'country' ? `C:${r.country_norm}` : `P:${r.country_norm}::${r.city_norm}`
+    const lat = sc === 'country' ? r.country_lat : r.city_lat
+    const lng = sc === 'country' ? r.country_lng : r.city_lng
+    const label = sc === 'country' ? r.country_norm : r.city_norm
+    if (!lat && !lng) continue
+
+    let b = buckets.get(key)
+    if (!b) {
+      b = {
+        key,
+        label,
+        country: r.country_norm,
+        lat,
+        lng,
+        pubGroups: new Map(),
+        storySeen: new Set(),
+        storyRecords: [],
+      }
+      buckets.set(key, b)
+    }
+
+    // Group publications inside bucket
+    let pg = b.pubGroups.get(r.pub_id)
+    if (!pg) {
+      pg = { pubId: r.pub_id, rep: r, stories: [] }
+      b.pubGroups.set(r.pub_id, pg)
+    }
+    pg.stories.push(r)
+
+    // Deduplicate story records inside bucket by (pub_id, story_canonical)
+    const storySig = `${r.pub_id}::${r.story_canonical}`
+    if (!b.storySeen.has(storySig)) {
+      b.storySeen.add(storySig)
+      b.storyRecords.push(r)
+    }
+  }
+
+  const clusters: MarkerCluster[] = []
+  for (const b of buckets.values()) {
+    const byType: Record<LiaozhaiDocType, number> = {
+      chinese_original: 0,
+      foreign_translation: 0,
+      foreign_adaptation: 0,
+      chinese_retranslation: 0,
+    }
+    const pubs = [...b.pubGroups.values()].sort((x, y) => (x.rep.year || 9999) - (y.rep.year || 9999))
+    const stories = [...b.storyRecords].sort((x, y) => (x.year || 9999) - (y.year || 9999))
+
+    if (layer.value === 'publications') {
+      for (const pg of pubs) {
+        byType[pg.rep.doc_type] = (byType[pg.rep.doc_type] || 0) + 1
+      }
+      clusters.push({
+        key: b.key,
+        scale: sc,
+        label: b.label,
+        country: b.country,
+        lat: b.lat,
+        lng: b.lng,
+        total: pubs.length,
+        byType,
+        records: stories,
+        publications: pubs,
+      })
+    } else {
+      for (const st of stories) {
+        byType[st.doc_type] = (byType[st.doc_type] || 0) + 1
+      }
+      clusters.push({
+        key: b.key,
+        scale: sc,
+        label: b.label,
+        country: b.country,
+        lat: b.lat,
+        lng: b.lng,
+        total: stories.length,
+        byType,
+        records: stories,
+        publications: pubs,
+      })
+    }
+  }
+
+  return clusters.sort((a, b) => b.total - a.total)
+})
+
+const totalMetricCount = computed(() =>
+  markerClusters.value.reduce((acc, c) => acc + c.total, 0)
+)
+
+const selectedCluster = computed(() => {
+  if (!selectedClusterKey.value) return null
+  return markerClusters.value.find((c) => c.key === selectedClusterKey.value) || null
+})
+
+const filteredInspectorPublications = computed(() => {
+  const c = selectedCluster.value
+  if (!c) return []
+  const q = inspectorSearch.value.trim().toLowerCase()
+  if (!q) return c.publications
+  return c.publications.filter(
+    (p) =>
+      p.rep.work_title.toLowerCase().includes(q) ||
+      p.rep.translator.toLowerCase().includes(q) ||
+      p.rep.publisher.toLowerCase().includes(q) ||
+      p.stories.some(
+        (s) => s.raw_story.toLowerCase().includes(q) || s.story_canonical.toLowerCase().includes(q)
+      )
+  )
+})
+
+const filteredInspectorStories = computed(() => {
+  const c = selectedCluster.value
+  if (!c) return []
+  const q = inspectorSearch.value.trim().toLowerCase()
+  if (!q) return c.records
+  return c.records.filter(
+    (r) =>
+      r.raw_story.toLowerCase().includes(q) ||
+      r.story_canonical.toLowerCase().includes(q) ||
+      r.work_title.toLowerCase().includes(q) ||
+      r.translator.toLowerCase().includes(q)
+  )
+})
+
+// Annual Curve Series (respecting active layer dedup rule & cross-filters)
+const annualSeriesData = computed(() => {
+  const mn = dataMinYear.value
+  const mx = dataMaxYear.value
+  const yearBuckets = new Map<number, Set<string>>()
+  for (let y = mn; y <= mx; y += 1) yearBuckets.set(y, new Set())
+
+  for (const r of dimensionFilteredRecords.value) {
+    if (r.year == null || r.year < mn || r.year > mx) continue
+    const sig =
+      layer.value === 'publications'
+        ? `${r.pub_id}`
+        : `${r.pub_id}::${r.story_canonical}`
+    yearBuckets.get(r.year)?.add(sig)
+  }
+
+  const years: number[] = []
+  const counts: number[] = []
+  let running = 0
+  const cumulativeCounts: number[] = []
+
+  for (let y = mn; y <= mx; y += 1) {
+    years.push(y)
+    const c = yearBuckets.get(y)?.size || 0
+    counts.push(c)
+    running += c
+    cumulativeCounts.push(running)
+  }
+  return { years, counts, cumulativeCounts }
+})
+
+function docTypeColor(dt: LiaozhaiDocType): string {
+  return DOC_TYPE_MAP[dt]?.color || '#2563eb'
+}
+
+function docTypeTint(dt: LiaozhaiDocType): string {
+  return DOC_TYPE_MAP[dt]?.tint || '#dbeafe'
+}
+
+function toggleDocType(dt: LiaozhaiDocType) {
+  const idx = activeDocTypes.value.indexOf(dt)
+  if (idx >= 0) {
+    if (activeDocTypes.value.length === 1) return
+    activeDocTypes.value = activeDocTypes.value.filter((x) => x !== dt)
+  } else {
+    activeDocTypes.value = [...activeDocTypes.value, dt]
+  }
+}
+
+function togglePubExpand(pubId: string) {
+  expandedPubIds.value = {
+    ...expandedPubIds.value,
+    [pubId]: !expandedPubIds.value[pubId],
+  }
+}
+
+function resetAllFilters() {
+  activeDocTypes.value = [
+    'chinese_original',
+    'foreign_translation',
+    'foreign_adaptation',
+    'chinese_retranslation',
+  ]
+  filterLanguage.value = ''
+  filterTranslator.value = ''
+  filterNationality.value = ''
+  filterGenre.value = ''
+  filterCarrier.value = ''
+  storyQuery.value = ''
+  selectedStory.value = ''
+  resetTimeline()
+}
+
+function resetTimeline() {
+  stopPlay()
+  timelineStart.value = dataMinYear.value
+  timelineEnd.value = dataMaxYear.value
+}
+
+function stopPlay() {
+  if (playTimer != null) {
+    window.clearInterval(playTimer)
+    playTimer = null
+  }
+  isPlaying.value = false
+}
+
+function togglePlay() {
+  if (isPlaying.value) {
+    stopPlay()
+    return
+  }
+  if (timelineEnd.value >= dataMaxYear.value) {
+    timelineEnd.value = Math.max(dataMinYear.value, timelineStart.value)
+  }
+  isPlaying.value = true
+  playTimer = window.setInterval(() => {
+    if (timelineEnd.value >= dataMaxYear.value) {
+      stopPlay()
+      return
+    }
+    // Step cleanly by 2 years so 1835..2022 finishes in ~20s dynamically
+    timelineEnd.value = Math.min(dataMaxYear.value, timelineEnd.value + 2)
+  }, 240)
+}
+
+async function onFilePicked(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  uploadStatusMsg.value = ''
+  uploadStatusIsError.value = false
+  try {
+    let ok = true
+    if (props.uploadAction) {
+      ok = await props.uploadAction(file, uploadMode.value)
+    } else {
+      emit('upload', file, uploadMode.value)
+    }
+    if (ok) {
+      uploadStatusMsg.value = `已成功导入「${file.name}」并重绘地图（模式：${uploadMode.value === 'replace' ? '覆盖替换' : '追加合并'}）。`
+      selectedClusterKey.value = ''
+    } else {
+      uploadStatusIsError.value = true
+      uploadStatusMsg.value = '表格解析或导入失败，请检查表头字段与文件格式'
+    }
+  } catch (err: any) {
+    uploadStatusIsError.value = true
+    uploadStatusMsg.value = err?.message || '表格解析失败'
+  } finally {
+    if (fileInputRef.value) fileInputRef.value.value = ''
+  }
+}
+
+function handleResetDataset() {
+  selectedClusterKey.value = ''
+  uploadStatusMsg.value = ''
+  emit('reset')
+}
+
+function askAgentAboutNode() {
+  const c = selectedCluster.value
+  if (!c) return
+  const sampleTitles = c.publications
+    .slice(0, 6)
+    .map((p) => `${p.rep.year || '无年份'}《${p.rep.work_title}》(${p.rep.translator})`)
+    .join('；')
+  const prompt = `请结合全库数字人文语料与《聊斋志异》全球传播数据，深入分析「${c.label}」节点（${c.scale === 'country' ? '国家' : '城市'}）在 ${
+    temporalMode.value === 'cumulative' ? `截至 ${timelineEnd.value} 年` : `${timelineStart.value}–${timelineEnd.value} 年`
+  } 的《聊斋志异》出版与译介脉络（共 ${c.total} 项，代表书目：${sampleTitles}），重点讨论主要译者、母本/译本/改编本结构及其跨文化传播影响。`
+  emit('ask-agent', prompt)
+}
+
+function buildPieMarkerHtml(cluster: MarkerCluster, maxTotal: number, selected: boolean): string {
+  const ratio = Math.sqrt(Math.max(1, cluster.total) / Math.max(1, maxTotal))
+  const r = Math.round(14 + ratio * 22)
+  const pad = 6
+  const size = (r + pad) * 2
+  const cx = r + pad
+  const cy = r + pad
+
+  let shapes = ''
+  if (symbolMode.value === 'circle') {
+    shapes = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#2563eb" fill-opacity="0.88" stroke="#ffffff" stroke-width="2" />`
+  } else {
+    const slices = DOC_TYPE_CONFIG.filter((d) => (cluster.byType[d.key] || 0) > 0)
+    if (slices.length <= 1) {
+      const col = slices[0]?.color || '#2563eb'
+      shapes = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="0.92" stroke="#ffffff" stroke-width="2" />`
+    } else {
+      let startAngle = -Math.PI / 2
+      for (const s of slices) {
+        const cnt = cluster.byType[s.key] || 0
+        const frac = cnt / Math.max(1, cluster.total)
+        const endAngle = startAngle + frac * Math.PI * 2
+        const x1 = cx + r * Math.cos(startAngle)
+        const y1 = cy + r * Math.sin(startAngle)
+        const x2 = cx + r * Math.cos(endAngle)
+        const y2 = cy + r * Math.sin(endAngle)
+        const largeArc = frac > 0.5 ? 1 : 0
+        shapes += `<path d="M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z" fill="${s.color}" fill-opacity="0.92" stroke="#ffffff" stroke-width="1.4" />`
+        startAngle = endAngle
+      }
+    }
+  }
+
+  const innerR = Math.max(8, Math.min(13, Math.round(r * 0.43)))
+  const halo = selected
+    ? `<circle cx="${cx}" cy="${cy}" r="${r + 4}" fill="none" stroke="#1d4ed8" stroke-width="2.5" stroke-dasharray="4 2" />`
+    : ''
+
+  return `
+    <div class="lz-marker-wrap ${selected ? 'is-selected' : ''}">
+      <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" class="lz-pie-svg">
+        ${halo}
+        ${shapes}
+        <circle cx="${cx}" cy="${cy}" r="${innerR}" fill="#ffffff" fill-opacity="0.94" stroke="#cbd5e1" stroke-width="1" />
+        <text x="${cx}" y="${cy + 3.5}" text-anchor="middle" font-size="${r >= 24 ? 11 : 10}" font-weight="800" fill="#0f172a">${cluster.total}</text>
+      </svg>
+      <div class="lz-marker-pill">${cluster.label}</div>
+    </div>
+  `
+}
+
+function renderMarkers() {
+  if (!mapInstance || !overlayGroup) return
+  overlayGroup.clearLayers()
+  const list = markerClusters.value
+  const maxTotal = list.reduce((mx, c) => Math.max(mx, c.total), 1)
+
+  // Draw largest circles slightly lower or smaller on top so small cities inside same region stay clickable
+  const sortedForPaint = [...list].sort((a, b) => b.total - a.total)
+  for (const c of sortedForPaint) {
+    const [lat, lng] = projectToBasemap(c.lat, c.lng, basemap.value)
+    const ratio = Math.sqrt(Math.max(1, c.total) / Math.max(1, maxTotal))
+    const r = Math.round(14 + ratio * 22)
+    const size = (r + 6) * 2
+    const selected = selectedClusterKey.value === c.key
+
+    const icon = L.divIcon({
+      className: 'lz-div-icon',
+      html: buildPieMarkerHtml(c, maxTotal, selected),
+      iconSize: [size, size + 18],
+      iconAnchor: [size / 2, size / 2],
+    })
+    const marker = L.marker([lat, lng], {
+      icon,
+      zIndexOffset: selected ? 900 : Math.max(0, 400 - c.total),
+    })
+    marker.on('click', () => {
+      selectedClusterKey.value = c.key
+      inspectorSearch.value = ''
+    })
+    marker.bindTooltip(
+      `<strong>${c.label}</strong><br/>${layer.value === 'publications' ? '独立出版物' : '子故事'}：${c.total}`,
+      { direction: 'top', offset: [0, -Math.round(r * 0.8)] }
+    )
+    marker.addTo(overlayGroup)
+  }
+}
+
+function fitVisibleBounds() {
+  if (!mapInstance) return
+  const list = markerClusters.value
+  if (!list.length) {
+    mapInstance.setView([32, 42], 2)
+    return
+  }
+  const coords = list.map((c) => projectToBasemap(c.lat, c.lng, basemap.value) as L.LatLngTuple)
+  if (coords.length === 1) {
+    mapInstance.setView(coords[0], 5)
+    return
+  }
+  const bounds = L.latLngBounds(coords)
+  mapInstance.fitBounds(bounds, { padding: [36, 36], maxZoom: 6 })
+}
+
+function applyTiles() {
+  if (!mapInstance) return
+  for (const ly of tileLayers) mapInstance.removeLayer(ly)
+  tileErrCount = 0
+  tileLayers = buildBasemapLayers(basemap.value, () => {
+    tileErrCount += 1
+    if (tileErrCount >= 6 && basemap.value !== 'osm') {
+      tileWarning.value = '高德底图加载受限，已自动切换国际标准底图'
+      setBasemap('osm')
+    } else if (tileErrCount >= 8) {
+      tileWarning.value = '当前网络底图瓦片加载缓慢，地图符号与文献交互仍可正常使用'
+    }
+  })
+  for (const ly of tileLayers) ly.addTo(mapInstance)
+}
+
+function setBasemap(kind: BasemapKind) {
+  basemap.value = kind
+  applyTiles()
+  renderMarkers()
+}
+
+function initMap() {
+  if (!mapElRef.value || mapInstance) return
+  mapInstance = L.map(mapElRef.value, {
+    center: [32, 35],
+    zoom: 2,
+    minZoom: 2,
+    maxZoom: 16,
+    worldCopyJump: true,
+    zoomControl: true,
+  })
+  overlayGroup = L.layerGroup().addTo(mapInstance)
+  applyTiles()
+  renderMarkers()
+  mapInstance.on('zoomend', () => {
+    if (mapInstance) mapZoom.value = mapInstance.getZoom()
+  })
+}
+
+function renderAnnualChart() {
+  if (!chartElRef.value) return
+  if (!chartInstance) {
+    chartInstance = echarts.init(chartElRef.value)
+    chartInstance.on('click', (params: any) => {
+      const yr = Number(params?.name)
+      if (!Number.isNaN(yr)) {
+        timelineEnd.value = yr
+        if (temporalMode.value === 'interval' && timelineStart.value > yr) {
+          timelineStart.value = yr
+        }
+      }
+    })
+  }
+  const { years, counts } = annualSeriesData.value
+  const sStr = String(temporalMode.value === 'cumulative' ? dataMinYear.value : timelineStart.value)
+  const eStr = String(timelineEnd.value)
+
+  chartInstance.setOption({
+    grid: { top: 22, right: 20, bottom: 24, left: 42 },
+    tooltip: {
+      trigger: 'axis',
+      formatter: (params: any) => {
+        const p = Array.isArray(params) ? params[0] : params
+        return `${p.name} 年<br/>新增${layer.value === 'publications' ? '独立出版物' : '子故事'}：<b>${p.value}</b>`
+      },
+    },
+    xAxis: {
+      type: 'category',
+      data: years.map(String),
+      axisLabel: { color: '#64748b', fontSize: 10 },
+      axisLine: { lineStyle: { color: '#cbd5e1' } },
+    },
+    yAxis: {
+      type: 'value',
+      minInterval: 1,
+      axisLabel: { color: '#64748b', fontSize: 10 },
+      splitLine: { lineStyle: { color: '#f1f5f9' } },
+    },
+    series: [
+      {
+        name: '年度出版数量',
+        type: 'line',
+        data: counts,
+        smooth: 0.25,
+        symbol: 'circle',
+        symbolSize: 5,
+        itemStyle: { color: '#2563eb' },
+        lineStyle: { width: 2, color: '#2563eb' },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: 'rgba(37, 99, 235, 0.25)' },
+            { offset: 1, color: 'rgba(37, 99, 235, 0.02)' },
+          ]),
+        },
+        markArea: {
+          silent: true,
+          itemStyle: { color: 'rgba(37, 99, 235, 0.08)' },
+          data: [[{ xAxis: sStr }, { xAxis: eStr }]],
+        },
+        markLine: {
+          symbol: 'none',
+          lineStyle: { color: '#dc2626', type: 'dashed', width: 1.5 },
+          label: { formatter: `${timelineEnd.value}年`, fontSize: 10, color: '#dc2626' },
+          data: [{ xAxis: eStr }],
+        },
+      },
+    ],
+  })
+}
+
+async function toggleFullscreen() {
+  isFullscreen.value = !isFullscreen.value
+  if (!isFullscreen.value) {
+    isLandscapeView.value = false
+    cleanHud.value = false
+  }
+  await nextTick()
+  mapInstance?.invalidateSize()
+  chartInstance?.resize()
+}
+
+async function toggleLandscapeFullscreen() {
+  if (isFullscreen.value && isLandscapeView.value) {
+    isFullscreen.value = false
+    isLandscapeView.value = false
+    cleanHud.value = false
+  } else {
+    isFullscreen.value = true
+    isLandscapeView.value = true
+    cleanHud.value = true
+  }
+  await nextTick()
+  setTimeout(() => {
+    mapInstance?.invalidateSize()
+    chartInstance?.resize()
+  }, 80)
+}
+
+watch([markerClusters, symbolMode, basemap, selectedClusterKey], () => {
+  renderMarkers()
+})
+
+watch([annualSeriesData, temporalMode, timelineStart, timelineEnd], () => {
+  renderAnnualChart()
+})
+
+watch(
+  () => props.dataset,
+  async () => {
+    await nextTick()
+    renderMarkers()
+    renderAnnualChart()
+    if (markerClusters.value.length) fitVisibleBounds()
+  }
+)
+
+onMounted(async () => {
+  await nextTick()
+  initMap()
+  renderAnnualChart()
+  if (mapElRef.value && typeof ResizeObserver !== 'undefined') {
+    resizeObs = new ResizeObserver(() => {
+      mapInstance?.invalidateSize()
+      chartInstance?.resize()
+    })
+    resizeObs.observe(mapElRef.value)
+  }
+})
+
+onBeforeUnmount(() => {
+  stopPlay()
+  resizeObs?.disconnect()
+  mapInstance?.remove()
+  mapInstance = null
+  chartInstance?.dispose()
+  chartInstance = null
+})
+</script>
+
+<style scoped>
+.lz-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 14px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+.lz-card.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  border-radius: 0;
+  padding: 12px;
+  background: #ffffff;
+  overflow-y: auto;
+}
+.lz-card.is-landscape-mobile {
+  width: 100vh !important;
+  height: 100vw !important;
+  transform: rotate(90deg) translateY(-100%);
+  transform-origin: top left;
+  overflow: hidden;
+  padding: 8px;
+}
+
+.lz-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.lz-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.lz-badge-icon {
+  font-size: 20px;
+  line-height: 1;
+}
+.lz-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.lz-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lz-title {
+  font-size: 15px;
+  color: #0f172a;
+}
+.lz-source-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.lz-source-pill.custom {
+  background: #ecfdf5;
+  color: #047857;
+}
+.lz-sub {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.lz-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.lz-btn {
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.lz-btn:hover {
+  background: #f8fafc;
+}
+.lz-btn.active {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #93c5fd;
+}
+.lz-btn-primary {
+  background: #2563eb;
+  color: #ffffff;
+  border-color: #2563eb;
+}
+.lz-btn-primary:hover {
+  background: #1d4ed8;
+}
+.lz-btn-ai {
+  background: linear-gradient(135deg, #eef2ff, #eff6ff);
+  color: #3730a3;
+  border-color: #c7d2fe;
+}
+.lz-btn-mobile-filter {
+  display: none;
+}
+
+.lz-basemap-group,
+.lz-seg-pill {
+  display: inline-flex;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #f8fafc;
+}
+.lz-seg-btn,
+.lz-seg-item {
+  border: none;
+  background: transparent;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.lz-seg-btn.active,
+.lz-seg-item.active {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+/* Upload Bar */
+.lz-upload-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px dashed #94a3b8;
+}
+.lz-upload-hint {
+  font-size: 12px;
+  color: #475569;
+}
+.lz-upload-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.lz-radio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: #334155;
+  cursor: pointer;
+}
+.lz-file-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.lz-file-hidden {
+  display: none;
+}
+.lz-upload-status {
+  width: 100%;
+  font-size: 12px;
+  color: #047857;
+  font-weight: 600;
+}
+.lz-upload-status.isErr {
+  color: #dc2626;
+}
+
+/* Controls Strip */
+.lz-controls-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+.lz-control-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.lz-ctrl-block {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.lz-ctrl-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+  white-space: nowrap;
+}
+.lz-kpi-strip {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.lz-kpi {
+  font-size: 12px;
+  color: #475569;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+}
+.lz-kpi strong {
+  color: #1d4ed8;
+}
+
+/* Story Search Bar */
+.lz-story-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid #e2e8f0;
+}
+.lz-story-input {
+  min-width: 220px;
+  flex: 1 1 220px;
+}
+.lz-story-select {
+  max-width: 240px;
+}
+.lz-hot-stories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.lz-hot-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  font-size: 11px;
+  color: #334155;
+  cursor: pointer;
+}
+.lz-hot-chip.active {
+  background: #2563eb;
+  color: #ffffff;
+  border-color: #2563eb;
+}
+
+/* 6D Filter Matrix */
+.lz-filter-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid #e2e8f0;
+}
+.lz-doc-types-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.lz-doc-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.lz-type-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  opacity: 0.6;
+}
+.lz-type-chip.active {
+  opacity: 1;
+  background: var(--chip-bg);
+  color: var(--chip-color);
+  border-color: var(--chip-color);
+}
+.lz-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.lz-cnt {
+  font-size: 11px;
+}
+
+.lz-select-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+.lz-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.lz-field span {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+}
+.lz-field-wide {
+  grid-column: span 1;
+}
+.lz-select,
+.lz-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+}
+.lz-filter-reset-wrap {
+  display: flex;
+  align-items: center;
+}
+
+/* Main Stage */
+.lz-main-stage {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+.lz-main-stage.has-inspector {
+  grid-template-columns: minmax(0, 1fr) 390px;
+}
+.lz-map-pane {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid #cbd5e1;
+  min-height: 490px;
+}
+.lz-card.is-fullscreen .lz-map-pane {
+  min-height: 62vh;
+}
+.lz-map-canvas {
+  width: 100%;
+  height: 490px;
+  background: #e2e8f0;
+}
+.lz-card.is-fullscreen .lz-map-canvas {
+  height: 62vh;
+}
+.lz-floating-legend {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 450;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(4px);
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 11px;
+  color: #334155;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+}
+.lz-leg-title {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.lz-leg-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.lz-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.lz-leg-item i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.lz-leg-note {
+  margin-top: 4px;
+  color: #64748b;
+  font-size: 10px;
+}
+.lz-tile-warn {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 500;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  padding: 5px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lz-warn-close {
+  border: none;
+  background: none;
+  font-size: 14px;
+  cursor: pointer;
+}
+.lz-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 600;
+  background: rgba(255, 255, 255, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+/* Bibliographic Inspector */
+.lz-inspector {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  background: #ffffff;
+  height: 490px;
+  overflow: hidden;
+}
+.lz-ins-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+.lz-ins-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: #0f172a;
+}
+.lz-ins-count {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #2563eb;
+}
+.lz-ins-sub {
+  font-size: 11px;
+  color: #64748b;
+  margin-top: 2px;
+}
+.lz-ins-close {
+  border: none;
+  background: #e2e8f0;
+  color: #334155;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.lz-ins-dist {
+  padding: 8px 12px;
+  border-bottom: 1px solid #f1f5f9;
+}
+.lz-dist-bar {
+  display: flex;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #f1f5f9;
+}
+.lz-dist-seg {
+  height: 100%;
+}
+.lz-dist-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: #475569;
+}
+.lz-dist-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.lz-dist-lbl i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.lz-ins-search {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.lz-ins-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.lz-bib-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  padding: 9px 10px;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.lz-bib-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.lz-bib-type {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.lz-bib-year {
+  font-size: 11px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.lz-bib-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #e2e8f0;
+  color: #334155;
+}
+.lz-bib-badge.genre {
+  background: #fef3c7;
+  color: #92400e;
+}
+.lz-bib-work,
+.lz-bib-story-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.4;
+}
+.lz-canon-tag {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #2563eb;
+}
+.lz-bib-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  color: #475569;
+  line-height: 1.45;
+}
+.lz-stories-toggle {
+  margin-top: 2px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1d4ed8;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.lz-pub-story-list {
+  margin-top: 6px;
+  max-height: 170px;
+  overflow-y: auto;
+  border-left: 2px solid #93c5fd;
+  padding-left: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.lz-pub-story-item {
+  font-size: 11px;
+  color: #334155;
+}
+.lz-st-canon {
+  margin-left: 4px;
+  color: #64748b;
+}
+
+/* Temporal Deck & Chart */
+.lz-temporal-deck {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+.lz-timeline-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.lz-tl-modes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.lz-undated-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #475569;
+  cursor: pointer;
+}
+.lz-tl-playback {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.lz-tl-inputs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.lz-yr-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: #475569;
+}
+.lz-yr-box input {
+  width: 66px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  font-size: 12px;
+  text-align: center;
+}
+.lz-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.lz-slider-edge {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  min-width: 34px;
+}
+.lz-sliders-wrap {
+  flex: 1;
+  display: flex;
+  gap: 8px;
+}
+.lz-range {
+  width: 100%;
+  accent-color: #2563eb;
+}
+.lz-chart-wrap {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+.lz-chart-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.lz-chart-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+}
+.lz-chart-window {
+  font-size: 11px;
+  font-weight: 600;
+  color: #2563eb;
+}
+.lz-chart-canvas {
+  width: 100%;
+  height: 155px;
+}
+
+/* Global Leaflet divIcon styling inside scoped component via :deep */
+:deep(.lz-div-icon) {
+  background: transparent;
+  border: none;
+}
+:deep(.lz-marker-wrap) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: pointer;
+}
+:deep(.lz-pie-svg) {
+  filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.25));
+  transition: transform 0.15s ease;
+}
+:deep(.lz-marker-wrap:hover .lz-pie-svg),
+:deep(.lz-marker-wrap.is-selected .lz-pie-svg) {
+  transform: scale(1.08);
+}
+:deep(.lz-marker-pill) {
+  margin-top: -3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.82);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+@media (max-width: 1024px) {
+  .lz-select-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .lz-main-stage.has-inspector {
+    grid-template-columns: 1fr;
+  }
+  .lz-inspector {
+    height: auto;
+    max-height: 460px;
+  }
+}
+
+@media (max-width: 768px) {
+  .lz-card {
+    padding: 10px;
+  }
+  .lz-btn-mobile-filter {
+    display: inline-flex;
+  }
+  .lz-controls-strip.mobile-collapsed {
+    display: none;
+  }
+  .lz-select-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lz-map-pane,
+  .lz-map-canvas {
+    min-height: 360px;
+    height: 360px;
+  }
+  .lz-kpi-strip {
+    margin-left: 0;
+  }
+}
+</style>

@@ -573,3 +573,62 @@ export const STATUS_ZH: Record<string, string> = {
   completed: '已完成',
   failed: '失败',
 }
+
+export type LiaozhaiDocType =
+  | 'chinese_original'
+  | 'foreign_translation'
+  | 'foreign_adaptation'
+  | 'chinese_retranslation'
+
+export interface LiaozhaiMapRecord {
+  id: string
+  norm_work: string
+  raw_story: string
+  story_canonical: string
+  year: number | null
+  year_raw: string
+  translator: string
+  translator_list: string[]
+  translator_nationality: string[]
+  doc_type: LiaozhaiDocType
+  doc_type_label: string
+  has_reference: string
+  genre: string
+  genre_raw?: string
+  carrier: string
+  carrier_raw?: string
+  work_title: string
+  pub_id: string
+  language: string
+  raw_country: string
+  country_norm: string
+  country_lat: number
+  country_lng: number
+  raw_city: string
+  city_norm: string
+  city_lat: number
+  city_lng: number
+  place_inferred?: boolean
+  publisher: string
+  edition: string
+}
+
+export interface LiaozhaiMapSummary {
+  total_records: number
+  unique_publications: number
+  unique_stories: number
+  country_count: number
+  city_count: number
+  min_year: number
+  max_year: number
+  unlocated_count: number
+  by_doc_type: Record<LiaozhaiDocType, number>
+}
+
+export interface LiaozhaiMapDataset {
+  source_filename: string
+  is_custom: boolean
+  updated_at: string
+  summary: LiaozhaiMapSummary
+  records: LiaozhaiMapRecord[]
+}

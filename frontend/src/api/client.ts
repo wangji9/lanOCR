@@ -690,6 +690,27 @@ export const ocrApi = {
     return request(`/ai/documents/${docId}/kg?force=${force}&evolve_ontology=${evolveOntology}`, { method })
   },
 
+  getLiaozhaiDataset(): Promise<{ dataset: import('@/types/ocr').LiaozhaiMapDataset }> {
+    return request('/ai/library/liaozhai-map')
+  },
+
+  uploadLiaozhaiDataset(
+    file: File,
+    mode: 'replace' | 'append' = 'replace'
+  ): Promise<{ dataset: import('@/types/ocr').LiaozhaiMapDataset }> {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('mode', mode)
+    return request('/ai/library/liaozhai-map/upload', {
+      method: 'POST',
+      body: fd,
+    })
+  },
+
+  resetLiaozhaiDataset(): Promise<{ dataset: import('@/types/ocr').LiaozhaiMapDataset }> {
+    return request('/ai/library/liaozhai-map/reset', { method: 'POST' })
+  },
+
   getVramStatus(): Promise<import('@/types/ocr').VramOverview> {
     return request<import('@/types/ocr').VramOverview>('/system/vram')
   },

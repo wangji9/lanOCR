@@ -115,6 +115,9 @@ export const useOcrStore = defineStore('ocr', () => {
   const docGeoLoading = ref(false)
   const libraryGeoAtlas = ref<GeoMapData | null>(null)
   const libraryAtlasLoading = ref(false)
+  const liaozhaiDataset = ref<import('@/types/ocr').LiaozhaiMapDataset | null>(null)
+  const liaozhaiLoading = ref(false)
+  const liaozhaiUploading = ref(false)
   const docKgGraph = ref<KnowledgeGraphData | null>(null)
   const docKgLoading = ref(false)
   const libraryKgGraph = ref<KnowledgeGraphData | null>(null)
@@ -891,6 +894,45 @@ export const useOcrStore = defineStore('ocr', () => {
     }
   }
 
+  async function loadLiaozhaiDataset(force = false) {
+    if (liaozhaiDataset.value && !force) return
+    liaozhaiLoading.value = true
+    try {
+      const res = await ocrApi.getLiaozhaiDataset()
+      liaozhaiDataset.value = res.dataset
+    } catch (err: any) {
+      showError(err?.message || '加载《聊斋志异》传播数据集失败')
+    } finally {
+      liaozhaiLoading.value = false
+    }
+  }
+
+  async function uploadLiaozhaiDataset(file: File, mode: 'replace' | 'append' = 'replace'): Promise<boolean> {
+    liaozhaiUploading.value = true
+    try {
+      const res = await ocrApi.uploadLiaozhaiDataset(file, mode)
+      liaozhaiDataset.value = res.dataset
+      return true
+    } catch (err: any) {
+      showError(err?.message || '上传更新《聊斋》表格失败')
+      return false
+    } finally {
+      liaozhaiUploading.value = false
+    }
+  }
+
+  async function resetLiaozhaiDataset() {
+    liaozhaiUploading.value = true
+    try {
+      const res = await ocrApi.resetLiaozhaiDataset()
+      liaozhaiDataset.value = res.dataset
+    } catch (err: any) {
+      showError(err?.message || '恢复内置《聊斋》数据集失败')
+    } finally {
+      liaozhaiUploading.value = false
+    }
+  }
+
   async function loadLibraryKg() {
     libraryKgLoading.value = true
     try {
@@ -1442,6 +1484,9 @@ export const useOcrStore = defineStore('ocr', () => {
     libraryKgProgress,
     libraryOntology,
     ontologyLoading,
+    liaozhaiDataset,
+    liaozhaiLoading,
+    liaozhaiUploading,
     chatMessages,
     chatSending,
     streamingMsgId,
@@ -1464,6 +1509,9 @@ export const useOcrStore = defineStore('ocr', () => {
     generateSummaries,
     loadDocumentGeoMap,
     loadLibraryGeoAtlas,
+    loadLiaozhaiDataset,
+    uploadLiaozhaiDataset,
+    resetLiaozhaiDataset,
     loadLibraryOntology,
     saveLibraryOntology,
     loadLibraryKg,

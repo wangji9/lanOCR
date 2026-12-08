@@ -29,6 +29,14 @@
             删除所选
           </button>
           <button
+            class="btn"
+            :class="{ 'btn-primary': liaozhaiOpen }"
+            @click="toggleLiaozhaiAtlas"
+          >
+            <Icon name="globe" :size="17" />
+            {{ liaozhaiOpen ? '收起聊斋地图' : '《聊斋》全球传播地图' }}
+          </button>
+          <button
             v-if="store.documents.length"
             class="btn"
             :class="{ 'btn-primary': atlasOpen }"
@@ -52,6 +60,18 @@
           </button>
         </div>
       </div>
+
+      <!-- Liaozhai Global Dissemination Story Map (Reused Leaflet/Tile/Agent Framework) -->
+      <section v-if="liaozhaiOpen" class="atlas-panel">
+        <LiaozhaiAtlasMap
+          :dataset="store.liaozhaiDataset"
+          :loading="store.liaozhaiLoading"
+          :uploading="store.liaozhaiUploading"
+          :upload-action="store.uploadLiaozhaiDataset"
+          @reset="store.resetLiaozhaiDataset"
+          @ask-agent="onAtlasAskAgent"
+        />
+      </section>
 
       <!-- Global Knowledge-Base Cultural & Translation Diffusion Atlas -->
       <section v-if="atlasOpen && store.documents.length" class="atlas-panel">
@@ -410,12 +430,14 @@
 import { reactive, ref } from 'vue'
 import Icon from './Icon.vue'
 import GeoMapCard from './GeoMapCard.vue'
+import LiaozhaiAtlasMap from './LiaozhaiAtlasMap.vue'
 import ForceKnowledgeGraph from './ForceKnowledgeGraph.vue'
 import OntologyEditorModal from './OntologyEditorModal.vue'
 import { useOcrStore } from '@/stores/ocrStore'
 import { STATUS_ZH, type DocumentSummary, type LibraryOntology } from '@/types/ocr'
 
 const store = useOcrStore()
+const liaozhaiOpen = ref(false)
 const atlasOpen = ref(false)
 const kgOpen = ref(false)
 const ontologyModalOpen = ref(false)
@@ -472,6 +494,13 @@ async function batchDelete() {
   if (!ids.length || !window.confirm(`确认删除选中的 ${ids.length} 份文档？`)) return
   for (const id of ids) {
     await store.removeDocument(id)
+  }
+}
+
+function toggleLiaozhaiAtlas() {
+  liaozhaiOpen.value = !liaozhaiOpen.value
+  if (liaozhaiOpen.value && !store.liaozhaiDataset && !store.liaozhaiLoading) {
+    void store.loadLiaozhaiDataset(false)
   }
 }
 
