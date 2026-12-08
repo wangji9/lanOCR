@@ -170,26 +170,26 @@
             <button
               type="button"
               class="lz-seg-item"
-              :class="{ active: symbolMode === 'bar_pin' }"
-              @click="symbolMode = 'bar_pin'"
-            >
-              无遮挡标签卡
-            </button>
-            <button
-              type="button"
-              class="lz-seg-item"
               :class="{ active: symbolMode === 'pie' }"
               @click="symbolMode = 'pie'"
             >
-              紧凑比例饼图
+              学术比例饼点
             </button>
             <button
               type="button"
               class="lz-seg-item"
-              :class="{ active: symbolMode === 'circle' }"
-              @click="symbolMode = 'circle'"
+              :class="{ active: symbolMode === 'halo' }"
+              @click="symbolMode = 'halo'"
             >
-              比例圆符号
+              光晕热力点
+            </button>
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: symbolMode === 'badge' }"
+              @click="symbolMode = 'badge'"
+            >
+              分级微牌
             </button>
           </div>
         </div>
@@ -741,7 +741,7 @@ echarts.use([
 
 type LayerMode = 'publications' | 'stories'
 type ScaleMode = 'auto' | 'country' | 'city'
-type SymbolMode = 'bar_pin' | 'pie' | 'circle'
+type SymbolMode = 'pie' | 'halo' | 'badge'
 type RouteMode = 'all' | 'chronological' | 'off'
 type TemporalMode = 'cumulative' | 'interval'
 type PatternChartMode = 'decade_lang' | 'story_lang'
@@ -838,7 +838,7 @@ const mapZoom = ref(2)
 // Core Domain Controls
 const layer = ref<LayerMode>('publications')
 const scaleMode = ref<ScaleMode>('auto')
-const symbolMode = ref<SymbolMode>('bar_pin')
+const symbolMode = ref<SymbolMode>('pie')
 const routeMode = ref<RouteMode>('all')
 const temporalMode = ref<TemporalMode>('cumulative')
 const patternChartMode = ref<PatternChartMode>('decade_lang')
@@ -1814,56 +1814,54 @@ function askAgentAboutNode() {
 
 function pieRadiusForCluster(cluster: MarkerCluster, maxTotal: number): number {
   const ratio = Math.sqrt(Math.max(1, cluster.total) / Math.max(1, maxTotal))
-  const zoomScale = mapZoom.value <= 2 ? 0.72 : mapZoom.value <= 4 ? 0.86 : 1.0
-  return Math.round((9 + ratio * 16) * zoomScale)
+  if (mapZoom.value <= 2) return Math.round(6 + ratio * 11)
+  if (mapZoom.value <= 4) return Math.round(7 + ratio * 13)
+  return Math.round(8 + ratio * 15)
 }
 
-function buildBarPinMarkerHtml(cluster: MarkerCluster, maxTotal: number, selected: boolean): string {
-  const segs = DOC_TYPE_CONFIG.filter((d) => (cluster.byType[d.key] || 0) > 0)
-    .map((d) => {
-      const pct = (((cluster.byType[d.key] || 0) / Math.max(1, cluster.total)) * 100).toFixed(1)
-      return `<span class="lz-bar-seg" style="width:${pct}%;background:${d.color}"></span>`
-    })
-    .join('')
-  const shortLabel =
-    cluster.label.length > 9 ? cluster.label.replace(/（.*?）/g, '').slice(0, 8) : cluster.label
-  const sizeRatio = Math.sqrt(Math.max(1, cluster.total) / Math.max(1, maxTotal))
-  const dotR = Math.round(4 + sizeRatio * 4)
-
-  return `
-    <div class="lz-pin-card ${selected ? 'is-selected' : ''}">
-      <div class="lz-pin-top">
-        <span class="lz-pin-dot" style="width:${dotR * 2}px;height:${dotR * 2}px;background:${
-          DOC_TYPE_CONFIG.find((d) => (cluster.byType[d.key] || 0) > 0)?.color || '#2563eb'
-        }"></span>
-        <span class="lz-pin-name">${shortLabel}</span>
-        <span class="lz-pin-num">${cluster.total}</span>
-      </div>
-      <div class="lz-pin-bar">${segs}</div>
-    </div>
-  `
+function dominantTypeColor(cluster: MarkerCluster): string {
+  let best: LiaozhaiDocType = 'foreign_translation'
+  let bestVal = -1
+  for (const d of DOC_TYPE_CONFIG) {
+    if ((cluster.byType[d.key] || 0) > bestVal) {
+      bestVal = cluster.byType[d.key] || 0
+      best = d.key
+    }
+  }
+  return docTypeColor(best)
 }
 
-function buildPieMarkerHtml(
-  cluster: MarkerCluster,
-  maxTotal: number,
-  selected: boolean,
-  showPillLabel: boolean
-): string {
+function shortPlaceName(label: string): string {
+  return label.replace(/（.*?）/g, '').trim()
+}
+
+function buildAcademicSymbolHtml(cluster: MarkerCluster, maxTotal: number, selected: boolean): {
+  html: string
+  size: number
+  r: number
+} {
   const r = pieRadiusForCluster(cluster, maxTotal)
-  const pad = 4
+  const domColor = dominantTypeColor(cluster)
+  const pad = symbolMode.value === 'halo' ? Math.max(6, Math.round(r * 0.55)) : 5
   const size = (r + pad) * 2
   const cx = r + pad
   const cy = r + pad
 
   let shapes = ''
-  if (symbolMode.value === 'circle') {
-    shapes = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#2563eb" fill-opacity="0.88" stroke="#ffffff" stroke-width="1.6" />`
+  if (symbolMode.value === 'halo') {
+    const outerR = Math.round(r * 1.42)
+    shapes = `
+      <circle cx="${cx}" cy="${cy}" r="${outerR}" fill="${domColor}" fill-opacity="0.16" />
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="${domColor}" fill-opacity="0.58" stroke="#ffffff" stroke-width="1.3" />
+      <circle cx="${cx}" cy="${cy}" r="${Math.max(2.6, Math.min(4.2, r * 0.25))}" fill="#ffffff" />
+    `
   } else {
+    // Academic Proportional Pie Points at exact geographic anchor
+    shapes += `<circle cx="${cx}" cy="${cy}" r="${r + 3}" fill="${domColor}" fill-opacity="0.15" />`
     const slices = DOC_TYPE_CONFIG.filter((d) => (cluster.byType[d.key] || 0) > 0)
     if (slices.length <= 1) {
-      const col = slices[0]?.color || '#2563eb'
-      shapes = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="0.92" stroke="#ffffff" stroke-width="1.6" />`
+      const col = slices[0]?.color || domColor
+      shapes += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="0.92" stroke="#ffffff" stroke-width="1.4" />`
     } else {
       let startAngle = -Math.PI / 2
       for (const s of slices) {
@@ -1875,147 +1873,76 @@ function buildPieMarkerHtml(
         const x2 = cx + r * Math.cos(endAngle)
         const y2 = cy + r * Math.sin(endAngle)
         const largeArc = frac > 0.5 ? 1 : 0
-        shapes += `<path d="M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z" fill="${s.color}" fill-opacity="0.92" stroke="#ffffff" stroke-width="1.2" />`
+        shapes += `<path d="M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z" fill="${s.color}" fill-opacity="0.92" stroke="#ffffff" stroke-width="0.95" />`
         startAngle = endAngle
       }
     }
+    if (r >= 11) {
+      const ir = Math.min(8.5, Math.round(r * 0.44))
+      shapes += `
+        <circle cx="${cx}" cy="${cy}" r="${ir}" fill="#ffffff" fill-opacity="0.94" />
+        <text x="${cx}" y="${cy + 3}" text-anchor="middle" font-size="${r >= 15 ? 9.5 : 8.5}" font-weight="800" fill="#0f172a">${cluster.total}</text>
+      `
+    }
   }
 
-  const innerR = Math.max(5, Math.min(10, Math.round(r * 0.42)))
   const halo = selected
-    ? `<circle cx="${cx}" cy="${cy}" r="${r + 3}" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-dasharray="3 2" />`
+    ? `<circle cx="${cx}" cy="${cy}" r="${r + 3.5}" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-dasharray="3 2" />`
     : ''
-  const pillHtml = showPillLabel ? `<div class="lz-marker-pill">${cluster.label}</div>` : ''
 
-  return `
-    <div class="lz-marker-wrap ${selected ? 'is-selected' : ''}">
+  const html = `
+    <div class="lz-sym-wrap ${selected ? 'is-selected' : ''}">
       <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" class="lz-pie-svg">
         ${halo}
         ${shapes}
-        <circle cx="${cx}" cy="${cy}" r="${innerR}" fill="#ffffff" fill-opacity="0.95" />
-        <text x="${cx}" y="${cy + 3.2}" text-anchor="middle" font-size="${r >= 18 ? 10 : 8.5}" font-weight="800" fill="#0f172a">${cluster.total}</text>
       </svg>
-      ${pillHtml}
+    </div>
+  `
+  return { html, size, r }
+}
+
+function buildBadgeAnchorHtml(
+  cluster: MarkerCluster,
+  maxTotal: number,
+  selected: boolean,
+  showCard: boolean
+): string {
+  const domColor = dominantTypeColor(cluster)
+  const r = pieRadiusForCluster(cluster, maxTotal)
+  const dotSize = Math.max(7, Math.min(13, Math.round(r * 0.8)))
+  const dotHtml = `<span class="lz-anchor-pin" style="width:${dotSize}px;height:${dotSize}px;background:${domColor}"></span>`
+  if (!showCard) {
+    return `<div class="lz-badge-anchor ${selected ? 'is-selected' : ''}">${dotHtml}</div>`
+  }
+  const segs = DOC_TYPE_CONFIG.filter((d) => (cluster.byType[d.key] || 0) > 0)
+    .map((d) => {
+      const pct = (((cluster.byType[d.key] || 0) / Math.max(1, cluster.total)) * 100).toFixed(1)
+      return `<span class="lz-bar-seg" style="width:${pct}%;background:${d.color}"></span>`
+    })
+    .join('')
+  return `
+    <div class="lz-badge-anchor ${selected ? 'is-selected' : ''}">
+      ${dotHtml}
+      <div class="lz-pin-card lz-pin-float">
+        <div class="lz-pin-top">
+          <span class="lz-pin-name">${shortPlaceName(cluster.label)}</span>
+          <span class="lz-pin-num">${cluster.total}</span>
+        </div>
+        <div class="lz-pin-bar">${segs}</div>
+      </div>
     </div>
   `
 }
 
-function resolveMarkerLayout(
-  clusters: MarkerCluster[],
-  maxTotal: number
-): Map<string, { lat: number; lng: number; anchorLat: number; anchorLng: number; displaced: boolean; showPill: boolean }> {
-  const result = new Map<
-    string,
-    { lat: number; lng: number; anchorLat: number; anchorLng: number; displaced: boolean; showPill: boolean }
-  >()
-  if (!mapInstance) return result
+interface PlacedRect {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+}
 
-  interface BoxNode {
-    c: MarkerCluster
-    ax: number
-    ay: number
-    x: number
-    y: number
-    w: number
-    h: number
-    anchorLat: number
-    anchorLng: number
-  }
-
-  const nodes: BoxNode[] = clusters.map((c) => {
-    const [pLat, pLng] = projectToBasemap(c.lat, c.lng, basemap.value)
-    const pt = mapInstance!.latLngToLayerPoint([pLat, pLng])
-    let w = 40
-    let h = 40
-    if (symbolMode.value === 'bar_pin') {
-      const shortLen = Math.min(9, c.label.replace(/（.*?）/g, '').length)
-      const numLen = String(c.total).length
-      w = Math.max(58, shortLen * 11 + numLen * 7 + 30)
-      h = 24
-    } else {
-      const r = pieRadiusForCluster(c, maxTotal)
-      w = (r + 4) * 2
-      h = (r + 4) * 2
-    }
-    return { c, ax: pt.x, ay: pt.y, x: pt.x, y: pt.y, w, h, anchorLat: pLat, anchorLng: pLng }
-  })
-
-  // Deterministic pixel collision relaxation (keeps top hubs closest to anchors, fans out neighbors)
-  const iters = symbolMode.value === 'bar_pin' ? 28 : 22
-  for (let iter = 0; iter < iters; iter += 1) {
-    for (let i = 0; i < nodes.length; i += 1) {
-      for (let j = i + 1; j < nodes.length; j += 1) {
-        const a = nodes[i]
-        const b = nodes[j]
-        const reqX = (a.w + b.w) / 2 + 4
-        const reqY = (a.h + b.h) / 2 + 4
-        let dx = b.x - a.x
-        let dy = b.y - a.y
-        if (Math.abs(dx) < reqX && Math.abs(dy) < reqY) {
-          if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {
-            const angle = (j * 2.39996) % (Math.PI * 2)
-            dx = Math.cos(angle) * 4
-            dy = Math.sin(angle) * 4
-          }
-          const ox = reqX - Math.abs(dx)
-          const oy = reqY - Math.abs(dy)
-          // Bias displacement along shorter overlap axis
-          const sx = dx >= 0 ? 1 : -1
-          const sy = dy >= 0 ? 1 : -1
-          // Larger cluster holds anchor tighter (0.2 vs 0.8)
-          const wa = 0.22
-          const wb = 0.78
-          if (ox < oy) {
-            a.x -= sx * ox * wa
-            b.x += sx * ox * wb
-          } else {
-            a.y -= sy * oy * wa
-            b.y += sy * oy * wb
-          }
-        }
-      }
-    }
-    // Gentle spring tether back to geographic anchor (capped offset <= 84px)
-    for (const n of nodes) {
-      const dx = n.x - n.ax
-      const dy = n.y - n.ay
-      const dist = Math.hypot(dx, dy)
-      if (dist > 84) {
-        n.x = n.ax + (dx / dist) * 84
-        n.y = n.ay + (dy / dist) * 84
-      }
-    }
-  }
-
-  // Greedy label pill collision check for pie/circle modes
-  const placedPills: Array<{ x: number; y: number; w: number; h: number }> = []
-  for (const n of nodes) {
-    const ll = mapInstance!.layerPointToLatLng(L.point(n.x, n.y))
-    const displaced = Math.hypot(n.x - n.ax, n.y - n.ay) > 6
-    let showPill = true
-    if (symbolMode.value !== 'bar_pin') {
-      const pw = Math.min(92, n.c.label.length * 10 + 16)
-      const ph = 16
-      const py = n.y + n.h / 2 + 4
-      const collides = placedPills.some(
-        (p) => Math.abs(n.x - p.x) < (pw + p.w) / 2 + 2 && Math.abs(py - p.y) < (ph + p.h) / 2 + 2
-      )
-      if (collides && selectedClusterKey.value !== n.c.key) {
-        showPill = false
-      } else {
-        placedPills.push({ x: n.x, y: py, w: pw, h: ph })
-      }
-    }
-    result.set(n.c.key, {
-      lat: ll.lat,
-      lng: ll.lng,
-      anchorLat: n.anchorLat,
-      anchorLng: n.anchorLng,
-      displaced,
-      showPill,
-    })
-  }
-  return result
+function rectsOverlap(a: PlacedRect, b: PlacedRect, pad = 2): boolean {
+  return !(a.x2 + pad < b.x1 || a.x1 - pad > b.x2 || a.y2 + pad < b.y1 || a.y1 - pad > b.y2)
 }
 
 function buildCurvedArcPoints(
@@ -2031,7 +1958,6 @@ function buildCurvedArcPoints(
   const dist = Math.hypot(dLat, dLng)
   const arch = Math.min(24, Math.max(3, dist * 0.22)) * curveSign
   const norm = dist || 1
-  // Perpendicular offset biased poleward/northward for clean global arc visual
   const ctrlLat = (lat1 + lat2) / 2 + Math.abs(dLng / norm) * arch * 0.85 + (dLat / norm) * 1.5
   const ctrlLng = (lng1 + lng2) / 2 - (dLat / norm) * arch * 0.5
   const steps = 32
@@ -2054,6 +1980,8 @@ function renderRoutes() {
 
   const focusNode = selectedClusterKey.value
   const activeRoute = selectedRouteKey.value || hoveredRouteKey.value
+  const maxTotal = markerClusters.value.reduce((mx, c) => Math.max(mx, c.total), 1)
+  const clusterByKey = new Map(markerClusters.value.map((c) => [c.key, c]))
 
   for (const rt of routes) {
     const [p1Lat, p1Lng] = projectToBasemap(rt.fromLat, rt.fromLng, basemap.value)
@@ -2062,23 +1990,15 @@ function renderRoutes() {
 
     const touchesFocusNode = !focusNode || rt.fromKey === focusNode || rt.toKey === focusNode
     const isSelected = activeRoute === rt.key
-    const baseOpacity = isSelected ? 0.96 : focusNode ? (touchesFocusNode ? 0.88 : 0.14) : 0.78
-    const weight = isSelected ? 4.0 : Math.min(3.4, 1.6 + Math.log1p(rt.count) * 0.55)
-
-    // Solid core path so start-to-end flow direction is crystal clear even at global scale
-    const solidUnderlay = L.polyline(arcPts, {
-      color: rt.color,
-      weight: Math.max(1.2, weight * 0.65),
-      opacity: baseOpacity * 0.42,
-      interactive: false,
-    })
-    solidUnderlay.addTo(routeGroup)
+    const baseOpacity = isSelected ? 0.94 : focusNode ? (touchesFocusNode ? 0.85 : 0.12) : 0.56
+    const weight = isSelected ? 3.2 : Math.min(2.4, 1.25 + Math.log1p(rt.count) * 0.42)
+    const isDashed = rt.kind === 'retranslation' || rt.kind === 'adaptation'
 
     const line = L.polyline(arcPts, {
       color: rt.color,
       weight,
       opacity: baseOpacity,
-      dashArray: rt.kind === 'retranslation' || rt.kind === 'adaptation' ? '6 5' : '11 6',
+      dashArray: isDashed ? '5 4' : undefined,
       className: isSelected ? 'lz-flow-arc is-active' : 'lz-flow-arc',
     })
 
@@ -2088,7 +2008,7 @@ function renderRoutes() {
     })
     line.on('mouseover', () => {
       hoveredRouteKey.value = rt.key
-      line.setStyle({ weight: weight + 1.8, opacity: 0.98 })
+      line.setStyle({ weight: weight + 1.4, opacity: 0.96 })
     })
     line.on('mouseout', () => {
       if (hoveredRouteKey.value === rt.key) hoveredRouteKey.value = ''
@@ -2100,31 +2020,33 @@ function renderRoutes() {
     )
     line.addTo(routeGroup)
 
-    // Pixel-exact directional arrowhead placed ~18px right before the destination endpoint
+    // Place sleek directional chevron right outside the destination node radius
+    const destCluster = clusterByKey.get(rt.toKey)
+    const destR = destCluster ? pieRadiusForCluster(destCluster, maxTotal) : 9
+    const minBackoff = destR + 7
     const endPx = mapInstance.latLngToLayerPoint(arcPts[arcPts.length - 1])
     let endIdx = arcPts.length - 2
-    const minSearchIdx = Math.max(2, Math.floor(arcPts.length * 0.55))
+    const minSearchIdx = Math.max(2, Math.floor(arcPts.length * 0.5))
     while (endIdx > minSearchIdx) {
       const candPx = mapInstance.latLngToLayerPoint(arcPts[endIdx])
-      if (candPx.distanceTo(endPx) >= 18) break
+      if (candPx.distanceTo(endPx) >= minBackoff) break
       endIdx -= 1
     }
     const pPrevPx = mapInstance.latLngToLayerPoint(arcPts[Math.max(0, endIdx - 2)])
-    const pCurrPx = mapInstance.latLngToLayerPoint(arcPts[endIdx])
     const angleDeg = (Math.atan2(endPx.y - pPrevPx.y, endPx.x - pPrevPx.x) * 180) / Math.PI
 
     if (touchesFocusNode || isSelected) {
       const arrowIcon = L.divIcon({
         className: 'lz-arrow-icon',
-        html: `<div class="lz-arrow-wrap" style="opacity:${Math.max(0.86, baseOpacity)}">
-          <svg width="18" height="18" viewBox="0 0 18 18" style="transform:rotate(${angleDeg.toFixed(1)}deg)">
-            <path d="M2 3 L16 9 L2 15 L5.6 9 Z" fill="${rt.color}" stroke="#ffffff" stroke-width="1.3" stroke-linejoin="round"/>
+        html: `<div class="lz-arrow-wrap" style="opacity:${Math.max(0.84, baseOpacity)}">
+          <svg width="14" height="14" viewBox="0 0 14 14" style="transform:rotate(${angleDeg.toFixed(1)}deg)">
+            <path d="M1.5 2.2 L12.5 7 L1.5 11.8 L4.4 7 Z" fill="${rt.color}" stroke="#ffffff" stroke-width="1.1" stroke-linejoin="round"/>
           </svg>
         </div>`,
-        iconSize: [18, 18],
-        iconAnchor: [9, 9],
+        iconSize: [14, 14],
+        iconAnchor: [7, 7],
       })
-      const arrowMarker = L.marker(arcPts[endIdx], { icon: arrowIcon, interactive: true, zIndexOffset: 720 })
+      const arrowMarker = L.marker(arcPts[endIdx], { icon: arrowIcon, interactive: true, zIndexOffset: 620 })
       arrowMarker.on('click', () => focusRoute(rt.key))
       arrowMarker.bindTooltip(`${rt.fromLabel} ➔ ${rt.toLabel}（${rt.count}项）`, { direction: 'top' })
       arrowMarker.addTo(routeGroup)
@@ -2142,7 +2064,7 @@ function renderRoutes() {
           iconSize: [72, 18],
           iconAnchor: [36, 9],
         })
-        const bm = L.marker(midPt, { icon: badgeIcon, interactive: true, zIndexOffset: 290 })
+        const bm = L.marker(midPt, { icon: badgeIcon, interactive: true, zIndexOffset: 630 })
         bm.on('click', () => focusRoute(rt.key))
         bm.addTo(routeGroup)
       }
@@ -2156,72 +2078,75 @@ function renderMarkers() {
   overlayGroup.clearLayers()
   const list = markerClusters.value
   const maxTotal = list.reduce((mx, c) => Math.max(mx, c.total), 1)
-  const layout = resolveMarkerLayout(list, maxTotal)
 
-  // Draw largest clusters on top/high priority with zero pixel collision
-  const sortedForPaint = [...list].sort((a, b) => b.total - a.total)
-  for (const c of sortedForPaint) {
-    const pos = layout.get(c.key)
-    const drawLat = pos ? pos.lat : projectToBasemap(c.lat, c.lng, basemap.value)[0]
-    const drawLng = pos ? pos.lng : projectToBasemap(c.lat, c.lng, basemap.value)[1]
+  // Always anchor every marker at 100% EXACT true geographic coordinates [pLat, pLng]
+  // Reserve symbol circles first so cartographic labels never overlap symbols or one another
+  const occupied: PlacedRect[] = []
+  const projected = list.map((c) => {
+    const [pLat, pLng] = projectToBasemap(c.lat, c.lng, basemap.value)
+    const pt = mapInstance!.latLngToLayerPoint([pLat, pLng])
+    const r = pieRadiusForCluster(c, maxTotal)
+    occupied.push({
+      x1: pt.x - r - 2,
+      y1: pt.y - r - 2,
+      x2: pt.x + r + 2,
+      y2: pt.y + r + 2,
+    })
+    return { c, pLat, pLng, px: pt.x, py: pt.y, r }
+  })
 
-    // Draw geographic anchor dot + dashed leader line whenever collision avoidance shifted the marker
-    if (pos?.displaced) {
-      const leader = L.polyline(
-        [
-          [pos.anchorLat, pos.anchorLng],
-          [drawLat, drawLng],
-        ],
-        {
-          color: '#475569',
-          weight: 1.2,
-          opacity: 0.65,
-          dashArray: '3 3',
-          interactive: false,
-        }
-      )
-      leader.addTo(overlayGroup)
-
-      const anchorDot = L.circleMarker([pos.anchorLat, pos.anchorLng], {
-        radius: 3,
-        color: '#ffffff',
-        weight: 1.2,
-        fillColor: '#0f172a',
-        fillOpacity: 0.88,
-        interactive: false,
-      })
-      anchorDot.addTo(overlayGroup)
-    }
-
+  // Render circles/dots sorted descending (largest underneath/lower z for clickability of smaller inside larger? No: larger base, smaller on top!)
+  const paintOrder = [...projected].sort((a, b) => b.c.total - a.c.total)
+  for (const item of paintOrder) {
+    const { c, pLat, pLng, px, py, r } = item
     const selected = selectedClusterKey.value === c.key
-    let iconHtml = ''
-    let iconSize: [number, number] = [68, 24]
-    let iconAnchor: [number, number] = [34, 12]
 
-    if (symbolMode.value === 'bar_pin') {
-      iconHtml = buildBarPinMarkerHtml(c, maxTotal, selected)
-      const shortLen = Math.min(9, c.label.replace(/（.*?）/g, '').length)
-      const w = Math.max(58, shortLen * 11 + String(c.total).length * 7 + 30)
-      iconSize = [w, 24]
-      iconAnchor = [Math.round(w / 2), 12]
-    } else {
-      const r = pieRadiusForCluster(c, maxTotal)
-      const size = (r + 4) * 2
-      const showPill = pos ? pos.showPill : true
-      iconHtml = buildPieMarkerHtml(c, maxTotal, selected, showPill)
-      iconSize = [size, showPill ? size + 16 : size]
-      iconAnchor = [size / 2, size / 2]
+    if (symbolMode.value === 'badge') {
+      const nameStr = shortPlaceName(c.label)
+      const estW = Math.max(46, nameStr.length * 11 + String(c.total).length * 7 + 22)
+      const cardRect: PlacedRect = {
+        x1: px - estW / 2,
+        y1: py - 30,
+        x2: px + estW / 2,
+        y2: py - 6,
+      }
+      const collides = occupied.some((o) => rectsOverlap(cardRect, o, 3))
+      const showCard = selected || !collides
+      if (showCard) occupied.push(cardRect)
+
+      const icon = L.divIcon({
+        className: 'lz-div-icon lz-div-auto',
+        html: buildBadgeAnchorHtml(c, maxTotal, selected, showCard),
+        iconSize: [14, 14],
+        iconAnchor: [7, 7],
+      })
+      const marker = L.marker([pLat, pLng], {
+        icon,
+        zIndexOffset: selected ? 900 : showCard ? 500 + Math.min(300, c.total) : 300,
+      })
+      marker.on('click', () => {
+        selectedRouteKey.value = ''
+        selectedClusterKey.value = c.key
+        inspectorSearch.value = ''
+      })
+      marker.bindTooltip(
+        `<strong>${c.label}</strong><br/>${layer.value === 'publications' ? '独立出版物' : '子故事'}：${c.total}`,
+        { direction: 'top', offset: [0, -8] }
+      )
+      marker.addTo(overlayGroup)
+      continue
     }
 
+    const sym = buildAcademicSymbolHtml(c, maxTotal, selected)
     const icon = L.divIcon({
       className: 'lz-div-icon',
-      html: iconHtml,
-      iconSize,
-      iconAnchor,
+      html: sym.html,
+      iconSize: [sym.size, sym.size],
+      iconAnchor: [sym.size / 2, sym.size / 2],
     })
-    const marker = L.marker([drawLat, drawLng], {
+    const marker = L.marker([pLat, pLng], {
       icon,
-      zIndexOffset: selected ? 900 : 300 + Math.min(400, c.total),
+      zIndexOffset: selected ? 900 : 320 + Math.max(0, 300 - Math.min(300, c.total)),
     })
     marker.on('click', () => {
       selectedRouteKey.value = ''
@@ -2230,9 +2155,49 @@ function renderMarkers() {
     })
     marker.bindTooltip(
       `<strong>${c.label}</strong><br/>${layer.value === 'publications' ? '独立出版物' : '子故事'}：${c.total}`,
-      { direction: 'top', offset: [0, -10] }
+      { direction: 'top', offset: [0, -r] }
     )
     marker.addTo(overlayGroup)
+
+    // 4-direction greedy non-overlapping cartographic label placement (never clipped, exact geographic reference)
+    const labelText = `${shortPlaceName(c.label)} ${c.total}`
+    const estW = shortPlaceName(c.label).length * 10.5 + String(c.total).length * 6.5 + 10
+    const estH = 15
+    const gap = r + 5
+    const candidates: Array<{ x1: number; y1: number; anchorX: number; anchorY: number; align: string }> = [
+      { x1: px + gap, y1: py - estH / 2, anchorX: 0, anchorY: estH / 2, align: 'left' },
+      { x1: px - estW / 2, y1: py - gap - estH, anchorX: estW / 2, anchorY: estH, align: 'center' },
+      { x1: px - estW / 2, y1: py + gap, anchorX: estW / 2, anchorY: 0, align: 'center' },
+      { x1: px - gap - estW, y1: py - estH / 2, anchorX: estW, anchorY: estH / 2, align: 'right' },
+    ]
+
+    for (const cand of candidates) {
+      const box: PlacedRect = { x1: cand.x1, y1: cand.y1, x2: cand.x1 + estW, y2: cand.y1 + estH }
+      // Exclude our own symbol box index? Occupied already prevents touching ANY symbol circle or prior label!
+      const hit = occupied.some((o) => rectsOverlap(box, o, 2))
+      if (!hit || (selected && cand === candidates[0])) {
+        occupied.push(box)
+        const ll = mapInstance.layerPointToLatLng(L.point(cand.x1 + estW / 2, cand.y1 + estH / 2))
+        const lblIcon = L.divIcon({
+          className: 'lz-typo-icon',
+          html: `<span class="lz-map-typo ${selected ? 'is-selected' : ''}">${shortPlaceName(c.label)}<em>${c.total}</em></span>`,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        })
+        const lm = L.marker([ll.lat, ll.lng], {
+          icon: lblIcon,
+          interactive: true,
+          zIndexOffset: selected ? 920 : 540,
+        })
+        lm.on('click', () => {
+          selectedRouteKey.value = ''
+          selectedClusterKey.value = c.key
+          inspectorSearch.value = ''
+        })
+        lm.addTo(overlayGroup)
+        break
+      }
+    }
   }
 }
 
@@ -3387,47 +3352,91 @@ onBeforeUnmount(() => {
   background: transparent;
   border: none;
 }
-:deep(.lz-marker-wrap) {
+:deep(.lz-sym-wrap) {
   display: flex;
-  flex-direction: column;
   align-items: center;
+  justify-content: center;
   cursor: pointer;
 }
 :deep(.lz-pie-svg) {
-  filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.25));
+  filter: drop-shadow(0 1px 3px rgba(15, 23, 42, 0.22));
   transition: transform 0.15s ease;
 }
-:deep(.lz-marker-wrap:hover .lz-pie-svg),
-:deep(.lz-marker-wrap.is-selected .lz-pie-svg) {
-  transform: scale(1.08);
+:deep(.lz-sym-wrap:hover .lz-pie-svg),
+:deep(.lz-sym-wrap.is-selected .lz-pie-svg) {
+  transform: scale(1.12);
 }
-:deep(.lz-marker-pill) {
-  margin-top: -3px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.82);
-  color: #ffffff;
-  font-size: 10px;
-  font-weight: 600;
+:deep(.lz-typo-icon) {
+  background: transparent;
+  border: none;
+  pointer-events: auto;
+}
+:deep(.lz-map-typo) {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  transform: translate(-50%, -50%);
   white-space: nowrap;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  font-size: 11px;
+  font-weight: 700;
+  color: #1e293b;
+  letter-spacing: 0.01em;
+  text-shadow:
+    -1.2px -1.2px 0 rgba(255, 255, 255, 0.96),
+    1.2px -1.2px 0 rgba(255, 255, 255, 0.96),
+    -1.2px 1.2px 0 rgba(255, 255, 255, 0.96),
+    1.2px 1.2px 0 rgba(255, 255, 255, 0.96),
+    0 0 6px rgba(255, 255, 255, 0.98);
+  cursor: pointer;
+}
+:deep(.lz-map-typo em) {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 800;
+  color: #1d4ed8;
+}
+:deep(.lz-map-typo.is-selected) {
+  color: #1d4ed8;
+  font-size: 12px;
+}
+:deep(.lz-badge-anchor) {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+:deep(.lz-anchor-pin) {
+  border-radius: 50%;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.35);
+}
+:deep(.lz-pin-float) {
+  position: absolute;
+  bottom: 15px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
 }
 :deep(.lz-pin-card) {
   display: flex;
   flex-direction: column;
-  background: rgba(255, 255, 255, 0.94);
+  width: max-content;
+  background: rgba(255, 255, 255, 0.95);
   border: 1px solid #cbd5e1;
-  border-radius: 7px;
-  overflow: hidden;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+  border-radius: 6px;
+  overflow: visible;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
   cursor: pointer;
   transition: transform 0.15s ease, border-color 0.15s ease;
 }
-:deep(.lz-pin-card:hover),
-:deep(.lz-pin-card.is-selected) {
+:deep(.lz-badge-anchor:hover .lz-pin-card),
+:deep(.lz-badge-anchor.is-selected .lz-pin-card) {
   border-color: #1d4ed8;
   box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
-  transform: translateY(-1px);
 }
 :deep(.lz-pin-top) {
   display: flex;
@@ -3435,10 +3444,6 @@ onBeforeUnmount(() => {
   gap: 4px;
   padding: 2px 6px;
   white-space: nowrap;
-}
-:deep(.lz-pin-dot) {
-  border-radius: 50%;
-  flex-shrink: 0;
 }
 :deep(.lz-pin-name) {
   font-size: 11px;
@@ -3449,12 +3454,13 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 800;
   color: #1d4ed8;
-  margin-left: auto;
 }
 :deep(.lz-pin-bar) {
   display: flex;
-  height: 3.5px;
+  height: 3px;
   width: 100%;
+  border-radius: 0 0 5px 5px;
+  overflow: hidden;
   background: #e2e8f0;
 }
 :deep(.lz-bar-seg) {
