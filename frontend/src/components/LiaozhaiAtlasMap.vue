@@ -18,10 +18,6 @@
               {{ dataset?.is_custom ? '自定义数据表' : '内置完整修订版表' }}
             </span>
           </div>
-          <span class="lz-sub">
-            {{ layer === 'publications' ? '当前图层：出版物—出版地（按独立出版物去重）' : '当前图层：子故事—出版地（同出版物重复不复计）' }}
-            · 尺度：{{ effectiveScaleLabel }}（缩放 Lv.{{ mapZoom }}）
-          </span>
         </div>
       </div>
 
@@ -190,10 +186,42 @@
           </div>
         </div>
 
+        <!-- Diffusion Path Mode -->
+        <div class="lz-ctrl-block">
+          <span class="lz-ctrl-label">传播路径</span>
+          <div class="lz-seg-pill">
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: routeMode === 'all' }"
+              @click="routeMode = 'all'"
+            >
+              源流扩散网络
+            </button>
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: routeMode === 'chronological' }"
+              @click="routeMode = 'chronological'"
+            >
+              历时重心迁徙
+            </button>
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: routeMode === 'off' }"
+              @click="routeMode = 'off'"
+            >
+              隐藏路径
+            </button>
+          </div>
+        </div>
+
         <!-- Live KPI Badges -->
         <div class="lz-kpi-strip">
           <span class="lz-kpi"><strong>{{ markerClusters.length }}</strong> 个{{ effectiveScale === 'country' ? '国家' : '城市' }}节点</span>
           <span class="lz-kpi"><strong>{{ totalMetricCount }}</strong> {{ layer === 'publications' ? '种出版物' : '篇次子故事' }}</span>
+          <span v-if="routeMode !== 'off'" class="lz-kpi"><strong>{{ diffusionRoutes.length }}</strong> 条传播路径</span>
           <span class="lz-kpi"><strong>{{ matchedRawRecords.length }}</strong> 条明细记录</span>
         </div>
       </div>
@@ -319,8 +347,8 @@
       </div>
     </div>
 
-    <!-- Main Interactive Workspace: Map + Side Bibliographic Inspector -->
-    <div class="lz-main-stage" :class="{ 'has-inspector': !!selectedCluster }">
+    <!-- Main Interactive Workspace: Map + Side Bibliographic / Route Inspector -->
+    <div class="lz-main-stage" :class="{ 'has-inspector': !!(selectedCluster || selectedRoute) }">
       <div class="lz-map-pane">
         <div v-if="tileWarning" class="lz-tile-warn">
           {{ tileWarning }}
@@ -329,23 +357,57 @@
 
         <div ref="mapElRef" class="lz-map-canvas" />
 
-        <!-- Floating Legend Overlay inside map -->
-        <div class="lz-floating-legend">
-          <div class="lz-leg-title">{{ symbolMode === 'pie' ? '文献类型构成（饼图比例）' : '比例圆面积' }}</div>
-          <div class="lz-leg-items">
-            <span v-for="dt in DOC_TYPE_CONFIG" :key="dt.key" class="lz-leg-item">
-              <i :style="{ background: dt.color }" />
-              {{ dt.label }}
-            </span>
-          </div>
-          <div class="lz-leg-note">圆面积 ∝ {{ layer === 'publications' ? '独立出版物频次' : '子故事收录频次' }}</div>
-        </div>
-
         <div v-if="loading" class="lz-loading-overlay">正在加载《聊斋志异》全球传播数据...</div>
       </div>
 
+      <!-- Selected Route Inspector -->
+      <aside v-if="selectedRoute && !selectedCluster" class="lz-inspector">
+        <div class="lz-ins-head">
+          <div>
+            <div class="lz-ins-title">
+              {{ selectedRoute.fromLabel }} ➔ {{ selectedRoute.toLabel }}
+              <span class="lz-ins-count">{{ selectedRoute.count }} 项依据</span>
+            </div>
+            <div class="lz-ins-sub">
+              <span class="lz-route-type-badge" :style="{ background: selectedRoute.tint, color: selectedRoute.color }">
+                {{ selectedRoute.kindLabel }}
+              </span>
+              <span v-if="selectedRoute.yearSpan">{{ selectedRoute.yearSpan }}</span>
+            </div>
+          </div>
+          <button type="button" class="lz-ins-close" @click="selectedRouteKey = ''">✕</button>
+        </div>
+
+        <div class="lz-ins-search">
+          <div class="lz-route-scholarly-note">{{ selectedRoute.rationale }}</div>
+          <button type="button" class="lz-btn lz-btn-ai" @click="askAgentAboutRoute">
+            ✦ 智能体研判此传播路径
+          </button>
+        </div>
+
+        <div class="lz-ins-list">
+          <div v-for="rec in selectedRoute.records.slice(0, 60)" :key="rec.id" class="lz-bib-card">
+            <div class="lz-bib-top">
+              <span class="lz-bib-type" :style="{ background: docTypeTint(rec.doc_type), color: docTypeColor(rec.doc_type) }">
+                {{ rec.doc_type_label }}
+              </span>
+              <span v-if="rec.year" class="lz-bib-year">{{ rec.year }} 年</span>
+              <span class="lz-bib-badge">{{ rec.language }}</span>
+              <span v-if="rec.genre_raw" class="lz-bib-badge genre">{{ rec.genre_raw }}</span>
+            </div>
+            <div class="lz-bib-work">{{ rec.work_title }}</div>
+            <div class="lz-bib-meta">
+              <span><strong>子故事：</strong>{{ rec.raw_story }}</span>
+              <span><strong>译者/作者：</strong>{{ rec.translator }}</span>
+              <span><strong>出版地：</strong>{{ rec.raw_country }} · {{ rec.raw_city }}</span>
+              <span v-if="rec.has_reference !== '未注明'"><strong>参照本线索：</strong>{{ rec.has_reference }}</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+
       <!-- Node Click Bibliographic Detail Drawer -->
-      <aside v-if="selectedCluster" class="lz-inspector">
+      <aside v-else-if="selectedCluster" class="lz-inspector">
         <div class="lz-ins-head">
           <div>
             <div class="lz-ins-title">
@@ -387,8 +449,23 @@
           </div>
         </div>
 
-        <!-- Bibliographic Search inside node -->
+        <!-- Bibliographic Search inside node + Connected Routes -->
         <div class="lz-ins-search">
+          <div v-if="selectedClusterRoutes.length" class="lz-connected-routes">
+            <span class="lz-cr-label">关联传播路径（点击溯源）：</span>
+            <div class="lz-cr-pills">
+              <button
+                v-for="rt in selectedClusterRoutes"
+                :key="rt.key"
+                type="button"
+                class="lz-cr-pill"
+                @click="focusRoute(rt.key)"
+              >
+                <i :style="{ background: rt.color }" />
+                {{ rt.fromLabel }} → {{ rt.toLabel }} ({{ rt.count }})
+              </button>
+            </div>
+          </div>
           <input
             v-model="inspectorSearch"
             type="text"
@@ -510,6 +587,25 @@
             <input v-model="includeUndated" type="checkbox" />
             <span>含无明确纪年母本/文献</span>
           </label>
+
+          <div class="lz-seg-pill lz-analytics-switch" title="切换右侧规律发现图视角">
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: patternChartMode === 'decade_lang' }"
+              @click="patternChartMode = 'decade_lang'"
+            >
+              语种传播波次矩阵
+            </button>
+            <button
+              type="button"
+              class="lz-seg-item"
+              :class="{ active: patternChartMode === 'story_lang' }"
+              @click="patternChartMode = 'story_lang'"
+            >
+              篇目×语种接受热力
+            </button>
+          </div>
         </div>
 
         <div class="lz-tl-playback">
@@ -572,17 +668,33 @@
         <span class="lz-slider-edge">{{ dataMaxYear }}</span>
       </div>
 
-      <!-- Linked ECharts Annual Publication Chart -->
-      <div class="lz-chart-wrap">
-        <div class="lz-chart-head">
-          <span class="lz-chart-title">
-            年度{{ layer === 'publications' ? '独立出版物' : '子故事收录' }}数量历时变化折线图（点击年份点可联动跳转地图时间轴）
-          </span>
-          <span class="lz-chart-window">
-            当前统计窗口：{{ temporalMode === 'cumulative' ? `截至 ${timelineEnd} 年` : `${timelineStart} — ${timelineEnd} 年` }}
-          </span>
+      <!-- Dual Linked ECharts Analytics Deck -->
+      <div class="lz-charts-grid">
+        <div class="lz-chart-wrap">
+          <div class="lz-chart-head">
+            <span class="lz-chart-title">
+              年度{{ layer === 'publications' ? '独立出版物' : '子故事收录' }}数量历时变化折线图（点击年份跳转）
+            </span>
+            <span class="lz-chart-window">
+              {{ temporalMode === 'cumulative' ? `截至 ${timelineEnd} 年` : `${timelineStart} — ${timelineEnd} 年` }}
+            </span>
+          </div>
+          <div ref="chartElRef" class="lz-chart-canvas" />
         </div>
-        <div ref="chartElRef" class="lz-chart-canvas" />
+
+        <div class="lz-chart-wrap">
+          <div class="lz-chart-head">
+            <span class="lz-chart-title">
+              {{
+                patternChartMode === 'decade_lang'
+                  ? '年代波次 × 语种传播重心迁徙矩阵（点击气泡聚焦时空与语种）'
+                  : '经典篇目 × 语种跨文化接受偏好矩阵（点击格点追踪单篇路径）'
+              }}
+            </span>
+            <span v-if="patternDiscoveryInsight" class="lz-chart-insight">{{ patternDiscoveryInsight }}</span>
+          </div>
+          <div ref="patternChartElRef" class="lz-chart-canvas" />
+        </div>
       </div>
     </div>
   </div>
@@ -593,24 +705,62 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import * as echarts from 'echarts/core'
-import { LineChart } from 'echarts/charts'
+import { HeatmapChart, LineChart, ScatterChart } from 'echarts/charts'
 import {
   GridComponent,
   LegendComponent,
   MarkAreaComponent,
   MarkLineComponent,
   TooltipComponent,
+  VisualMapComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import type { LiaozhaiDocType, LiaozhaiMapDataset, LiaozhaiMapRecord } from '@/types/ocr'
 import { BASEMAP_OPTIONS, buildBasemapLayers, projectToBasemap, type BasemapKind } from '@/utils/leafletBasemaps'
 
-echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, MarkAreaComponent, MarkLineComponent, CanvasRenderer])
+echarts.use([
+  LineChart,
+  ScatterChart,
+  HeatmapChart,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  VisualMapComponent,
+  MarkAreaComponent,
+  MarkLineComponent,
+  CanvasRenderer,
+])
 
 type LayerMode = 'publications' | 'stories'
 type ScaleMode = 'auto' | 'country' | 'city'
 type SymbolMode = 'pie' | 'circle'
+type RouteMode = 'all' | 'chronological' | 'off'
 type TemporalMode = 'cumulative' | 'interval'
+type PatternChartMode = 'decade_lang' | 'story_lang'
+
+interface DiffusionRoute {
+  key: string
+  fromKey: string
+  toKey: string
+  fromLabel: string
+  toLabel: string
+  fromLat: number
+  fromLng: number
+  toLat: number
+  toLng: number
+  kind: 'source_translation' | 'adaptation' | 'retranslation' | 'chronological' | 'domestic_relay'
+  kindLabel: string
+  color: string
+  tint: string
+  count: number
+  firstYear: number | null
+  lastYear: number | null
+  yearSpan: string
+  badgeText: string
+  rationale: string
+  records: LiaozhaiMapRecord[]
+  curveSign: number
+}
 
 interface ClusterPubGroup {
   pubId: string
@@ -662,6 +812,7 @@ const emit = defineEmits<{
 // Map & UI chrome state
 const mapElRef = ref<HTMLElement | null>(null)
 const chartElRef = ref<HTMLElement | null>(null)
+const patternChartElRef = ref<HTMLElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
 const basemap = ref<BasemapKind>('osm')
@@ -680,7 +831,9 @@ const mapZoom = ref(2)
 const layer = ref<LayerMode>('publications')
 const scaleMode = ref<ScaleMode>('auto')
 const symbolMode = ref<SymbolMode>('pie')
+const routeMode = ref<RouteMode>('all')
 const temporalMode = ref<TemporalMode>('cumulative')
+const patternChartMode = ref<PatternChartMode>('decade_lang')
 const includeUndated = ref(true)
 
 // Temporal Range
@@ -708,14 +861,18 @@ const filterCarrier = ref('')
 
 // Inspector State
 const selectedClusterKey = ref('')
+const selectedRouteKey = ref('')
+const hoveredRouteKey = ref('')
 const inspectorSearch = ref('')
 const expandedPubIds = ref<Record<string, boolean>>({})
 
 let mapInstance: L.Map | null = null
 let tileLayers: L.Layer[] = []
+let routeGroup: L.LayerGroup | null = null
 let overlayGroup: L.LayerGroup | null = null
 let resizeObs: ResizeObserver | null = null
 let chartInstance: echarts.ECharts | null = null
+let patternChartInstance: echarts.ECharts | null = null
 let tileErrCount = 0
 
 watch(
@@ -975,6 +1132,322 @@ const selectedCluster = computed(() => {
   return markerClusters.value.find((c) => c.key === selectedClusterKey.value) || null
 })
 
+function clusterFirstYear(c: MarkerCluster): number | null {
+  let minY: number | null = null
+  for (const r of c.records) {
+    if (r.year != null && (minY == null || r.year < minY)) minY = r.year
+  }
+  return minY
+}
+
+function dedupCount(recs: LiaozhaiMapRecord[]): number {
+  const s = new Set<string>()
+  for (const r of recs) {
+    s.add(layer.value === 'publications' ? r.pub_id : `${r.pub_id}::${r.story_canonical}`)
+  }
+  return s.size
+}
+
+function formatYearSpan(recs: LiaozhaiMapRecord[]): { first: number | null; last: number | null; text: string } {
+  const yrs = recs.map((r) => r.year).filter((y): y is number => y != null)
+  if (!yrs.length) return { first: null, last: null, text: '年代未标明' }
+  const first = Math.min(...yrs)
+  const last = Math.max(...yrs)
+  return { first, last, text: first === last ? `${first} 年` : `${first} — ${last} 年` }
+}
+
+const diffusionRoutes = computed<DiffusionRoute[]>(() => {
+  if (routeMode.value === 'off' || markerClusters.value.length < 2) return []
+  const clusters = markerClusters.value
+  const sc = effectiveScale.value
+
+  // Locate China Origin hub (prefer mother-edition cluster, fallback to China cluster or Shandong Zichuan origin)
+  const originCluster =
+    clusters.find((c) => c.country === '中国' && (c.byType.chinese_original || 0) > 0) ||
+    clusters.find((c) => c.country === '中国') ||
+    null
+
+  const originLat = originCluster ? originCluster.lat : sc === 'country' ? 35.8617 : 36.6431
+  const originLng = originCluster ? originCluster.lng : sc === 'country' ? 104.1954 : 117.9665
+  const originKey = originCluster ? originCluster.key : '__origin_china__'
+  const originLabel = originCluster ? originCluster.label : '中国（原典源头）'
+
+  const routes: DiffusionRoute[] = []
+
+  if (routeMode.value === 'chronological') {
+    // Sort active clusters strictly by earliest attested year (China Origin first)
+    const timed = clusters
+      .map((c) => ({ cluster: c, fy: c.key === originKey ? 1766 : clusterFirstYear(c) }))
+      .filter((x) => x.fy != null)
+      .sort((a, b) => (a.fy as number) - (b.fy as number))
+
+    // In city scale, focus chronological path on primary national/major nodes to keep sequence crisp
+    const seq: Array<{ cluster: MarkerCluster; fy: number }> = []
+    const seenCountries = new Set<string>()
+    for (const item of timed) {
+      if (sc === 'city' && seenCountries.has(item.cluster.country) && seq.length > 1) continue
+      seenCountries.add(item.cluster.country)
+      seq.push({ cluster: item.cluster, fy: item.fy as number })
+      if (seq.length >= 16) break
+    }
+
+    for (let i = 0; i < seq.length - 1; i += 1) {
+      const from = seq[i].cluster
+      const to = seq[i + 1].cluster
+      const recs = to.records
+      const span = formatYearSpan(recs)
+      routes.push({
+        key: `chrono_${from.key}__${to.key}`,
+        fromKey: from.key,
+        toKey: to.key,
+        fromLabel: from.label,
+        toLabel: to.label,
+        fromLat: from.lat,
+        fromLng: from.lng,
+        toLat: to.lat,
+        toLng: to.lng,
+        kind: 'chronological',
+        kindLabel: `历时传播阶次 #${i + 1}`,
+        color: '#7c3aed',
+        tint: '#ede9fe',
+        count: dedupCount(recs),
+        firstYear: seq[i + 1].fy,
+        lastYear: span.last,
+        yearSpan: span.text,
+        badgeText: `#${i + 1} · ${seq[i + 1].fy}年`,
+        rationale: `按全球首次刊行纪年排序，第 ${i + 1} 级跨区域传播重心由「${from.label}」（${seq[i].fy === 1766 ? '清代原典' : `${seq[i].fy}年`}）推进至「${to.label}」（首见 ${seq[i + 1].fy} 年，累计 ${dedupCount(recs)} 项）。`,
+        records: recs,
+        curveSign: i % 2 === 0 ? 1 : -0.8,
+      })
+    }
+    return routes
+  }
+
+  // Comprehensive Hub-and-Spoke + Cross-Type + Return-Flow network ('all')
+  if (sc === 'country') {
+    for (const c of clusters) {
+      if (c.key === originKey) continue
+      const transRecs = c.records.filter((r) => r.doc_type === 'foreign_translation')
+      if (transRecs.length) {
+        const span = formatYearSpan(transRecs)
+        const n = dedupCount(transRecs)
+        routes.push({
+          key: `tr_${originKey}__${c.key}`,
+          fromKey: originKey,
+          toKey: c.key,
+          fromLabel: originLabel,
+          toLabel: c.label,
+          fromLat: originLat,
+          fromLng: originLng,
+          toLat: c.lat,
+          toLng: c.lng,
+          kind: 'source_translation',
+          kindLabel: '源典外译扩散',
+          color: '#2563eb',
+          tint: '#dbeafe',
+          count: n,
+          firstYear: span.first,
+          lastYear: span.last,
+          yearSpan: span.text,
+          badgeText: span.first ? `${span.first}起 · ${n}` : `${n}`,
+          rationale: `中国《聊斋》原典向「${c.label}」的外文译介主干流向，共收录 ${n} 项去重译本记录（时间跨度 ${span.text}），主要语种：${[...new Set(transRecs.map((r) => r.language))].join('、')}。`,
+          records: transRecs,
+          curveSign: c.lng < originLng ? 1 : -1,
+        })
+      }
+
+      const adaptRecs = c.records.filter((r) => r.doc_type === 'foreign_adaptation')
+      if (adaptRecs.length) {
+        const span = formatYearSpan(adaptRecs)
+        const n = dedupCount(adaptRecs)
+        const genres = [...new Set(adaptRecs.map((r) => r.genre_raw).filter(Boolean))].join('、') || '跨媒介改编'
+        routes.push({
+          key: `ad_${originKey}__${c.key}`,
+          fromKey: originKey,
+          toKey: c.key,
+          fromLabel: originLabel,
+          toLabel: c.label,
+          fromLat: originLat,
+          fromLng: originLng,
+          toLat: c.lat,
+          toLng: c.lng,
+          kind: 'adaptation',
+          kindLabel: '外文跨界改编流',
+          color: '#d97706',
+          tint: '#fef3c7',
+          count: n,
+          firstYear: span.first,
+          lastYear: span.last,
+          yearSpan: span.text,
+          badgeText: `改编(${genres})·${n}`,
+          rationale: `「${c.label}」基于《聊斋》故事展开的跨文化再创作与改编扩散（涉及体裁：${genres}，共 ${n} 项，时间跨度 ${span.text}）。`,
+          records: adaptRecs,
+          curveSign: c.lng < originLng ? -1.35 : 1.35,
+        })
+      }
+    }
+  } else {
+    // City scale: 1) Domestic hubs from Zichuan/Origin -> Shanghai/Beijing/Hong Kong
+    //             2) Origin -> Primary anchor city of each overseas country
+    //             3) Anchor city -> Satellite publishing cities inside the same country
+    const byCountry = new Map<string, MarkerCluster[]>()
+    for (const c of clusters) {
+      if (!byCountry.has(c.country)) byCountry.set(c.country, [])
+      byCountry.get(c.country)!.push(c)
+    }
+
+    const chinaCities = (byCountry.get('中国') || []).filter((c) => c.key !== originKey)
+    for (const cc of chinaCities.slice(0, 6)) {
+      const span = formatYearSpan(cc.records)
+      const n = dedupCount(cc.records)
+      routes.push({
+        key: `dom_${originKey}__${cc.key}`,
+        fromKey: originKey,
+        toKey: cc.key,
+        fromLabel: originLabel,
+        toLabel: cc.label,
+        fromLat: originLat,
+        fromLng: originLng,
+        toLat: cc.lat,
+        toLng: cc.lng,
+        kind: 'domestic_relay',
+        kindLabel: '本土刻本/译刊枢纽转发',
+        color: '#dc2626',
+        tint: '#fee2e2',
+        count: n,
+        firstYear: span.first,
+        lastYear: span.last,
+        yearSpan: span.text,
+        badgeText: span.first ? `${span.first}` : `${n}`,
+        rationale: `原典由「${originLabel}」汇流至中国近代重要外文与双语出版口岸「${cc.label}」（${span.text}，共 ${n} 项），并由该口岸向外辐射海外出版网络。`,
+        records: cc.records,
+        curveSign: 1,
+      })
+    }
+
+    // Choose dispatch hub for overseas export (prefer 上海 or origin)
+    const dispatchCity =
+      clusters.find((c) => c.label.includes('上海')) ||
+      clusters.find((c) => c.label.includes('北京')) ||
+      originCluster
+    const dispLat = dispatchCity ? dispatchCity.lat : originLat
+    const dispLng = dispatchCity ? dispatchCity.lng : originLng
+    const dispKey = dispatchCity ? dispatchCity.key : originKey
+    const dispLabel = dispatchCity ? dispatchCity.label : originLabel
+
+    for (const [country, list] of byCountry.entries()) {
+      if (country === '中国') continue
+      // Pick anchor city: highest count among cities in this country
+      const sorted = [...list].sort((a, b) => b.total - a.total)
+      const anchor = sorted[0]
+      const spanA = formatYearSpan(anchor.records)
+      const nA = dedupCount(anchor.records)
+      const hasAdaptOnly = anchor.byType.foreign_adaptation > 0 && anchor.byType.foreign_translation === 0
+      routes.push({
+        key: `ov_${dispKey}__${anchor.key}`,
+        fromKey: dispKey,
+        toKey: anchor.key,
+        fromLabel: dispLabel,
+        toLabel: anchor.label,
+        fromLat: dispLat,
+        fromLng: dispLng,
+        toLat: anchor.lat,
+        toLng: anchor.lng,
+        kind: hasAdaptOnly ? 'adaptation' : 'source_translation',
+        kindLabel: hasAdaptOnly ? '外文跨界改编流' : '源典外译主干线',
+        color: hasAdaptOnly ? '#d97706' : '#2563eb',
+        tint: hasAdaptOnly ? '#fef3c7' : '#dbeafe',
+        count: nA,
+        firstYear: spanA.first,
+        lastYear: spanA.last,
+        yearSpan: spanA.text,
+        badgeText: spanA.first ? `${spanA.first} · ${nA}` : `${nA}`,
+        rationale: `由「${dispLabel}」辐射至${country}核心传播中心「${anchor.label}」（共 ${nA} 项，时间跨度 ${spanA.text}）。`,
+        records: anchor.records,
+        curveSign: anchor.lng < dispLng ? 1 : -1,
+      })
+
+      // Regional city relays within the same country (top 4 satellite cities per country to keep crisp)
+      for (const sat of sorted.slice(1, 5)) {
+        const spanS = formatYearSpan(sat.records)
+        const nS = dedupCount(sat.records)
+        routes.push({
+          key: `rel_${anchor.key}__${sat.key}`,
+          fromKey: anchor.key,
+          toKey: sat.key,
+          fromLabel: anchor.label,
+          toLabel: sat.label,
+          fromLat: anchor.lat,
+          fromLng: anchor.lng,
+          toLat: sat.lat,
+          toLng: sat.lng,
+          kind: sat.byType.foreign_adaptation > sat.byType.foreign_translation ? 'adaptation' : 'source_translation',
+          kindLabel: `${country}境内区域扩散`,
+          color: '#0284c7',
+          tint: '#e0f2fe',
+          count: nS,
+          firstYear: spanS.first,
+          lastYear: spanS.last,
+          yearSpan: spanS.text,
+          badgeText: `${nS}`,
+          rationale: `在${country}语境内部由主中心「${anchor.label}」向区域出版城市「${sat.label}」扩展传播（${spanS.text}，共 ${nS} 项）。`,
+          records: sat.records,
+          curveSign: 0.9,
+        })
+      }
+    }
+  }
+
+  // Bidirectional Cultural Return Flow: Overseas Sinology -> Chinese Retranslation (e.g. 俄罗斯 -> 中国 2003 阎国栋等回译)
+  const retranslationRecs = matchedRawRecords.value.filter((r) => r.doc_type === 'chinese_retranslation')
+  if (retranslationRecs.length) {
+    const russiaHub =
+      clusters.find((c) => c.label.includes('莫斯科')) ||
+      clusters.find((c) => c.country === '俄罗斯') ||
+      null
+    if (russiaHub) {
+      const spanR = formatYearSpan(retranslationRecs)
+      const nR = dedupCount(retranslationRecs)
+      routes.push({
+        key: `ret_${russiaHub.key}__${originKey}`,
+        fromKey: russiaHub.key,
+        toKey: originKey,
+        fromLabel: russiaHub.label,
+        toLabel: originLabel,
+        fromLat: russiaHub.lat,
+        fromLng: russiaHub.lng,
+        toLat: originLat,
+        toLng: originLng,
+        kind: 'retranslation',
+        kindLabel: '海外汉学中文回译（回流）',
+        color: '#059669',
+        tint: '#d1fae5',
+        count: nR,
+        firstYear: spanR.first,
+        lastYear: spanR.last,
+        yearSpan: spanR.text,
+        badgeText: `回译 · ${spanR.first || '2003'}`,
+        rationale: `体现中俄《聊斋》传播的双向文化回流：由「${russiaHub.label}」俄苏汉学译注成果回译反哺至「${originLabel}」（${spanR.text}，共 ${nR} 项，译者如 ${[...new Set(retranslationRecs.map((r) => r.translator))].join('、')}）。`,
+        records: retranslationRecs,
+        curveSign: -1.45,
+      })
+    }
+  }
+
+  return routes
+})
+
+const selectedRoute = computed(() => {
+  if (!selectedRouteKey.value) return null
+  return diffusionRoutes.value.find((r) => r.key === selectedRouteKey.value) || null
+})
+
+const selectedClusterRoutes = computed(() => {
+  const c = selectedCluster.value
+  if (!c) return []
+  return diffusionRoutes.value.filter((r) => r.fromKey === c.key || r.toKey === c.key)
+})
+
 const filteredInspectorPublications = computed(() => {
   const c = selectedCluster.value
   if (!c) return []
@@ -1035,6 +1508,164 @@ const annualSeriesData = computed(() => {
   }
   return { years, counts, cumulativeCounts }
 })
+
+// Second ECharts Analytics Data: Decade x Language Wave Matrix OR Canonical Story x Language Heatmap
+const patternDiscoveryData = computed(() => {
+  const recs = dimensionFilteredRecords.value
+
+  if (patternChartMode.value === 'decade_lang') {
+    const langTotal = new Map<string, number>()
+    for (const r of recs) {
+      if (!r.language || r.year == null) continue
+      const k = layer.value === 'publications' ? r.pub_id : `${r.pub_id}::${r.story_canonical}`
+      // Track approximate volume for top language selection
+      langTotal.set(r.language, (langTotal.get(r.language) || 0) + 1)
+    }
+    const topLangs = [...langTotal.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 9)
+      .map(([name]) => name)
+      .reverse()
+
+    const years = recs.map((r) => r.year).filter((y): y is number => y != null)
+    const minD = years.length ? Math.floor(Math.min(...years) / 10) * 10 : 1830
+    const maxD = years.length ? Math.floor(Math.max(...years) / 10) * 10 : 2020
+    const decades: number[] = []
+    for (let d = minD; d <= maxD; d += 10) decades.push(d)
+    const decadeLabels = decades.map((d) => `${d}s`)
+
+    const cellMap = new Map<string, { sigs: Set<string>; byType: Record<LiaozhaiDocType, number> }>()
+    for (const r of recs) {
+      if (r.year == null || !topLangs.includes(r.language)) continue
+      const dec = Math.floor(r.year / 10) * 10
+      const key = `${dec}::${r.language}`
+      let entry = cellMap.get(key)
+      if (!entry) {
+        entry = {
+          sigs: new Set(),
+          byType: {
+            chinese_original: 0,
+            foreign_translation: 0,
+            foreign_adaptation: 0,
+            chinese_retranslation: 0,
+          },
+        }
+        cellMap.set(key, entry)
+      }
+      const sig = layer.value === 'publications' ? r.pub_id : `${r.pub_id}::${r.story_canonical}`
+      if (!entry.sigs.has(sig)) {
+        entry.sigs.add(sig)
+        entry.byType[r.doc_type] = (entry.byType[r.doc_type] || 0) + 1
+      }
+    }
+
+    const points: Array<{
+      value: [number, number, number]
+      decade: number
+      lang: string
+      domType: LiaozhaiDocType
+      color: string
+    }> = []
+    let maxVal = 1
+    let peakInfo = ''
+    let peakCnt = 0
+
+    decades.forEach((d, dx) => {
+      topLangs.forEach((lang, ly) => {
+        const cell = cellMap.get(`${d}::${lang}`)
+        if (!cell || !cell.sigs.size) return
+        const cnt = cell.sigs.size
+        maxVal = Math.max(maxVal, cnt)
+        let domType: LiaozhaiDocType = 'foreign_translation'
+        let domMax = -1
+        for (const dt of DOC_TYPE_CONFIG) {
+          if ((cell.byType[dt.key] || 0) > domMax) {
+            domMax = cell.byType[dt.key] || 0
+            domType = dt.key
+          }
+        }
+        if (cnt > peakCnt) {
+          peakCnt = cnt
+          peakInfo = `重心峰值：${d}s ${lang} (${cnt}${layer.value === 'publications' ? '种' : '篇次'})`
+        }
+        points.push({
+          value: [dx, ly, cnt],
+          decade: d,
+          lang,
+          domType,
+          color: docTypeColor(domType),
+        })
+      })
+    })
+
+    return {
+      mode: 'decade_lang' as const,
+      xLabels: decadeLabels,
+      yLabels: topLangs,
+      points,
+      maxVal,
+      insight: peakInfo,
+    }
+  }
+
+  // View 2: Canonical Sub-story x Language Cross-Cultural Preference Matrix
+  const storyMap = new Map<string, Set<string>>()
+  const langMap = new Map<string, Set<string>>()
+  for (const r of recs) {
+    if (!r.story_canonical || r.story_canonical.includes('全本') || r.story_canonical.includes('选本')) continue
+    const sig = `${r.pub_id}::${r.story_canonical}`
+    if (!storyMap.has(r.story_canonical)) storyMap.set(r.story_canonical, new Set())
+    storyMap.get(r.story_canonical)!.add(sig)
+    if (r.language) {
+      if (!langMap.has(r.language)) langMap.set(r.language, new Set())
+      langMap.get(r.language)!.add(sig)
+    }
+  }
+
+  const topStories = [...storyMap.entries()]
+    .sort((a, b) => b[1].size - a[1].size)
+    .slice(0, 9)
+    .map(([name]) => name)
+    .reverse()
+  const topLangs = [...langMap.entries()]
+    .sort((a, b) => b[1].size - a[1].size)
+    .slice(0, 8)
+    .map(([name]) => name)
+
+  const cellCounts = new Map<string, Set<string>>()
+  for (const r of recs) {
+    if (!topStories.includes(r.story_canonical) || !topLangs.includes(r.language)) continue
+    const k = `${r.language}::${r.story_canonical}`
+    if (!cellCounts.has(k)) cellCounts.set(k, new Set())
+    cellCounts.get(k)!.add(`${r.pub_id}::${r.story_canonical}`)
+  }
+
+  const heatData: Array<[number, number, number]> = []
+  let maxVal = 1
+  for (let lx = 0; lx < topLangs.length; lx += 1) {
+    for (let sy = 0; sy < topStories.length; sy += 1) {
+      const n = cellCounts.get(`${topLangs[lx]}::${topStories[sy]}`)?.size || 0
+      maxVal = Math.max(maxVal, n)
+      heatData.push([lx, sy, n])
+    }
+  }
+
+  const broadestStory = topStories.length ? topStories[topStories.length - 1] : ''
+  const broadestLangs = broadestStory
+    ? topLangs.filter((l) => (cellCounts.get(`${l}::${broadestStory}`)?.size || 0) > 0).length
+    : 0
+
+  return {
+    mode: 'story_lang' as const,
+    xLabels: topLangs,
+    yLabels: topStories,
+    heatData,
+    maxVal,
+    insight: broadestStory ? `高频焦点：《${broadestStory}》跨 ${broadestLangs} 语种传播` : '',
+  }
+})
+
+const patternDiscoveryInsight = computed(() => patternDiscoveryData.value.insight || '')
 
 function docTypeColor(dt: LiaozhaiDocType): string {
   return DOC_TYPE_MAP[dt]?.color || '#2563eb'
@@ -1145,6 +1776,21 @@ function handleResetDataset() {
   emit('reset')
 }
 
+function focusRoute(key: string) {
+  selectedClusterKey.value = ''
+  selectedRouteKey.value = key
+}
+
+function askAgentAboutRoute() {
+  const rt = selectedRoute.value
+  if (!rt) return
+  const sampleTitles = rt.records
+    .slice(0, 6)
+    .map((r) => `${r.year || '无年份'}《${r.work_title}》(${r.translator})`)
+    .join('；')
+  const prompt = `请结合全库数字人文语料与《聊斋志异》传播地图，深入解析「${rt.fromLabel} ➔ ${rt.toLabel}」这一「${rt.kindLabel}」传播路径（时间跨度：${rt.yearSpan}，共 ${rt.count} 项去重记录，代表文献：${sampleTitles}），重点阐释其传播动因、译介参照脉络与跨文化演绎规律。`
+  emit('ask-agent', prompt)
+}
 function askAgentAboutNode() {
   const c = selectedCluster.value
   if (!c) return
@@ -1209,8 +1855,120 @@ function buildPieMarkerHtml(cluster: MarkerCluster, maxTotal: number, selected: 
   `
 }
 
+function buildCurvedArcPoints(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+  curveSign = 1
+): Array<[number, number]> {
+  const pts: Array<[number, number]> = []
+  const dLat = lat2 - lat1
+  const dLng = lng2 - lng1
+  const dist = Math.hypot(dLat, dLng)
+  const arch = Math.min(24, Math.max(3, dist * 0.22)) * curveSign
+  const norm = dist || 1
+  // Perpendicular offset biased poleward/northward for clean global arc visual
+  const ctrlLat = (lat1 + lat2) / 2 + Math.abs(dLng / norm) * arch * 0.85 + (dLat / norm) * 1.5
+  const ctrlLng = (lng1 + lng2) / 2 - (dLat / norm) * arch * 0.5
+  const steps = 32
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps
+    const u = 1 - t
+    pts.push([
+      u * u * lat1 + 2 * u * t * ctrlLat + t * t * lat2,
+      u * u * lng1 + 2 * u * t * ctrlLng + t * t * lng2,
+    ])
+  }
+  return pts
+}
+
+function renderRoutes() {
+  if (!mapInstance || !routeGroup) return
+  routeGroup.clearLayers()
+  const routes = diffusionRoutes.value
+  if (!routes.length) return
+
+  const focusNode = selectedClusterKey.value
+  const activeRoute = selectedRouteKey.value || hoveredRouteKey.value
+
+  for (const rt of routes) {
+    const [p1Lat, p1Lng] = projectToBasemap(rt.fromLat, rt.fromLng, basemap.value)
+    const [p2Lat, p2Lng] = projectToBasemap(rt.toLat, rt.toLng, basemap.value)
+    const arcPts = buildCurvedArcPoints(p1Lat, p1Lng, p2Lat, p2Lng, rt.curveSign)
+
+    const touchesFocusNode = !focusNode || rt.fromKey === focusNode || rt.toKey === focusNode
+    const isSelected = activeRoute === rt.key
+    const baseOpacity = isSelected ? 0.96 : focusNode ? (touchesFocusNode ? 0.86 : 0.14) : 0.72
+    const weight = (isSelected ? 4.2 : Math.min(3.8, 1.5 + Math.log1p(rt.count) * 0.65))
+
+    const line = L.polyline(arcPts, {
+      color: rt.color,
+      weight,
+      opacity: baseOpacity,
+      dashArray: rt.kind === 'retranslation' || rt.kind === 'adaptation' ? '6 5' : '10 6',
+      className: isSelected ? 'lz-flow-arc is-active' : 'lz-flow-arc',
+    })
+
+    line.on('click', (ev: L.LeafletMouseEvent) => {
+      L.DomEvent.stopPropagation(ev)
+      focusRoute(rt.key)
+    })
+    line.on('mouseover', () => {
+      hoveredRouteKey.value = rt.key
+      line.setStyle({ weight: weight + 1.8, opacity: 0.98 })
+    })
+    line.on('mouseout', () => {
+      if (hoveredRouteKey.value === rt.key) hoveredRouteKey.value = ''
+      line.setStyle({ weight, opacity: baseOpacity })
+    })
+    line.bindTooltip(
+      `<strong>${rt.fromLabel} ➔ ${rt.toLabel}</strong><br/>类型：${rt.kindLabel}<br/>时段：${rt.yearSpan} · 依据 ${rt.count} 项<br/><span style="color:#64748b">点击查看路径文献溯源</span>`,
+      { sticky: true }
+    )
+    line.addTo(routeGroup)
+
+    // Directional SVG arrowhead + compact milestone pill near arc 62%
+    const idx = Math.floor(arcPts.length * 0.62)
+    const pPrev = arcPts[Math.max(0, idx - 1)]
+    const pCurr = arcPts[idx]
+    const angleDeg =
+      (Math.atan2(-(pCurr[0] - pPrev[0]), pCurr[1] - pPrev[1]) * 180) / Math.PI
+
+    if (touchesFocusNode || isSelected) {
+      const arrowIcon = L.divIcon({
+        className: 'lz-arrow-icon',
+        html: `<div class="lz-arrow-wrap" style="opacity:${baseOpacity}">
+          <svg width="14" height="14" viewBox="0 0 14 14" style="transform:rotate(${angleDeg.toFixed(1)}deg)">
+            <path d="M2 2 L12 7 L2 12 L4.8 7 Z" fill="${rt.color}" stroke="#ffffff" stroke-width="0.9"/>
+          </svg>
+        </div>`,
+        iconSize: [14, 14],
+        iconAnchor: [7, 7],
+      })
+      const arrowMarker = L.marker(pCurr, { icon: arrowIcon, interactive: true, zIndexOffset: 250 })
+      arrowMarker.on('click', () => focusRoute(rt.key))
+      arrowMarker.addTo(routeGroup)
+
+      if (rt.count >= 4 || rt.kind === 'chronological' || rt.kind === 'retranslation' || isSelected) {
+        const midPt = arcPts[Math.floor(arcPts.length * 0.5)]
+        const badgeIcon = L.divIcon({
+          className: 'lz-route-badge-icon',
+          html: `<span class="lz-route-tag" style="border-color:${rt.color};color:${rt.color}">${rt.badgeText}</span>`,
+          iconSize: [72, 18],
+          iconAnchor: [36, 9],
+        })
+        const bm = L.marker(midPt, { icon: badgeIcon, interactive: true, zIndexOffset: 260 })
+        bm.on('click', () => focusRoute(rt.key))
+        bm.addTo(routeGroup)
+      }
+    }
+  }
+}
+
 function renderMarkers() {
   if (!mapInstance || !overlayGroup) return
+  renderRoutes()
   overlayGroup.clearLayers()
   const list = markerClusters.value
   const maxTotal = list.reduce((mx, c) => Math.max(mx, c.total), 1)
@@ -1235,6 +1993,7 @@ function renderMarkers() {
       zIndexOffset: selected ? 900 : Math.max(0, 400 - c.total),
     })
     marker.on('click', () => {
+      selectedRouteKey.value = ''
       selectedClusterKey.value = c.key
       inspectorSearch.value = ''
     })
@@ -1294,6 +2053,7 @@ function initMap() {
     worldCopyJump: true,
     zoomControl: true,
   })
+  routeGroup = L.layerGroup().addTo(mapInstance)
   overlayGroup = L.layerGroup().addTo(mapInstance)
   applyTiles()
   renderMarkers()
@@ -1373,6 +2133,141 @@ function renderAnnualChart() {
   })
 }
 
+function renderPatternChart() {
+  if (!patternChartElRef.value) return
+  if (!patternChartInstance) {
+    patternChartInstance = echarts.init(patternChartElRef.value)
+    patternChartInstance.on('click', (params: any) => {
+      const data = patternDiscoveryData.value
+      if (data.mode === 'decade_lang') {
+        const dObj = params?.data
+        if (dObj?.lang && typeof dObj?.decade === 'number') {
+          filterLanguage.value = filterLanguage.value === dObj.lang ? '' : dObj.lang
+          temporalMode.value = 'interval'
+          timelineStart.value = Math.max(dataMinYear.value, dObj.decade)
+          timelineEnd.value = Math.min(dataMaxYear.value, dObj.decade + 9)
+        }
+      } else if (data.mode === 'story_lang') {
+        const val = params?.value
+        if (Array.isArray(val) && typeof val[1] === 'number') {
+          const stName = data.yLabels[val[1]]
+          const langName = data.xLabels[val[0]]
+          if (stName) {
+            layer.value = 'stories'
+            selectedStory.value = stName
+          }
+          if (langName && val[2] > 0) {
+            filterLanguage.value = filterLanguage.value === langName ? '' : langName
+          }
+        }
+      }
+    })
+  }
+
+  const ds = patternDiscoveryData.value
+  if (ds.mode === 'decade_lang') {
+    patternChartInstance.setOption(
+      {
+        grid: { top: 14, right: 16, bottom: 26, left: 68 },
+        tooltip: {
+          trigger: 'item',
+          formatter: (p: any) => {
+            const d = p.data
+            const dtName = DOC_TYPE_MAP[d.domType as LiaozhaiDocType]?.label || ''
+            return `<b>${d.lang} · ${d.decade}–${d.decade + 9}年</b><br/>频次：<b>${d.value[2]}</b><br/>主导类型：${dtName}<br/><span style="color:#64748b">点击联动定位地图与时间轴</span>`
+          },
+        },
+        xAxis: {
+          type: 'category',
+          data: ds.xLabels,
+          splitArea: { show: true, areaStyle: { color: ['rgba(248,250,252,0.55)', 'rgba(255,255,255,0.55)'] } },
+          axisLabel: { color: '#64748b', fontSize: 10 },
+        },
+        yAxis: {
+          type: 'category',
+          data: ds.yLabels,
+          axisLabel: { color: '#334155', fontSize: 10, fontWeight: 600 },
+        },
+        visualMap: undefined,
+        series: [
+          {
+            type: 'scatter',
+            data: ds.points.map((pt) => ({
+              value: pt.value,
+              decade: pt.decade,
+              lang: pt.lang,
+              domType: pt.domType,
+              itemStyle: {
+                color: pt.color,
+                opacity: 0.86,
+                borderColor: '#ffffff',
+                borderWidth: 1,
+              },
+            })),
+            symbolSize: (val: any) => {
+              const cnt = val?.[2] || 1
+              return Math.max(7, Math.min(26, 5 + Math.sqrt(cnt / Math.max(1, ds.maxVal)) * 21))
+            },
+          },
+        ],
+      },
+      true
+    )
+  } else {
+    patternChartInstance.setOption(
+      {
+        grid: { top: 14, right: 50, bottom: 26, left: 74 },
+        tooltip: {
+          trigger: 'item',
+          formatter: (p: any) => {
+            const val = p.value || [0, 0, 0]
+            return `<b>《${ds.yLabels[val[1]]}》 × ${ds.xLabels[val[0]]}</b><br/>收录/出版频次：<b>${val[2]}</b><br/><span style="color:#64748b">点击切换单篇子故事轨迹图</span>`
+          },
+        },
+        xAxis: {
+          type: 'category',
+          data: ds.xLabels,
+          axisLabel: { color: '#475569', fontSize: 10, interval: 0 },
+        },
+        yAxis: {
+          type: 'category',
+          data: ds.yLabels,
+          axisLabel: { color: '#334155', fontSize: 10, fontWeight: 600 },
+        },
+        visualMap: {
+          min: 0,
+          max: ds.maxVal,
+          orient: 'vertical',
+          right: 4,
+          top: 'center',
+          itemWidth: 10,
+          itemHeight: 90,
+          textStyle: { fontSize: 10, color: '#64748b' },
+          inRange: {
+            color: ['#f8fafc', '#bfdbfe', '#60a5fa', '#2563eb', '#1e3a8a'],
+          },
+        },
+        series: [
+          {
+            type: 'heatmap',
+            data: ds.heatData,
+            label: {
+              show: true,
+              fontSize: 9,
+              formatter: (p: any) => (p.value?.[2] > 0 ? String(p.value[2]) : ''),
+            },
+            itemStyle: {
+              borderColor: '#ffffff',
+              borderWidth: 1,
+            },
+          },
+        ],
+      },
+      true
+    )
+  }
+}
+
 async function toggleFullscreen() {
   isFullscreen.value = !isFullscreen.value
   if (!isFullscreen.value) {
@@ -1382,6 +2277,7 @@ async function toggleFullscreen() {
   await nextTick()
   mapInstance?.invalidateSize()
   chartInstance?.resize()
+  patternChartInstance?.resize()
 }
 
 async function toggleLandscapeFullscreen() {
@@ -1398,15 +2294,20 @@ async function toggleLandscapeFullscreen() {
   setTimeout(() => {
     mapInstance?.invalidateSize()
     chartInstance?.resize()
+    patternChartInstance?.resize()
   }, 80)
 }
 
-watch([markerClusters, symbolMode, basemap, selectedClusterKey], () => {
+watch([markerClusters, diffusionRoutes, symbolMode, routeMode, basemap, selectedClusterKey, selectedRouteKey], () => {
   renderMarkers()
 })
 
 watch([annualSeriesData, temporalMode, timelineStart, timelineEnd], () => {
   renderAnnualChart()
+})
+
+watch([patternDiscoveryData, patternChartMode], () => {
+  renderPatternChart()
 })
 
 watch(
@@ -1415,6 +2316,7 @@ watch(
     await nextTick()
     renderMarkers()
     renderAnnualChart()
+    renderPatternChart()
     if (markerClusters.value.length) fitVisibleBounds()
   }
 )
@@ -1423,10 +2325,12 @@ onMounted(async () => {
   await nextTick()
   initMap()
   renderAnnualChart()
+  renderPatternChart()
   if (mapElRef.value && typeof ResizeObserver !== 'undefined') {
     resizeObs = new ResizeObserver(() => {
       mapInstance?.invalidateSize()
       chartInstance?.resize()
+      patternChartInstance?.resize()
     })
     resizeObs.observe(mapElRef.value)
   }
@@ -1439,6 +2343,8 @@ onBeforeUnmount(() => {
   mapInstance = null
   chartInstance?.dispose()
   chartInstance = null
+  patternChartInstance?.dispose()
+  patternChartInstance = null
 })
 </script>
 
@@ -1515,10 +2421,6 @@ onBeforeUnmount(() => {
 .lz-source-pill.custom {
   background: #ecfdf5;
   color: #047857;
-}
-.lz-sub {
-  font-size: 12px;
-  color: #64748b;
 }
 
 .lz-actions {
@@ -1827,45 +2729,6 @@ onBeforeUnmount(() => {
 .lz-card.is-fullscreen .lz-map-canvas {
   height: 62vh;
 }
-.lz-floating-legend {
-  position: absolute;
-  left: 10px;
-  bottom: 10px;
-  z-index: 450;
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(4px);
-  border: 1px solid #cbd5e1;
-  border-radius: 10px;
-  padding: 8px 10px;
-  font-size: 11px;
-  color: #334155;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
-}
-.lz-leg-title {
-  font-weight: 700;
-  margin-bottom: 4px;
-}
-.lz-leg-items {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.lz-leg-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.lz-leg-item i {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  display: inline-block;
-}
-.lz-leg-note {
-  margin-top: 4px;
-  color: #64748b;
-  font-size: 10px;
-}
 .lz-tile-warn {
   position: absolute;
   top: 10px;
@@ -2155,6 +3018,11 @@ onBeforeUnmount(() => {
   width: 100%;
   accent-color: #2563eb;
 }
+.lz-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
 .lz-chart-wrap {
   background: #ffffff;
   border: 1px solid #e2e8f0;
@@ -2179,9 +3047,101 @@ onBeforeUnmount(() => {
   font-weight: 600;
   color: #2563eb;
 }
+.lz-chart-insight {
+  font-size: 11px;
+  font-weight: 600;
+  color: #7c3aed;
+  background: #f5f3ff;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
 .lz-chart-canvas {
   width: 100%;
-  height: 155px;
+  height: 185px;
+}
+.lz-route-type-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-weight: 700;
+  margin-right: 6px;
+}
+.lz-route-scholarly-note {
+  font-size: 12px;
+  color: #334155;
+  line-height: 1.5;
+  background: #f8fafc;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border-left: 3px solid #2563eb;
+}
+.lz-connected-routes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.lz-cr-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+}
+.lz-cr-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.lz-cr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e293b;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.lz-cr-pill i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+:deep(.lz-flow-arc) {
+  animation: lzDashFlow 14s linear infinite;
+  cursor: pointer;
+}
+@keyframes lzDashFlow {
+  from {
+    stroke-dashoffset: 160;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+:deep(.lz-arrow-icon),
+:deep(.lz-route-badge-icon) {
+  background: transparent;
+  border: none;
+}
+:deep(.lz-arrow-wrap) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+:deep(.lz-route-tag) {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #2563eb;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
+  cursor: pointer;
 }
 
 /* Global Leaflet divIcon styling inside scoped component via :deep */
@@ -2216,6 +3176,9 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 1024px) {
+  .lz-charts-grid {
+    grid-template-columns: 1fr;
+  }
   .lz-select-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
